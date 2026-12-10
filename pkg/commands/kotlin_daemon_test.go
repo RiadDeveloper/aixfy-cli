@@ -232,3 +232,41 @@ func TestKotlinDaemonAddOpensArgs(t *testing.T) {
 		}
 	}
 }
+
+// daemonNeedsStart is the pre-announcement for a daemon start:
+// no daemon at all, or a recorded one that does not answer, means
+// a start is coming — the build says so BEFORE the ~20s wait
+// instead of after it. A live daemon means silence on the fast path.
+func TestKotlinDaemonNeedsStart(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	if !c.daemonNeedsStart() {
+		t.Error("no state file must mean a start is needed")
+	}
+
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, _ := fakeDaemon(t, "info  Picked 1 source file(s)\n", "")
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":%q,"startedUnix":1700000000}`, port, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if c.daemonNeedsStart() {
+		t.Error("a listening daemon must mean no start is needed")
+	}
+
+	// Same state, dead port: the daemon is gone, a start is coming.
+	dead := fmt.Sprintf(`{"version":1,"port":1,"pid":9999,"fingerprint":%q,"startedUnix":1700000000}`, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(dead), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !c.daemonNeedsStart() {
+		t.Error("a recorded daemon that does not answer must mean a start is needed")
+	}
+}

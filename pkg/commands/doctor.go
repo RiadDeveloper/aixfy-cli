@@ -52,16 +52,28 @@ func (d *DoctorCommand) Run() int {
 	d.lgr.Log(color.CyanString("🩺 AIXFY Doctor — checking your setup"))
 	d.lgr.Log("")
 
-	checks := []doctorCheck{}
+	// Each check prints its result as it completes (see
+	// reportCheck): doctor used to run all ~9s of checks silently
+	// and dump the results at the end, so the whole run showed
+	// nothing but the header while it worked. The lines, their
+	// order and the summary are unchanged — only the timing.
+	fails, warns := 0, 0
+	report := func(c doctorCheck) { d.reportCheck(c, &fails, &warns) }
+	reportMany := func(cs ...doctorCheck) {
+		for _, c := range cs {
+			report(c)
+		}
+	}
+
 	if runtime.GOOS == "android" {
 		// On Android there is no system JDK to check: Java runs
 		// through the bundled OpenJDK + jvm-runner, so the JDK
 		// check is the bundled-JDK check below (and `git lfs`
 		// is never relevant — the tool tree arrives in the app
 		// bundle, never via a git checkout).
-		checks = append(checks, d.checkAndroid())
+		report(d.checkAndroid())
 	} else {
-		checks = append(checks, d.checkJava())
+		report(d.checkJava())
 	}
 	if runTermuxJDKCheck() {
 		// Termux ships no JDK: `aixfy doctor` on a phone must say
@@ -69,7 +81,7 @@ func (d *DoctorCommand) Run() int {
 		// at a desktop Temurin download the user cannot use. The
 		// generic JDK check above still runs — this one only adds
 		// the Termux-specific diagnosis and fix.
-		checks = append(checks, d.checkTermux())
+		report(d.checkTermux())
 	}
 	if termuxLikeEnv() {
 		// The app's Termux-like shell (AIXFY_TERMUX_ENV=1) or
@@ -78,43 +90,23 @@ func (d *DoctorCommand) Run() int {
 		// the tools they need — a third branch alongside
 		// checkAndroid (bundled JDK + bridge) and checkTermux
 		// (the Termux JDK).
-		checks = append(checks, d.checkTermuxEnv())
+		report(d.checkTermuxEnv())
 	}
-	checks = append(checks, d.checkToolJars()...)
+	reportMany(d.checkToolJars()...)
 	if mc := d.checkToolsManifest(); mc != nil {
-		checks = append(checks, *mc)
+		report(*mc)
 	}
-	checks = append(checks, d.checkToolJarVersions()...)
-	checks = append(checks, d.checkConfig())
-	checks = append(checks, d.checkCompileSDK())
-	checks = append(checks, d.checkNDK())
-	checks = append(checks, d.checkBuildTools())
-	checks = append(checks, d.checkEditorFiles())
+	reportMany(d.checkToolJarVersions()...)
+	report(d.checkConfig())
+	report(d.checkCompileSDK())
+	report(d.checkNDK())
+	report(d.checkBuildTools())
+	report(d.checkEditorFiles())
 	if runtime.GOOS != "android" {
-		checks = append(checks, d.checkGitLFS(d.gradleLauncherNeedsLFS()))
+		report(d.checkGitLFS(d.gradleLauncherNeedsLFS()))
 	}
-	checks = append(checks, d.checkNetwork())
-	checks = append(checks, d.checkWritable())
-
-	fails, warns := 0, 0
-	for _, c := range checks {
-		switch c.status {
-		case "ok":
-			d.lgr.Log("  " + color.GreenString("✓ ") + c.name + detailSuffix(c.detail))
-		case "warn":
-			warns++
-			d.lgr.Log("  " + color.YellowString("⚠ ") + c.name + detailSuffix(c.detail))
-			if c.fix != "" {
-				d.lgr.Log("      " + color.New(color.FgHiBlack).Sprint("Fix: ") + c.fix)
-			}
-		case "fail":
-			fails++
-			d.lgr.Log("  " + color.RedString("✗ ") + c.name + detailSuffix(c.detail))
-			if c.fix != "" {
-				d.lgr.Log("      " + color.New(color.FgHiBlack).Sprint("Fix: ") + c.fix)
-			}
-		}
-	}
+	report(d.checkNetwork())
+	report(d.checkWritable())
 
 	d.lgr.Log("")
 	if fails == 0 && warns == 0 {
@@ -127,6 +119,28 @@ func (d *DoctorCommand) Run() int {
 	}
 	d.lgr.Log(fmt.Sprintf("  %d warning(s) — builds may still work, but check the notes above.", warns))
 	return 0
+}
+
+// reportCheck prints one check's result (and counts it): the
+// per-check line doctor prints as each check completes, so a run
+// narrates itself instead of dumping every result at the end.
+func (d *DoctorCommand) reportCheck(c doctorCheck, fails, warns *int) {
+	switch c.status {
+	case "ok":
+		d.lgr.Log("  " + color.GreenString("✓ ") + c.name + detailSuffix(c.detail))
+	case "warn":
+		*warns++
+		d.lgr.Log("  " + color.YellowString("⚠ ") + c.name + detailSuffix(c.detail))
+		if c.fix != "" {
+			d.lgr.Log("      " + color.New(color.FgHiBlack).Sprint("Fix: ") + c.fix)
+		}
+	case "fail":
+		*fails++
+		d.lgr.Log("  " + color.RedString("✗ ") + c.name + detailSuffix(c.detail))
+		if c.fix != "" {
+			d.lgr.Log("      " + color.New(color.FgHiBlack).Sprint("Fix: ") + c.fix)
+		}
+	}
 }
 
 func detailSuffix(detail string) string {

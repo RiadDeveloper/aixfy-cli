@@ -950,3 +950,28 @@ func TestDeepValidJarFilesParallel(t *testing.T) {
 		t.Fatalf("deepValidJarFiles(nil) = %v, want empty", got)
 	}
 }
+
+// reportCheck prints each check's result as it completes, with its
+// fix line when there is one, and counts warns/fails for the
+// summary — the per-check line doctor narrates with while it works.
+func TestDoctorReportCheck(t *testing.T) {
+	d := &DoctorCommand{lgr: services.NewLogger()}
+	fails, warns := 0, 0
+	out := captureBuildStdout(t, func() {
+		d.reportCheck(doctorCheck{name: "Java", status: "ok", detail: "17.0.21"}, &fails, &warns)
+		d.reportCheck(doctorCheck{name: "NDK", status: "warn", detail: "not found", fix: "Install the NDK"}, &fails, &warns)
+		d.reportCheck(doctorCheck{name: "Gradle", status: "fail", detail: "missing", fix: "Reinstall it"}, &fails, &warns)
+	})
+	if fails != 1 || warns != 1 {
+		t.Fatalf("fails=%d warns=%d, want 1 and 1", fails, warns)
+	}
+	for _, want := range []string{"Java", "NDK", "Gradle", "Install the NDK", "Reinstall it"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+	// Results print in check order, not collected for the end.
+	if !(strings.Index(out, "Java") < strings.Index(out, "NDK") && strings.Index(out, "NDK") < strings.Index(out, "Gradle")) {
+		t.Fatalf("checks printed out of order:\n%s", out)
+	}
+}

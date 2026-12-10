@@ -348,6 +348,29 @@ func readDaemonReply(conn net.Conn) (code int, output []byte, reqErr error) {
 	return code, output, nil
 }
 
+// daemonNeedsStart reports whether a compile is about to start
+// (or restart) the daemon: no usable state file, or nothing
+// answering on the recorded port. The caller announces the start
+// BEFORE the wait — the first build of the day pays ~20s for the
+// daemon JVM, and the build used to say nothing about it until
+// the generic 15s heartbeat. The dial is short (1s): a daemon
+// that bound its port answers at once on loopback, and a slow
+// answer means compile() restarts it anyway. The fingerprint
+// comparison lives in compile() itself — a stale-jar restart is
+// rare, and tryKotlinDaemonCompile still notes it after the fact.
+func (c *kotlinDaemonClient) daemonNeedsStart() bool {
+	st, err := c.readState()
+	if err != nil {
+		return true
+	}
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), time.Second)
+	if err != nil {
+		return true
+	}
+	conn.Close()
+	return false
+}
+
 // ensureRunning starts the daemon when no live one matches the
 // fingerprint, then waits for its state file. It reports whether
 // this call started it. A daemon that is already running with the

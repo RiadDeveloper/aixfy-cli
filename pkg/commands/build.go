@@ -2884,11 +2884,23 @@ func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, 
 	}
 	t0 := time.Now()
 	client := newKotlinDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, aixfycJar)
+	// Announce a daemon start BEFORE the wait (see
+	// daemonNeedsStart): the first build of the day starts the
+	// daemon JVM (~20s) and until now nothing said so — only the
+	// generic 15s heartbeat. A warm daemon answers the dial, so
+	// this stays silent on the fast path.
+	announcedStart := client.daemonNeedsStart()
+	if announcedStart {
+		bc.lgr.Info("Starting the Kotlin compiler daemon — first compile takes a while, later builds reuse it")
+	}
 	served, started, err := client.compile(argsFile)
 	if !served {
 		return false, nil
 	}
-	if started {
+	if started && !announcedStart {
+		// The daemon was (re)started after the pre-check — a
+		// fingerprint change, or a daemon that died
+		// mid-request — so the warm-up note still belongs here.
 		bc.lgr.Info("Kotlin daemon started — warming up (first compile is slower, later builds reuse it)")
 	}
 	bc.profile("kotlin (daemon)", t0)
