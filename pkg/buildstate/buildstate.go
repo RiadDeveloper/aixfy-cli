@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -369,6 +370,84 @@ type FingerprintOptions struct {
 	// found (or it came from PATH / a bundle with no versioned
 	// parent dir) — skipped, not an error.
 	AidlVersion string
+	// Memo, when non-nil, shares the per-build constants across
+	// the two ComputeFingerprint calls of one build (pre-build
+	// and post-build): the `java -version` output and a remote
+	// license URL's content. Neither can change mid-build, but
+	// recomputing them costs a JVM spawn and an HTTP fetch on
+	// every call — on the phone the probe alone is a cold JVM
+	// start through the jvm-runner. One memo per build (the
+	// build creates it and passes it both times); nil means no
+	// memoization, so direct callers keep the old behavior — a
+	// shared memo must never outlive its build, or a changed
+	// remote license would stop invalidating the skip.
+	Memo *FingerprintMemo
+}
+
+// FingerprintMemo carries the per-build constants
+// ComputeFingerprint would otherwise recompute on every call:
+// the `java -version` output (keyed by java exe path) and a
+// remote license URL's content (keyed by URL, successes only —
+// a failed fetch is retried next call, exactly like the
+// unmemoized path). The JDK and the served license cannot change
+// mid-build, so sharing them across the pre- and post-build
+// calls is output-identical; the memo is deliberately NOT
+// process-global, so a later build (or a test that edits the
+// served license) still sees fresh values.
+type FingerprintMemo struct {
+	mu           sync.Mutex
+	javaVersions map[string]javaVersionEntry
+	licenses     map[string][]byte
+}
+
+type javaVersionEntry struct {
+	out string
+	ok  bool
+}
+
+// javaVersion returns the `java -version` output for exe, running
+// the probe at most once per exe path for this memo's lifetime.
+// The probe goes through ProcessRunner's capture form, not
+// exec.Command directly: on Android `java` is the jvm-runner,
+// and the runner's argv handling lives behind that funnel.
+// Capped at a minute, like the unmemoized call site.
+func (m *FingerprintMemo) javaVersion(javaExe string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.javaVersions == nil {
+		m.javaVersions = make(map[string]javaVersionEntry)
+	}
+	if e, ok := m.javaVersions[javaExe]; ok {
+		return e.out, e.ok
+	}
+	out, ok := "", false
+	pr := &utils.ProcessRunner{Timeout: time.Minute}
+	if res, err := pr.RunOutput(javaExe, []string{"-version"}, nil); err == nil {
+		out, ok = res, true
+	}
+	m.javaVersions[javaExe] = javaVersionEntry{out: out, ok: ok}
+	return out, ok
+}
+
+// remoteLicense returns a `license:` URL's content, fetching at
+// most once per URL for this memo's lifetime. Only successes are
+// cached: a failed fetch behaves like the unmemoized path and is
+// retried (and skipped) on the next call.
+func (m *FingerprintMemo) remoteLicense(url string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.licenses == nil {
+		m.licenses = make(map[string][]byte)
+	}
+	if data, ok := m.licenses[url]; ok {
+		return data, nil
+	}
+	data, err := fetchRemoteLicense(url)
+	if err != nil {
+		return nil, err
+	}
+	m.licenses[url] = data
+	return data, nil
 }
 
 // ComputeFingerprint hashes everything that determines the .aix content:
@@ -486,7 +565,15 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// so a failed fetch cannot certify a stale one).
 	if cfg != nil && cfg.License != "" {
 		if strings.HasPrefix(cfg.License, "http://") || strings.HasPrefix(cfg.License, "https://") {
-			if data, err := fetchRemoteLicense(cfg.License); err == nil {
+			// With a memo (one build's two calls) the fetch runs
+			// once per URL; without one it runs every call, as
+			// before — a changed remote license must still
+			// invalidate the skip on the next build.
+			fetch := fetchRemoteLicense
+			if opts.Memo != nil {
+				fetch = opts.Memo.remoteLicense
+			}
+			if data, err := fetch(cfg.License); err == nil {
 				write("license", data)
 			}
 		} else if data, err := os.ReadFile(filepath.Join(fs.Cwd, cfg.License)); err == nil {
@@ -698,11 +785,19 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// and the runner's argv handling lives behind that funnel.
 	// The probe is capped at a minute: it should answer in well
 	// under a second, and the ProcessRunner default (30 minutes)
-	// would stall the build on a hung runner.
+	// would stall the build on a hung runner. With a memo (one
+	// build's two calls) the probe runs once per java exe; without
+	// one it runs every call, as before.
 	if javaExe := fs.JavaExe(); javaExe != "" {
-		pr := &utils.ProcessRunner{Timeout: time.Minute}
-		if out, err := pr.RunOutput(javaExe, []string{"-version"}, nil); err == nil {
-			write("jdk", []byte(out))
+		if opts.Memo != nil {
+			if out, ok := opts.Memo.javaVersion(javaExe); ok {
+				write("jdk", []byte(out))
+			}
+		} else {
+			pr := &utils.ProcessRunner{Timeout: time.Minute}
+			if out, err := pr.RunOutput(javaExe, []string{"-version"}, nil); err == nil {
+				write("jdk", []byte(out))
+			}
 		}
 	}
 

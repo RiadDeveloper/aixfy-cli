@@ -183,6 +183,28 @@ type BuildCommand struct {
 	// per build is enough; a failed probe is never cached.
 	javaMajorVersion   int
 	javaMajorVersionOK bool
+	// compileClasspathCache memoizes the compile classpath for
+	// one Run (see buildCompileClasspath): the pre-compile
+	// checks and compile() each resolved it from the boxes
+	// (~0.5s on AdMob), and nothing mutates the boxes between
+	// the two calls — the sync already ran, and the on-demand
+	// stdlib fetch clears the cache before recomputing. An
+	// error is cached too: the inputs are identical, so a
+	// recompute would fail the same way. Cleared at the top
+	// of Run, so a reused BuildCommand never serves a stale
+	// classpath to a second build.
+	compileClasspathCache    []string
+	compileClasspathCacheErr error
+	compileClasspathCacheOK  bool
+	// libraryJarsCache memoizes providedLibraryJars for one Run
+	// (see providedLibraryJars): R8, D8 and ProGuard each
+	// re-resolved the provided + extension closures and
+	// re-expanded the library jars, although all three calls
+	// run after compile with identical inputs. Same
+	// one-Run lifetime as the classpath cache above.
+	libraryJarsCache    []string
+	libraryJarsCacheErr error
+	libraryJarsCacheOK  bool
 	// heldLogLine holds one subprocess output line that may be the
 	// header of a multi-line R8 diagnostic (see logLine): it is
 	// printed unless the next line turns out to be known R8 noise,
@@ -679,6 +701,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	bc.stopwatch = time.Now()
 	bc.lgr.StartTask("Initializing build")
+	// Per-Run caches (compile classpath, library jars) start
+	// empty: a reused BuildCommand must never serve a previous
+	// build's resolution to this one.
+	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
+	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, nil, false
 
 	// Tell the resolver the JDK version up front (release file
 	// only, no probe — a probe here would spawn a JVM on the
@@ -1085,6 +1112,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		ndkPath = cfg.Native.NdkPath
 	}
 	ndkDir, ndkVersion := findNDKWithPath(ndkPath)
+	// One fingerprint memo for this build's two ComputeFingerprint
+	// calls (pre-build + post-build): the `java -version` probe
+	// and a remote license fetch then run once per build instead
+	// of twice — on the phone the probe alone is a cold JVM start.
+	fpMemo := &buildstate.FingerprintMemo{}
 	fpOpts := buildstate.FingerprintOptions{
 		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
 		ZipOptimize: zipOptimize, Blocks: blocks,
@@ -1095,6 +1127,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		CMakeVersion: toolVersion(findCMake(ndkDir)),
 		StripVersion: toolVersion(findStripTool(ndkPath)),
 		AidlVersion:  aidlToolVersion(bc.fs),
+		Memo:         fpMemo,
 	}
 	fpT0 := time.Now()
 	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
@@ -1468,20 +1501,29 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// because any modern dependency (Kotlin, Java 8+ bytecode) needs
 	// it below API 26, and it is a no-op at API 26+.
 	if cfg.Desugar && cfg.MinSDK < 24 {
-		// The desugarer was written and tested for API 19 and up
-		// (its own floor — see Desugar.kt main): below 19 it still
-		// runs, but the output is untested there, so say so once
-		// per build instead of passing min_sdk straight through
-		// in silence.
-		if cfg.MinSDK < 19 {
-			bc.lgr.Warn(fmt.Sprintf("min_sdk %d is below 19, the lowest API level the bundled desugarer was written and tested for; builds below 19 are untested — raise min_sdk to 19 if the app misbehaves on old devices", cfg.MinSDK))
+		// Content gate: the desugarer only rewrites lambdas
+		// and interface default/static methods, so a sources
+		// jar holding none of them skips the JVM spawn
+		// entirely (see jarNeedsDesugar). D8 still desugars
+		// at dex time if anything downstream needs it.
+		if !jarNeedsDesugar(sourcesJarPath) {
+			bc.lgr.Log("Skipping the desugarer — no lambdas or interface default/static methods in the extension sources.")
+		} else {
+			// The desugarer was written and tested for API 19 and up
+			// (its own floor — see Desugar.kt main): below 19 it still
+			// runs, but the output is untested there, so say so once
+			// per build instead of passing min_sdk straight through
+			// in silence.
+			if cfg.MinSDK < 19 {
+				bc.lgr.Warn(fmt.Sprintf("min_sdk %d is below 19, the lowest API level the bundled desugarer was written and tested for; builds below 19 are untested — raise min_sdk to 19 if the app misbehaves on old devices", cfg.MinSDK))
+			}
+			bc.lgr.StartTask("Desugaring Java 8 language features")
+			if err := bc.execDesugarer(sourcesJarPath, cfg); err != nil {
+				bc.catchAndStop(err)
+				return 1
+			}
+			bc.lgr.StopTask(true)
 		}
-		bc.lgr.StartTask("Desugaring Java 8 language features")
-		if err := bc.execDesugarer(sourcesJarPath, cfg); err != nil {
-			bc.catchAndStop(err)
-			return 1
-		}
-		bc.lgr.StopTask(true)
 	} else if cfg.Desugar {
 		bc.lgr.Log("Skipping the desugarer — min_sdk 24+ supports lambdas and default methods natively.")
 	}
@@ -1871,6 +1913,10 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// runtime problem again through buildCompileClasspath.
 	depClasspath, cpErr := compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
 	bc.profile("pre-compile classpath", preCheckT0)
+	// Memoize for compile(): the boxes do not change between the
+	// checks and the compile, so buildCompileClasspath reuses
+	// this instead of resolving the same classpath a second time.
+	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = depClasspath, cpErr, true
 	if cpErr != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Could not compute the dependency classpath for the source checks (%v); checking deps/ only.", cpErr))
 		depClasspath = nil
@@ -2362,7 +2408,20 @@ func fastJavacArgsForGOOS(goos string) []string {
 // when the project uses Kotlin. Shared with `aixfy test`, which compiles
 // test sources against the same classpath.
 func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, error) {
-	cp, err := compileClasspath(bc.lib, cfg, bc.warnOnce)
+	// Reuse the pre-compile checks' resolution when they already
+	// computed it: the boxes are unchanged between the checks
+	// and the compile (the sync ran before both), so resolving
+	// the same ~106-jar classpath twice is pure waste. The
+	// on-demand stdlib fetch below clears the cache before
+	// recomputing, so a fetch still yields a fresh classpath.
+	var cp []string
+	var err error
+	if bc.compileClasspathCacheOK {
+		cp, err = bc.compileClasspathCache, bc.compileClasspathCacheErr
+	} else {
+		cp, err = compileClasspath(bc.lib, cfg, bc.warnOnce)
+		bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = cp, err, true
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2390,8 +2449,13 @@ func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, err
 			ktVer = utils.DefaultKtVersion
 		}
 		if ferr := bc.fetchKotlinStdlib(ktVer, cfg); ferr == nil {
+			// The fetch changed the box, so the cached
+			// classpath is stale: clear it before recomputing
+			// and store the fresh one.
+			bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
 			if cp2, err2 := compileClasspath(bc.lib, cfg, bc.warnOnce); err2 == nil {
 				cp = cp2
+				bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = cp2, nil, true
 			}
 		} else {
 			bc.lgr.Dbg(fmt.Sprintf("On-demand Kotlin stdlib fetch failed: %v", ferr))
@@ -4046,14 +4110,27 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 // not a newer one the .aix will never contain. When the closure
 // ships no stdlib, or the versions agree, the list is unchanged.
 func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]string, error) {
+	// Memoized for one Run: R8, D8 and ProGuard each ask for the
+	// same list after compile, and re-resolving the provided +
+	// extension closures plus re-expanding the library jars is
+	// pure waste — the boxes do not change between the calls.
+	// The `what` name only feeds the error text; the list is
+	// identical for every caller, and a failing first call aborts
+	// the build, so a cached error never misnames a later step.
+	if bc.libraryJarsCacheOK {
+		return bc.libraryJarsCache, bc.libraryJarsCacheErr
+	}
 	provided, err := bc.lib.ProvidedDependencies(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list provided dependencies for the %s library classpath: %w", what, err)
+		bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, fmt.Errorf("failed to list provided dependencies for the %s library classpath: %w", what, err), true
+		return nil, bc.libraryJarsCacheErr
 	}
 	if closure, err := bc.lib.ExtensionDependencies(cfg, false, false, true); err == nil {
 		provided = dropSupersededProvidedStdlib(closure, provided, bc.warnOnce)
 	}
-	return bc.expandLibraryJars(provided, what)
+	jars, err := bc.expandLibraryJars(provided, what)
+	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = jars, err, true
+	return jars, err
 }
 
 // mitLibraryJars returns the -libraryjar paths MIT's app build will

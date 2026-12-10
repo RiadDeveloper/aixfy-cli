@@ -1039,7 +1039,10 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	// desugaring here would only rewrite classes the build otherwise
 	// leaves alone (S-4: the old code desugared repacked AARs whenever
 	// desugar was on, while sources skipped the desugarer at min 24+).
-	if cfg.Desugar && cfg.MinSDK < 24 {
+	// Same content gate as the sources jar (see jarNeedsDesugar):
+	// a relocated jar with no lambdas and no interface
+	// default/static methods skips the JVM spawn.
+	if cfg.Desugar && cfg.MinSDK < 24 && jarNeedsDesugar(relocatedJar) {
 		desugaredJar := filepath.Join(workDir, stem+".desugared.jar")
 		if err := bc.runDesugarer(relocatedJar, desugaredJar, cfg); err != nil {
 			return "", fmt.Errorf("desugaring %s failed: %w", plan.origName, err)

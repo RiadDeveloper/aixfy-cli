@@ -17,7 +17,12 @@ type classConstantPool struct {
 	classes      map[int]int // CONSTANT_Class index -> name index
 	nameAndTypes map[int]int // CONSTANT_NameAndType index -> name index
 	methodrefs   []classMethodref
-	poolEnd      int // byte offset just past the constant pool
+	// hasInvokeDynamic is set when the pool holds a
+	// CONSTANT_InvokeDynamic entry (tag 18): an invokedynamic
+	// instruction always references one, so no tag-18 entry
+	// means no invokedynamic instruction in the class.
+	hasInvokeDynamic bool
+	poolEnd          int // byte offset just past the constant pool
 }
 
 type classMethodref struct{ classIdx, ntIdx int }
@@ -103,6 +108,9 @@ func parseClassConstantPool(data []byte) (*classConstantPool, bool) {
 		case 16: // MethodType
 			off += 3
 		case 17, 18: // Dynamic, InvokeDynamic
+			if tag == 18 {
+				cp.hasInvokeDynamic = true
+			}
 			off += 5
 		case 19, 20: // Module, Package
 			off += 3
