@@ -990,11 +990,14 @@ func pgRules(org string) string {
   *;
 }
 
-# ProGuard sometimes (randomly) renames references to the following classes in 
-# the extensions, this rule prevents that from happening. Keep this rule even
-# if you don't use these classes in your extension.
--keeppackagenames gnu.kawa**, gnu.expr**
-
+# The kawa keeppackagenames rule used to live here, but it is gone
+# on purpose: the build adds "-keeppackagenames gnu.kawa**,
+# gnu.expr**" itself on every shrinker run (gatherProguardRules),
+# so a copy in the template only bought a warning — the local rule
+# matches no class in a fresh project's merged jar, and the
+# shrinker ignores it. Projects that already carry the rule keep
+# working; it is simply redundant there too.
+#
 # Repackages all the optimized classes into ` + org + `.repackaged package in resulting
 # AIX. Repackaging is necessary to avoid clashes with the other extensions that
 # might be using same libraries as you.
