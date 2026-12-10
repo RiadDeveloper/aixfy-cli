@@ -1247,6 +1247,18 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 			if err != nil {
 				if IsDownloadStall(err) && !stalledOnce {
 					stalledOnce = true
+					// Say so NOW, not only when the retry
+					// also stalls: the retry costs another
+					// full stall window, so a silent retry
+					// reads as a frozen progress line for
+					// 40s+ (the CJHCH 87% stall) while the
+					// build is actually working the problem.
+					// The warning names the file and the
+					// bytes it reached, so the user sees
+					// what is stuck instead of a frozen
+					// percent — and the retry still gets
+					// its chance to save the build.
+					r.warn(fmt.Sprintf("%v — retrying once", err))
 					continue
 				}
 				return nil, err
