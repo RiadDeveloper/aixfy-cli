@@ -284,19 +284,31 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 			}
 		}
 	}
-	// The stdlib for a fresh Kotlin project's editor files comes
-	// from the local kotlinc install (the same source the build
-	// uses), not from cache state: at create time there is no
-	// aixfy.yml yet, so the per-project cache box is not even open
-	// and ProvidedDependencies only finds the stdlib when it was
-	// already cached by an earlier sync.
-	if isKotlin && kotlinStdlibJar == "" && c.lib != nil {
+	// The Kotlin runtime jars for a fresh project's editor files
+	// come from the local kotlinc install (the same source the
+	// build uses), not from cache state: at create time there is
+	// no aixfy.yml yet, so the per-project cache box is not even
+	// open and ProvidedDependencies only finds the stdlib when it
+	// was already cached by an earlier sync. Both runtime jars
+	// go in: the compile classpath carries kotlin-stdlib.jar AND
+	// annotations-13.0.jar (the kapt-stub javac pass needs the
+	// annotations), so the editor files must list both, or the
+	// VS Code include list diverges from the exact javac
+	// classpath. The stdlib is appended only when
+	// ProvidedDependencies did not already supply it (same file
+	// twice would list it twice); the annotations jar is never a
+	// declared dependency, so it always comes from here.
+	if isKotlin && c.lib != nil {
 		if jars, err := c.lib.KotlinRuntimeJars(utils.DefaultKtVersion); err == nil {
 			for _, j := range jars {
-				if filepath.Base(j) == "kotlin-stdlib.jar" {
-					kotlinStdlibJar = j
+				switch filepath.Base(j) {
+				case "kotlin-stdlib.jar":
+					if kotlinStdlibJar == "" {
+						kotlinStdlibJar = j
+						providedDepJars = append(providedDepJars, j)
+					}
+				case "annotations-13.0.jar":
 					providedDepJars = append(providedDepJars, j)
-					break
 				}
 			}
 		}
@@ -1543,10 +1555,10 @@ const ijLocalDepsXml = `<component name="libraryTable">
 
 // kotlinCreateConfig is the minimal config a fresh Kotlin project gets:
 // Kotlin on, at the default compiler version. It carries no stdlib
-// entry: the template declares the stdlib under `dependencies:`
-// (bundled, not compile-time), and the stdlib for the editor files
-// resolves from the Kotlin runtime jars instead (see the
-// KotlinRuntimeJars fallback in the create flow).
+// entry: the template no longer declares the stdlib under
+// `dependencies:` (item 8 — the build bundles it instead), and the
+// stdlib for the editor files resolves from the Kotlin runtime jars
+// instead (see the KotlinRuntimeJars fallback in the create flow).
 func kotlinCreateConfig() *config.Config {
 	return &config.Config{
 		Kotlin: config.KotlinConfig{

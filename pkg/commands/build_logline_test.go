@@ -355,6 +355,8 @@ func TestLogShrinkerSummaryNotesAreDebugOnly(t *testing.T) {
 // must still print.
 func TestLogLineFoldsProGuardKotlinMetadataNoise(t *testing.T) {
 	bc := newLogLineBuildCommand()
+	// Inside the shrinker phase: the fold applies.
+	bc.inShrinker = true
 
 	out := captureBuildStdout(t, func() {
 		// Three stdlib modules, each with detail lines.
@@ -404,14 +406,18 @@ func TestLogLineFoldsProGuardKotlinMetadataNoise(t *testing.T) {
 // logLine folds ProGuard's duplicate-class notes: the per-class
 // notes and the "there were N duplicate class definitions"
 // summary are counted (the summary's N already covers the
-// per-class notes, so it takes the max), and the troubleshooting
-// URL on the next line is swallowed with them — the logger demotes
-// the "Note:" head to debug, so without the fold the URL prints
-// as a stray link. A real line after the summary, when the URL
-// never comes, must still print: the flag is consumed by exactly
-// one line.
+// per-class notes, so it replaces the running count), and the
+// troubleshooting URL on the next line is swallowed with them —
+// the logger demotes the "Note:" head to debug, so without the
+// fold the URL prints as a stray link. A real line after the
+// summary, when the URL never comes, must still print: the flag
+// stays set until the URL arrives (a foreign line interleaved
+// between summary and URL must not consume it) and is cleared
+// when the shrinker step ends.
 func TestLogLineFoldsProGuardDuplicateNotes(t *testing.T) {
 	bc := newLogLineBuildCommand()
+	// Inside the shrinker phase: the fold applies.
+	bc.inShrinker = true
 
 	out := captureBuildStdout(t, func() {
 		bc.logLine("Note: duplicate definition of library class [org.intellij.lang.annotations.Flow]")
@@ -434,6 +440,7 @@ func TestLogLineFoldsProGuardDuplicateNotes(t *testing.T) {
 
 	// Summary without per-class notes: the summary's N is the count.
 	bc2 := newLogLineBuildCommand()
+	bc2.inShrinker = true
 	captureBuildStdout(t, func() {
 		bc2.logLine("Note: there were 7 duplicate class definitions.")
 		bc2.logLine("      (https://www.guardsquare.com/proguard/manual/troubleshooting#duplicateclass)")
@@ -442,9 +449,11 @@ func TestLogLineFoldsProGuardDuplicateNotes(t *testing.T) {
 		t.Fatalf("summary-only pgDuplicateClasses = %d, want 7", bc2.pgDuplicateClasses)
 	}
 
-	// The URL flag is consumed by one line: when the URL never
-	// comes, the next real line still prints.
+	// A foreign line interleaved between the summary and its URL
+	// must not consume the flag: the real line prints, the flag
+	// stays set, and the URL arriving after it is still swallowed.
 	bc3 := newLogLineBuildCommand()
+	bc3.inShrinker = true
 	out3 := captureBuildStdout(t, func() {
 		bc3.logLine("Note: there were 1 duplicate class definitions.")
 		bc3.logLine("Warning: the next line is real, not a URL")
@@ -452,8 +461,53 @@ func TestLogLineFoldsProGuardDuplicateNotes(t *testing.T) {
 	if !strings.Contains(out3, "the next line is real, not a URL") {
 		t.Fatalf("real line after the summary was swallowed:\n%s", out3)
 	}
+	if !bc3.expectPgDuplicateURL {
+		t.Fatal("flag was consumed by the interleaved line, want it kept until the URL arrives")
+	}
+	out3b := captureBuildStdout(t, func() {
+		bc3.logLine("      (https://www.guardsquare.com/proguard/manual/troubleshooting#duplicateclass)")
+	})
+	if strings.Contains(out3b, "troubleshooting#duplicateclass") {
+		t.Fatalf("URL after an interleaved line leaked:\n%s", out3b)
+	}
 	if bc3.expectPgDuplicateURL {
-		t.Fatal("folding left expectPgDuplicateURL behind")
+		t.Fatal("flag was not consumed by the URL")
+	}
+
+	// Per-class notes arriving after the summary must not raise
+	// the count above the summary's N.
+	bc4 := newLogLineBuildCommand()
+	bc4.inShrinker = true
+	captureBuildStdout(t, func() {
+		bc4.logLine("Note: there were 2 duplicate class definitions.")
+		bc4.logLine("Note: duplicate definition of library class [org.example.Late]")
+	})
+	if bc4.pgDuplicateClasses != 2 {
+		t.Fatalf("pgDuplicateClasses = %d, want 2 (summary N, not 3)", bc4.pgDuplicateClasses)
+	}
+}
+
+// The ProGuard fold is scoped to the shrinker phase: the same
+// shapes arriving from another step (kotlinc, javac, the
+// desugarer) must print, not fold — a real error from one of
+// those must never be hidden. The logger demotes "Note:" lines to
+// debug, so the test runs with a debug logger to see them.
+func TestLogLineProGuardFoldNeedsShrinkerPhase(t *testing.T) {
+	bc := newLogLineBuildCommand()
+	bc.lgr.Debug = true
+
+	out := captureBuildStdout(t, func() {
+		bc.logLine("Warning: Kotlin module errors encountered in module kotlin-stdlib. Not processing the metadata for this module.")
+		bc.logLine("Note: duplicate definition of library class [org.intellij.lang.annotations.Flow]")
+		bc.logLine("Note: there were 2 duplicate class definitions.")
+	})
+	if bc.pgKotlinModules != 0 || bc.pgDuplicateClasses != 0 {
+		t.Fatalf("fold counted outside the shrinker phase: modules=%d duplicates=%d", bc.pgKotlinModules, bc.pgDuplicateClasses)
+	}
+	for _, want := range []string{"Kotlin module errors", "duplicate definition", "duplicate class definitions"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("ProGuard-shaped line outside the shrinker phase was folded (%q missing):\n%s", want, out)
+		}
 	}
 }
 
@@ -523,6 +577,7 @@ func TestLogShrinkerSummaryProGuardNotesAreDebugOnly(t *testing.T) {
 	bc.pgKotlinModules = 3
 	bc.pgKotlinClasses = 5
 	bc.pgKotlinMetadataErrors = 141
+	bc.pgKotlinMetadataErrorsSeen = true
 	bc.pgDuplicateClasses = 1
 	out := captureBuildStdout(t, func() {
 		bc.logShrinkerSummary("ProGuard", jarPath, 1027, 1555131)
@@ -536,7 +591,7 @@ func TestLogShrinkerSummaryProGuardNotesAreDebugOnly(t *testing.T) {
 
 	dbgLgr := services.NewLogger()
 	dbgLgr.Debug = true
-	bcDbg := &BuildCommand{lgr: dbgLgr, pgKotlinModules: 3, pgKotlinClasses: 5, pgKotlinMetadataErrors: 141, pgDuplicateClasses: 1}
+	bcDbg := &BuildCommand{lgr: dbgLgr, pgKotlinModules: 3, pgKotlinClasses: 5, pgKotlinMetadataErrors: 141, pgKotlinMetadataErrorsSeen: true, pgDuplicateClasses: 1}
 	outDbg := captureBuildStdout(t, func() {
 		bcDbg.logShrinkerSummary("ProGuard", jarPath, 1027, 1555131)
 	})

@@ -1704,12 +1704,18 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 			}
 		}
 		if len(byCoord) > 0 {
+			// All three numbers share one unit — distinct
+			// coordinates, not box keys: two keys (jar + aar)
+			// can share one g:a:v, and the sources jar derives
+			// from the coordinate alone, so counting keys made
+			// the cached figure wrong (2 keys, 1 coord, both
+			// needing sources printed "1 sources cached").
 			total := 0
 			seen := make(map[string]bool)
 			needSrcCoords := make(map[string]bool)
 			for _, p := range parsed {
-				if !seen[p.key] {
-					seen[p.key] = true
+				if !seen[p.art.Coordinate] {
+					seen[p.art.Coordinate] = true
 					total++
 				}
 				if p.needsSrc {
@@ -2044,6 +2050,13 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			dc.lgr.Info(fmt.Sprintf("Resolving %d/%d %s", rootIdx, totalRoots, coord))
 			resolved, err := res.ResolveArtifact(coord, sc, exclude)
 			if err != nil {
+				// Clear the live "Resolving dependencies" line
+				// before the error prints: the loop's early
+				// return used to skip finish(), leaving the
+				// live line lingering above the error. (A
+				// defer would mistime it — finish belongs
+				// here, before the download phase starts.)
+				resolveTrk.finish()
 				return nil, err
 			}
 			for _, art := range resolved {
@@ -2140,8 +2153,11 @@ func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver,
 	// for a 5-file download and can never reach its own total.
 	// Sources jars ride along as bonus detail (shown in flight,
 	// named if slow, "+ N sources jars" in the finish line) but
-	// never move the headline — see downloadTracker.
-	tracker := newDownloadTracker(dc.lgr, toDownload, false)
+	// never move the headline — see downloadTracker. The entry
+	// cap is the full list, not toDownload: a cached artifact
+	// whose checksum fails is re-downloaded, and its progress
+	// must still get an entry (see withEntryCap).
+	tracker := newDownloadTracker(dc.lgr, toDownload, false).withEntryCap(len(list))
 	res.OnDownloadProgress = tracker.progress
 	res.OnDownload = tracker.downloaded
 	defer func() {

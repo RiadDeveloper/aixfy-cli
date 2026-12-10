@@ -109,6 +109,38 @@ func TestCleanDepStoreReal(t *testing.T) {
 	}
 }
 
+// A missing-sources marker is a derived record, not content:
+// cleaning the store removes it even from the newest version
+// dir, so the next sync re-probes instead of trusting it.
+func TestCleanDepStoreRemovesMissingSourcesMarkers(t *testing.T) {
+	store := t.TempDir()
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/2.0.0/lib-2.0.0.jar"), "new-jar")
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/2.0.0/lib-2.0.0-sources.jar.aixfy-missing"), "missing")
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/1.0.0/lib-1.0.0-sources.jar.aixfy-missing"), "missing")
+
+	removed, _, kept, err := cleanDepStore(store, map[string]bool{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2 (both markers)", removed)
+	}
+	if kept != 1 {
+		t.Fatalf("kept = %d, want 1 (the newest jar)", kept)
+	}
+	for _, gone := range []string{
+		"com/example/lib/2.0.0/lib-2.0.0-sources.jar.aixfy-missing",
+		"com/example/lib/1.0.0/lib-1.0.0-sources.jar.aixfy-missing",
+	} {
+		if _, err := os.Stat(filepath.Join(store, gone)); !os.IsNotExist(err) {
+			t.Fatalf("%s still exists after clean", gone)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(store, "com/example/lib/2.0.0/lib-2.0.0.jar")); err != nil {
+		t.Fatalf("newest jar was removed, want it kept: %v", err)
+	}
+}
+
 func TestCleanDepStoreKeepsPomsAndSidecars(t *testing.T) {
 	store := t.TempDir()
 	// NEW-7: a stale version's jar goes, but its POM and the POM's

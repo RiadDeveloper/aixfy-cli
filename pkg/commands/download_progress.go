@@ -45,6 +45,7 @@ type downloadTracker struct {
 
 	totalFiles    int
 	countSources  bool
+	capFiles      int // max artifact entries recorded (see withEntryCap)
 	doneFiles     int
 	sourcesDone   int
 	artifactFiles int // non-sources entries in files (the cap's count)
@@ -78,10 +79,25 @@ func newDownloadTracker(lgr *services.Logger, totalFiles int, countSources bool)
 		lgr:          lgr,
 		live:         lgr.LiveProgress(),
 		totalFiles:   totalFiles,
+		capFiles:     totalFiles,
 		countSources: countSources,
 		files:        make(map[string]*trackedDownload),
 		started:      time.Now(),
 	}
+}
+
+// withEntryCap raises the number of artifact entries the tracker
+// will record above totalFiles — the headline denominator stays
+// totalFiles. The Maven phase needs it: a cached artifact whose
+// checksum fails is re-downloaded (IsCached counts it cached, so
+// it is not in toDownload), and its first progress event must
+// still get an entry, or finish() undercounts by one and the live
+// headline can read N/N while a file is still in flight.
+func (t *downloadTracker) withEntryCap(n int) *downloadTracker {
+	if n > t.capFiles {
+		t.capFiles = n
+	}
+	return t
 }
 
 // progress records a byte-count event for one file. Unknown
@@ -99,7 +115,7 @@ func (t *downloadTracker) progress(coord, fileName string, downloaded, total int
 	sources := strings.HasSuffix(coord, " (sources)")
 	f, ok := t.files[coord]
 	if !ok {
-		if !sources && t.artifactFiles >= t.totalFiles {
+		if !sources && t.artifactFiles >= t.capFiles {
 			return
 		}
 		f = &trackedDownload{coord: coord, fileName: fileName, total: -1, sources: sources}

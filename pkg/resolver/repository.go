@@ -1067,14 +1067,15 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 		}
 		// Cache the checksum that verified this file, so a later
 		// cache hit can be verified from disk without a network
-		// round-trip (verifyCached tries the same extensions in
-		// the same order, so this one file is exactly the one it
-		// will read). Best-effort: the artifact itself is already
-		// verified, and a missing cache file only means the next
-		// hit trusts the bytes, as hand-placed files do. This is
-		// also the only checksum fetch now: the old fetchWithCache
-		// loop re-fetched all three extensions after this, three
-		// wasted round-trips per file.
+		// round-trip (verifyCached tries .sha256, .sha512, .sha1
+		// — never .md5 — so an MD5-only artifact caches a sidecar
+		// no later hit ever reads; harmless, the next hit just
+		// trusts the bytes, as hand-placed files do). Best-effort:
+		// the artifact itself is already verified, and a missing
+		// cache file only means the next hit trusts the bytes.
+		// This is also the only checksum fetch now: the old
+		// fetchWithCache loop re-fetched all three extensions
+		// after this, three wasted round-trips per file.
 		if r.LocalCache != nil {
 			_, _ = r.LocalCache.Save(path+a.ext, res.Content)
 		}

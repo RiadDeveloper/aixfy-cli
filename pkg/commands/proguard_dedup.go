@@ -118,8 +118,15 @@ func splitProguardRuleUnits(rules []string) []proguardRuleUnit {
 		for i < len(lines) {
 			l := lines[i]
 			t := strings.TrimSpace(proguardStripComment(l))
-			depth += strings.Count(l, "{") - strings.Count(l, "}")
-			if strings.Contains(l, "{") {
+			// Braces are counted in the comment-stripped line:
+			// a '{' or '}' inside a '#' comment is not a block
+			// delimiter (the validator counts the same way), and
+			// counting the raw line corrupted unit boundaries —
+			// a '}' in a comment closed the block early and the
+			// following lines became fragments an exact duplicate
+			// could silently drop.
+			depth += strings.Count(t, "{") - strings.Count(t, "}")
+			if strings.Contains(t, "{") {
 				seenBrace = true
 			}
 			i++

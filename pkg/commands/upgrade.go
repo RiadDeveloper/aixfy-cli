@@ -1057,7 +1057,13 @@ func (p *upgradeDownloadProgress) render() {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Downloading %s", p.name)
 	if p.total > 0 {
+		// Clamped: a server sending more than Content-Length
+		// (the download then fails the truncation check) must
+		// never show 105% on the live line first.
 		pct := p.downloaded * 100 / p.total
+		if pct > 100 {
+			pct = 100
+		}
 		fmt.Fprintf(&sb, " · %s/%s (%d%%)", formatBytes(p.downloaded), formatBytes(p.total), pct)
 	} else if p.downloaded > 0 {
 		fmt.Fprintf(&sb, " · %s", formatBytes(p.downloaded))

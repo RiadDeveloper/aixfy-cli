@@ -48,6 +48,42 @@ func TestDeduplicateProguardRulesDropsExactDuplicates(t *testing.T) {
 	}
 }
 
+// A brace inside a '#' comment is not a block delimiter: two
+// rules each carrying a '}' in an inner comment must both survive
+// whole. Before the fix the splitter counted the raw line, so the
+// comment closed the block early and the second rule's "*;" and
+// "}" fragments — exact duplicates of the first rule's — were
+// dropped, leaving Bar's rule as "-keep class Bar { }" with its
+// members no longer kept.
+func TestDeduplicateProguardRulesBraceInComment(t *testing.T) {
+	rules := []string{
+		"-keep class com.example.Foo {",
+		"  # } note",
+		"  *;",
+		"}",
+		"-keep class com.example.Bar {",
+		"  # } note",
+		"  *;",
+		"}",
+	}
+	deduped, dropped := deduplicateProguardRules(rules)
+	joined := strings.Join(deduped, "\n")
+	if len(dropped) != 0 {
+		t.Fatalf("dropped = %q, want nothing dropped:\n%s", dropped, joined)
+	}
+	for _, want := range []string{
+		"-keep class com.example.Foo {",
+		"-keep class com.example.Bar {",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("deduped list lost %q:\n%s", want, joined)
+		}
+	}
+	if strings.Count(joined, "*;") != 2 {
+		t.Errorf("want both member lines kept, got:\n%s", joined)
+	}
+}
+
 // Two rules with different bodies are different rules, even when
 // the directive and class pattern match: the template's
 // "-keepnames ... OptionList { *; }" and the default's fuller

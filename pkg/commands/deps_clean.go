@@ -308,8 +308,13 @@ func cleanDepStore(storePath string, keepFiles map[string]bool, dryRun bool) (re
 		}
 		dir := filepath.Dir(f)
 		// A file outside a version directory is metadata or an
-		// unknown layout entry: keep it.
-		if !versionDirs[dir] || isNewestDir(dir) {
+		// unknown layout entry: keep it. A missing-sources
+		// marker (*.aixfy-missing) is the exception: it is a
+		// derived record, not content, so cleaning the store
+		// must re-probe it even for the newest version —
+		// otherwise `deps clean` leaves the record behind and
+		// the next sync keeps trusting it.
+		if (!versionDirs[dir] || isNewestDir(dir)) && !strings.HasSuffix(base, ".aixfy-missing") {
 			kept++
 			continue
 		}

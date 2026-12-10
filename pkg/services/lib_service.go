@@ -1695,15 +1695,27 @@ func (ls *LibService) HasLocalKotlin(ktVersion string) bool {
 }
 
 // kotlinLibDirHasCompiler reports whether a kotlinc lib dir holds
-// a Kotlin compiler: the stock distribution's kotlin-compiler.jar
-// or the Maven embeddable variant. The runtime jars alone
-// (kotlin-stdlib.jar, annotations-13.0.jar — shipped in the tool
-// tree since item 8 so builds never download the stdlib) are not
-// a compiler, and must not make HasLocalKotlin or KotlincJars
-// treat the dir as one.
+// a Kotlin compiler: the stock distribution's kotlin-compiler.jar,
+// the Maven embeddable variant, or a Maven-assembled layout's
+// versioned kotlin-compiler-<version>.jar (getKotlinLibDir already
+// accepts a dir carrying that name, so this check must too —
+// otherwise the dir is found and then rejected as "not a
+// compiler"). The runtime jars alone (kotlin-stdlib.jar,
+// annotations-13.0.jar — shipped in the tool tree since item 8 so
+// builds never download the stdlib) are not a compiler, and must
+// not make HasLocalKotlin or KotlincJars treat the dir as one.
 func kotlinLibDirHasCompiler(libDir string) bool {
 	for _, name := range []string{"kotlin-compiler-embeddable.jar", "kotlin-compiler.jar"} {
 		if _, err := os.Stat(filepath.Join(libDir, name)); err == nil {
+			return true
+		}
+	}
+	entries, err := os.ReadDir(libDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if name := e.Name(); strings.HasPrefix(name, "kotlin-compiler-") && strings.HasSuffix(name, ".jar") {
 			return true
 		}
 	}

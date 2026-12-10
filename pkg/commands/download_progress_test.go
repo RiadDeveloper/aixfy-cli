@@ -37,6 +37,25 @@ func TestDownloadTrackerSummary(t *testing.T) {
 	}
 }
 
+// The entry cap is the full list, not the headline denominator:
+// a cached artifact whose checksum fails is re-downloaded, so its
+// progress must still get an entry even when the toDownload files
+// have already registered — otherwise finish() undercounts by one.
+func TestDownloadTrackerEntryCapAboveHeadline(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 1, false).withEntryCap(2)
+	tr.progress("com.example:a:1.0", "a-1.0.jar", 500, 1000)
+	tr.progress("com.example:b:1.0", "b-1.0.jar", 500, 1000)
+	tr.downloaded("com.example:a:1.0")
+	tr.downloaded("com.example:b:1.0")
+	if tr.doneFiles != 2 {
+		t.Fatalf("doneFiles = %d, want 2 (both re-downloads counted)", tr.doneFiles)
+	}
+	if tr.totalFiles != 1 {
+		t.Fatalf("totalFiles = %d, want 1 (headline denominator unchanged)", tr.totalFiles)
+	}
+}
+
 // A file whose server sends no Content-Length shows bytes, never
 // a percent — the total is unknown, not zero.
 func TestDownloadTrackerUnknownTotal(t *testing.T) {

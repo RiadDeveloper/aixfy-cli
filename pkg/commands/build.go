@@ -234,13 +234,30 @@ type BuildCommand struct {
 	// verification" — while the build already handles it (the
 	// metadata is stripped before shrinking, the .kotlin_module
 	// files are snapshotted and restored after, A5-L1).
-	pgKotlinModules        int
-	pgKotlinClasses        int
-	pgKotlinMetadataErrors int
+	// pgKotlinMetadataErrorsSeen records whether the "there were
+	// N errors" total line arrived at all: without it the summary
+	// must not print "(0 errors)" for counted modules/classes.
+	pgKotlinModules            int
+	pgKotlinClasses            int
+	pgKotlinMetadataErrors     int
+	pgKotlinMetadataErrorsSeen bool
 	// pgDuplicateClasses counts the ProGuard "duplicate
 	// definition of program/library class" notes logLine folded
-	// away, for the same summary.
-	pgDuplicateClasses int
+	// away, for the same summary. pgDuplicateSummarySeen records
+	// whether the "there were N duplicate class definitions"
+	// summary arrived: once it has, the count is the summary's N
+	// (which already covers the per-class notes) and later
+	// per-class notes must not raise it above N.
+	pgDuplicateClasses     int
+	pgDuplicateSummarySeen bool
+	// inShrinker is true while a shrinker subprocess (R8 or
+	// ProGuard) runs: logLine's ProGuard fold only applies to
+	// that subprocess's output. The fold shapes are
+	// ProGuard-specific in practice, but logLine also drains
+	// kotlinc, javac, AixfyC and the desugarer — an unscoped
+	// fold would hide a real error from any of them if one ever
+	// emitted the same shape.
+	inShrinker bool
 	// expectPgDuplicateURL is set after a ProGuard "there were N
 	// duplicate class definitions" note: the troubleshooting URL
 	// on the next line belongs to that note (whose head the
@@ -461,22 +478,28 @@ func (bc *BuildCommand) logLine(line string) {
 	// without their header, and matching by shape (not by a
 	// swallow flag) keeps the fold correct when ProGuard's
 	// stdout/stderr drains interleave a foreign line mid-block.
-	if strings.Contains(line, "Kotlin module errors encountered in module ") {
+	// Scoped to the shrinker phase (inShrinker): logLine also
+	// drains kotlinc, javac, AixfyC and the desugarer, and a
+	// real error from one of those must never be folded away.
+	if bc.inShrinker && strings.Contains(line, "Kotlin module errors encountered in module ") {
 		bc.pgKotlinModules++
 		return
 	}
-	if strings.Contains(line, "Kotlin metadata errors encountered in ") {
+	if bc.inShrinker && strings.Contains(line, "Kotlin metadata errors encountered in ") {
 		bc.pgKotlinClasses++
 		return
 	}
-	if n, ok := parsePgKotlinMetadataErrorCount(line); ok {
-		bc.pgKotlinMetadataErrors += n
-		return
+	if bc.inShrinker {
+		if n, ok := parsePgKotlinMetadataErrorCount(line); ok {
+			bc.pgKotlinMetadataErrors += n
+			bc.pgKotlinMetadataErrorsSeen = true
+			return
+		}
 	}
 	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "Mismatch between multi-file class parts and references:") ||
+	if bc.inShrinker && (strings.HasPrefix(trimmed, "Mismatch between multi-file class parts and references:") ||
 		strings.HasPrefix(trimmed, "Kotlin module part '") ||
-		strings.HasPrefix(trimmed, "Kotlin annotation has dangling class reference") {
+		strings.HasPrefix(trimmed, "Kotlin annotation has dangling class reference")) {
 		return
 	}
 	// ProGuard's duplicate-class notes: the same class shipped in
@@ -485,28 +508,44 @@ func (bc *BuildCommand) logLine(line string) {
 	// first copy. The per-class notes and the "there were N
 	// duplicate class definitions" summary are counted (the
 	// summary's N already covers the per-class notes, so it
-	// takes the max, never the sum), and the troubleshooting URL
-	// on the line after the summary is swallowed with it: the
+	// replaces the running count instead of adding to it), and
+	// the troubleshooting URL on the line after the summary is
+	// swallowed with it: the
 	// logger demotes "Note:" lines to debug, so without the fold
-	// the URL printed as a stray link with no context.
-	if strings.Contains(line, "duplicate definition of program class") ||
-		strings.Contains(line, "duplicate definition of library class") {
-		bc.pgDuplicateClasses++
-		return
-	}
-	if n, ok := parsePgDuplicateClassCount(line); ok {
-		if n > bc.pgDuplicateClasses {
-			bc.pgDuplicateClasses = n
+	// the URL printed as a stray link with no context. Scoped to
+	// the shrinker phase, like the metadata fold above.
+	if bc.inShrinker && (strings.Contains(line, "duplicate definition of program class") ||
+		strings.Contains(line, "duplicate definition of library class")) {
+		// Once the summary line has set the count, later
+		// per-class notes must not raise it above the summary's
+		// N — the summary already covers them.
+		if !bc.pgDuplicateSummarySeen {
+			bc.pgDuplicateClasses++
 		}
-		bc.expectPgDuplicateURL = true
 		return
 	}
-	if bc.expectPgDuplicateURL {
-		bc.expectPgDuplicateURL = false
-		if strings.HasPrefix(trimmed, "(https://www.guardsquare.com/proguard/manual/troubleshooting#") {
+	if bc.inShrinker {
+		if n, ok := parsePgDuplicateClassCount(line); ok {
+			// The summary's N already covers the per-class
+			// notes, so it replaces the running count instead
+			// of max-ing with it.
+			bc.pgDuplicateClasses = n
+			bc.pgDuplicateSummarySeen = true
+			bc.expectPgDuplicateURL = true
 			return
 		}
-		// Not the URL after all — fall through and print it.
+	}
+	if bc.expectPgDuplicateURL {
+		if strings.HasPrefix(trimmed, "(https://www.guardsquare.com/proguard/manual/troubleshooting#") {
+			bc.expectPgDuplicateURL = false
+			return
+		}
+		// Not the URL after all — leave the flag set so the URL
+		// is still swallowed when it arrives after an interleaved
+		// foreign line, and print this line normally. The flag
+		// is cleared when the shrinker step ends (see
+		// logShrinkerSummary), so it can never eat a URL from a
+		// later step.
 	}
 	// Hold a possible R8 diagnostic header for one line. The header
 	// arrives with R8's level prefix ("Info in <file> ...:", no
@@ -610,6 +649,9 @@ func (bc *BuildCommand) flushHeldLogLine() {
 // after; duplicates keep the first copy).
 func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasses int, beforeSize int64) {
 	bc.flushHeldLogLine()
+	// The shrinker step is over: a troubleshooting URL that never
+	// arrived must not be swallowed from a later step.
+	bc.expectPgDuplicateURL = false
 	afterClasses := -1
 	if set, err := jarClassNameSet(artJarPath); err == nil {
 		afterClasses = len(set)
@@ -628,7 +670,16 @@ func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasse
 		bc.lgr.Dbg(fmt.Sprintf("%s note: %d classes in the bundled runtime jars have malformed inner-class attributes (a known quirk of those jars); safe to ignore", name, bc.r8MalformedInner))
 	}
 	if bc.pgKotlinModules > 0 || bc.pgKotlinClasses > 0 {
-		bc.lgr.Dbg(fmt.Sprintf("%s note: ProGuard could not verify Kotlin metadata for %d modules and %d classes (%d errors) — its metadata reader predates Kotlin 2.4; safe to ignore: the metadata was already stripped before shrinking and the .kotlin_module files are restored afterwards", name, bc.pgKotlinModules, bc.pgKotlinClasses, bc.pgKotlinMetadataErrors))
+		// The "there were N errors" total line does not always
+		// arrive: without it the count is unknown, not zero.
+		errs := ""
+		if bc.pgKotlinMetadataErrorsSeen {
+			errs = fmt.Sprintf(" (%d errors)", bc.pgKotlinMetadataErrors)
+		}
+		// "Stripped" is conditional: the pre-shrink strip keeps
+		// the metadata when kotlin-reflect is in the jar, so the
+		// note must not claim a strip that never happened.
+		bc.lgr.Dbg(fmt.Sprintf("%s note: ProGuard could not verify Kotlin metadata for %d modules and %d classes%s — its metadata reader predates Kotlin 2.4; safe to ignore: the metadata was stripped before shrinking unless kotlin-reflect is present, and the .kotlin_module files are restored afterwards", name, bc.pgKotlinModules, bc.pgKotlinClasses, errs))
 	}
 	if bc.pgDuplicateClasses > 0 {
 		bc.lgr.Dbg(fmt.Sprintf("%s note: %d duplicate class definitions — the same class shipped in two jars; the shrinker kept the first copy; safe to ignore", name, bc.pgDuplicateClasses))
@@ -2057,9 +2108,12 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// here and pass it in directly instead. On error the analyzer
 	// falls back to deps/ plus the env var, and compile() fails
 	// loudly with the real error right after. The warn callback
-	// stays silent (Dbg): compile() reports the same Kotlin
-	// runtime problem again through buildCompileClasspath.
-	depClasspath, cpErr := compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
+	// is bc.warnOnce, not a Dbg closure: the stdlib warnings (a
+	// provided kotlin-stdlib being dropped, compiler/stdlib
+	// version skew) must reach the console and the warnings
+	// recap, and warnOnce dedups by message so the later
+	// buildCompileClasspath call never prints them twice.
+	depClasspath, cpErr := compileClasspath(bc.lib, cfg, bc.warnOnce)
 	bc.profile("pre-compile classpath", preCheckT0)
 	// Memoize for compile(): the boxes do not change between the
 	// checks and the compile, so buildCompileClasspath reuses
@@ -2223,11 +2277,14 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 		// one place at the end, so none of them is lost in the
 		// scrollback — the compiler warnings the collector
 		// gathered plus every tool warning the build printed
-		// inline (a dead keep rule, a duplicate class, a
-		// >4 MB .aix, a deprecated flag, ...). Both sources are
-		// merged and deduped by exact text, and the block is
-		// the same shape as the failure block below, capped at
-		// the same 5 items.
+		// inline (a dead keep rule, a >4 MB .aix, a deprecated
+		// flag, ...). Folded shrinker notes (duplicate classes,
+		// Kotlin-metadata verification) are not warnings and
+		// live in the debug-only shrinker summary instead, so
+		// they never appear here. Both sources are merged and
+		// deduped by exact text, and the block is the same
+		// shape as the failure block below, capped at the same
+		// 5 items.
 		bc.logWarningsRecap()
 		// Where the time went: the slow steps, in order, so the
 		// author sees at a glance what a build actually cost —
@@ -2266,8 +2323,7 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 		bc.lgr.Log("")
 	} else {
 		// A failed build had warnings too — a deprecation the
-		// author should still fix, a duplicate class that may
-		// be why the build broke — and they were lost in the
+		// author should still fix — and they were lost in the
 		// scrollback exactly when the author most needs them.
 		// Same recap as the success path, before the banner.
 		bc.logWarningsRecap()
@@ -4380,6 +4436,8 @@ func (bc *BuildCommand) expandLibraryJars(provided []resolver.Artifact, what str
 }
 
 func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) error {
+	bc.inShrinker = true
+	defer func() { bc.inShrinker = false }()
 	optimizedJar := filepath.Join(filepath.Dir(artJarPath), "AndroidRuntime.optimized.jar")
 
 	pgJars, err := bc.lib.PgJars()
@@ -4622,6 +4680,8 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 }
 
 func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
+	bc.inShrinker = true
+	defer func() { bc.inShrinker = false }()
 	// Snapshot the Kotlin module metadata before R8 runs: R8 drops
 	// .kotlin_module resources from its output, and its pg-compat
 	// parser rejects -keepresourcefiles, so no rule can keep them
