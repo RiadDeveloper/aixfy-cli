@@ -135,7 +135,7 @@ func TestMergeGateSeesKotlinInShippedWholeAar(t *testing.T) {
 	}
 	cfg.Dependencies = []string{"com.example:fake-lib:1.0"}
 	bc := &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
-	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false)
+	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false, false)
 	assertKotlinShippedWholeOutcome(t, out, err, "fake-lib-1.0")
 	if err == nil && mergedJarHasClass(t, out, "com/lib/KtLib.class") {
 		t.Error("the shipped-whole AAR's classes were merged into AndroidRuntime.jar — they must ship only inside the AAR")
@@ -161,7 +161,7 @@ func TestMergeGateSeesKotlinInSharedJar(t *testing.T) {
 	cfg.Dependencies = []string{"com.example:shared-lib:1.0"}
 	cfg.SharedDeps = []string{"com.example:shared-lib:1.0"}
 	bc := &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
-	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false)
+	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false, false)
 	assertKotlinShippedWholeOutcome(t, out, err, "shared-lib-1.0.jar")
 	if err == nil && mergedJarHasClass(t, out, "com/lib/SharedKt.class") {
 		t.Error("the shared jar's classes were merged into AndroidRuntime.jar — they must ship whole only")

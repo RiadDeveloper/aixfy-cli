@@ -54,7 +54,7 @@ func mergeDupTestJar(t *testing.T, bc *BuildCommand, zw *zip.Writer, jarPath str
 		t.Fatalf("open %s: %v", jarPath, err)
 	}
 	defer zr.Close()
-	if err := bc.mergeJarEntries(zw, zr, jarPath, addedPaths, origins, cfg, nil, zip.Deflate); err != nil {
+	if err := bc.mergeJarEntries(zw, zr, jarPath, addedPaths, origins, cfg, nil, zip.Deflate, false); err != nil {
 		t.Fatalf("mergeJarEntries(%s): %v", jarPath, err)
 	}
 }

@@ -869,6 +869,18 @@ func resolveShrinkers(cfg *config.Config, pgBuild, r8Build, keepKotlin bool, inf
 	return runR8, runProguard
 }
 
+// shrinkersWillRun is the same decision resolveShrinkers makes,
+// without its info side effect (the "Xtend enabled: shrinking
+// with R8" line still prints once, from resolveShrinkers after
+// the merge). The merge needs the answer before the shrinker
+// step runs: a class the shrinker would drop as unreachable must
+// not be dropped at merge time with a warning (see the
+// MethodHandle filter in mergeJarEntries).
+func shrinkersWillRun(cfg *config.Config, pgBuild, r8Build, keepKotlin bool) bool {
+	runR8, runProguard := resolveShrinkers(cfg, pgBuild, r8Build, keepKotlin, func(string) {})
+	return runR8 || runProguard
+}
+
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
 	bc.keepKotlin = kt
 	// --keep-manifest is a deprecated compatibility-only alias:
@@ -1750,7 +1762,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	bc.lgr.StartTask("Merging dependencies and compiled sources")
 	mergeT0 := time.Now()
-	artJarPath, err := bc.mergeToAndroidRuntimeJar(sourcesJarPath, cfg, zipOptimize)
+	artJarPath, err := bc.mergeToAndroidRuntimeJar(sourcesJarPath, cfg, zipOptimize, shrinkersWillRun(cfg, pgBuild, r8Build, bc.keepKotlin))
 	bc.profile("merge", mergeT0)
 	if err != nil {
 		bc.catchAndStop(err)
@@ -2696,9 +2708,11 @@ func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, err
 	// a stdlib), so the common case costs nothing. A failed
 	// fetch (offline, unresolvable) keeps the old behaviour:
 	// the warnings return, but the build must NOT fail.
-	// Android is excluded: the phone's javac classpath must
-	// stay at the eb22751 shape (see the Java-only branch).
-	if !cfg.Kotlin.Enabled && runtime.GOOS != "android" && !classpathHasKotlinStdlib(cp) {
+	// (No Android exclusion here any more: the phone's javac
+	// classpath takes the bundled stdlib like every other
+	// platform — see the Java-only branch for why the old
+	// eb22751 exclusion was lifted.)
+	if !cfg.Kotlin.Enabled && !classpathHasKotlinStdlib(cp) {
 		ktVer := cfg.Kotlin.CompilerVersion
 		if ktVer == "" {
 			ktVer = utils.DefaultKtVersion
@@ -3477,7 +3491,7 @@ func hasMergeableDep(deps []resolver.Artifact) bool {
 	return false
 }
 
-func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *config.Config, zipOptimize bool) (string, error) {
+func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *config.Config, zipOptimize bool, willShrink bool) (string, error) {
 	artJarPath := filepath.Join(bc.fs.BuildRawDir(), "files", "AndroidRuntime.jar")
 	os.MkdirAll(filepath.Dir(artJarPath), 0755)
 
@@ -3870,7 +3884,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				// used to vanish here with only a warning.
 				return "", fmt.Errorf("failed to read dependency JAR %s for the merge into AndroidRuntime.jar (the .aix would ship without its classes): %w", jarPath, err)
 			}
-			if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, addedClassOrigins, cfg, providedClasses, compressMethod); err != nil {
+			if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, addedClassOrigins, cfg, providedClasses, compressMethod, willShrink); err != nil {
 				depZr.Close()
 				return "", err
 			}
@@ -3902,7 +3916,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// (before the A-P2-1 flip) so the flip, the fallback and the
 	// gate all read the one list.
 	_, _, depsRefKotlin := mergedJarsRefKotlin(allDepJars)
-	if err := bc.mergeKotlinRuntime(cfg, depsRefKotlin, zw, addedPaths, addedClassOrigins, compressMethod); err != nil {
+	if err := bc.mergeKotlinRuntime(cfg, depsRefKotlin, zw, addedPaths, addedClassOrigins, compressMethod, willShrink); err != nil {
 		return "", err
 	}
 	// Whatever the shape, the build must never again ship a green
@@ -3955,7 +3969,7 @@ type mergedClassOrigin struct {
 // compiler or IDE reads. Identical
 // bytes stay silent — the shipped entry is byte-identical either
 // way, so there is nothing to lose and nothing to decide.
-func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16) error {
+func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16, willShrink bool) error {
 	for _, file := range depZr.File {
 		if file.FileInfo().IsDir() {
 			continue
@@ -4055,7 +4069,22 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		// MethodHandle.invoke still fails loudly at D8,
 		// as it should. At min-api 26+ D8 accepts them,
 		// so no filtering runs at all.
-		if cfg.MinSDK < 26 && strings.HasSuffix(file.Name, ".class") && classUsesMethodHandleInvoke(data) {
+		//
+		// The filter runs only when NO shrinker will run:
+		// R8/ProGuard remove unreachable classes themselves
+		// and D8 only ever sees shrunk output, so with a
+		// shrinker the drop is redundant — the two Guava
+		// classes are unreachable in an empty Xtend project
+		// and the shrinker drops them silently, which is
+		// why the merge warned about them on every Xtend
+		// build for a drop nothing needed. Without a
+		// shrinker D8 reads the merged jar directly, so the
+		// drop stays load-bearing there and still warns.
+		// (If a kept class ever does reach them with a
+		// shrinker on, the shrinker keeps them and D8 fails
+		// the build loudly naming the class — honest: that
+		// code genuinely cannot run below API 26.)
+		if !willShrink && cfg.MinSDK < 26 && strings.HasSuffix(file.Name, ".class") && classUsesMethodHandleInvoke(data) {
 			bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it calls MethodHandle.invoke/invokeExact, which needs Android O (API 26); this project targets API %d", file.Name, filepath.Base(jarPath), cfg.MinSDK))
 			continue
 		}
@@ -4113,7 +4142,7 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 // without the fallback the library's classes would ship with no
 // stdlib behind them. The version is the configured compiler
 // version (or the default when the project sets none).
-func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin bool, zw *zip.Writer, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, compressMethod uint16) error {
+func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin bool, zw *zip.Writer, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, compressMethod uint16, willShrink bool) error {
 	// A8R4-01: key the fallback on keepKotlin, not on the config
 	// flag. compile() flips keepKotlin for real .kt sources even
 	// with no `kotlin:` key (R2-B4), so a no-key Kotlin project
@@ -4168,7 +4197,7 @@ func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin boo
 			bc.lgr.Warn(fmt.Sprintf("Failed to read Kotlin runtime JAR: %s", jarPath))
 			continue
 		}
-		if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, addedClassOrigins, cfg, nil, compressMethod); err != nil {
+		if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, addedClassOrigins, cfg, nil, compressMethod, willShrink); err != nil {
 			depZr.Close()
 			return err
 		}

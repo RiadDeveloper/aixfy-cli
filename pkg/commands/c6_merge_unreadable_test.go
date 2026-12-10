@@ -95,7 +95,7 @@ func setupC6Project(t *testing.T, runtimeJarValid bool) (*services.FileService, 
 func TestMergeFailsOnUnreadableRuntimeJar(t *testing.T) {
 	fs, lib, cfg, sourcesJar := setupC6Project(t, false)
 	bc := &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
-	_, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false)
+	_, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false, false)
 	if err == nil {
 		t.Fatal("expected the merge to fail on the corrupt runtime-scope jar")
 	}
@@ -107,7 +107,7 @@ func TestMergeFailsOnUnreadableRuntimeJar(t *testing.T) {
 func TestMergeSucceedsWithValidRuntimeJar(t *testing.T) {
 	fs, lib, cfg, sourcesJar := setupC6Project(t, true)
 	bc := &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
-	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false)
+	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false, false)
 	if err != nil {
 		t.Fatalf("merge with valid jars must succeed: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestMergeSkipsCodelessAar(t *testing.T) {
 	cfg.Resolver = "maven"
 	cfg.Dependencies = []string{"com.example:app-lib:1.0"}
 	bc := &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
-	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false)
+	out, err := bc.mergeToAndroidRuntimeJar(sourcesJar, cfg, false, false)
 	if err != nil {
 		t.Fatalf("merge with a code-less AAR must succeed: %v", err)
 	}

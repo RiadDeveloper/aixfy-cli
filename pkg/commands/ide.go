@@ -159,29 +159,31 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 		// project must not gain new noise for a Kotlin
 		// toolchain it never asked for.
 		//
-		// Android is excluded from the append entirely
-		// (2026-12-09): the stdlib jar on the phone's javac
-		// -cp is the only phone-reaching javac change since
-		// the last-known-good build (eb22751) — the
-		// -XX:TieredStopAtLevel=1 flag is guarded to desktop
-		// and proven absent from the shipped GOOS=android
-		// binary, -Xlint:-options is a warning switch that
-		// cannot abort a JVM, and the runner is unchanged.
-		// The phone's `aixfy build` aborts inside javac
-		// ("Pointer tag was truncated", signal: aborted)
-		// where the same phone built fine the day before, so
-		// until the exact native mechanism is proven the
-		// phone's javac invocation stays at the eb22751
-		// shape: the 2 kotlin enum warnings return on phone
-		// Java builds (cosmetic), but the build works. The
-		// on-demand fetch in BuildCommand.buildCompileClasspath
-		// is gated the same way, so no stdlib is fetched for
-		// the phone's javac classpath either.
+		// Android used to be excluded from the append entirely
+		// (2026-12-09): the stdlib jar on the phone's javac -cp
+		// was the only phone-reaching javac change since the
+		// last-known-good build (eb22751), and the phone's
+		// `aixfy build` aborted inside javac ("Pointer tag was
+		// truncated", signal: aborted) where the same phone
+		// built fine the day before — so until the exact native
+		// mechanism was proven the phone's javac invocation
+		// stayed at the eb22751 shape and the 2 kotlin enum
+		// warnings returned on phone Java builds. The mechanism
+		// is proven now and fixed (22da143: heap pointer
+		// tagging disabled in the JVM runner + manifest) — a
+		// plain jar on javac's -cp was never a plausible
+		// trigger for a tagged-pointer abort, and the abort's
+		// fix is in the JVM, not in the classpath — so the
+		// exclusion is lifted: the phone's javac gets the
+		// bundled stdlib like every other platform, and the
+		// warnings go away. The on-demand fetch in
+		// BuildCommand.buildCompileClasspath is ungated the
+		// same way. Phone verification is still pending (the
+		// sandbox cannot show the warnings either way).
 		//
 		// A jar that does not open as a zip is skipped, not
 		// appended: a corrupt stdlib in the box must never
-		// reach javac (a truncated download is the leading
-		// suspect for how the phone abort happens at all).
+		// reach javac.
 		hasStdlib := false
 		for _, art := range deps {
 			if strings.HasPrefix(art.Coordinate, "org.jetbrains.kotlin:kotlin-stdlib:") {
@@ -189,7 +191,7 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 				break
 			}
 		}
-		if !hasStdlib && runtime.GOOS != "android" {
+		if !hasStdlib {
 			if ktRuntimeJars, err := lib.KotlinRuntimeJars(cfg.Kotlin.CompilerVersion); err == nil {
 				for _, jar := range ktRuntimeJars {
 					if !seen[jar] && jar != "" && validStdlibJar(jar) {
