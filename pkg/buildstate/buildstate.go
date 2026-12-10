@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -103,7 +104,15 @@ func HashFile(path string) (int64, string, error) {
 // hashing. It is deliberately NOT used for hashStagingDir — the
 // staging hash verifies the last build's output, so it must
 // always re-read the bytes.
+//
+// mu guards files: the fingerprint now hashes files in parallel
+// (hashFilesParallel), so several workers can call hashFile at
+// once. Only the map is locked — the HashFile call itself runs
+// outside the lock, so two workers hashing the same path at once
+// (a tree listed twice under two names) both compute the same
+// sha and store the same entry.
 type fingerprintCache struct {
+	mu    sync.Mutex
 	path  string
 	files map[string]cacheEntry
 }
@@ -150,6 +159,12 @@ func (fc *fingerprintCache) save() {
 // reuses the stored hash; anything else (new file, changed file,
 // unreadable metadata) hashes the bytes and stores the result. A
 // nil cache hashes unconditionally.
+//
+// Concurrent-safe (item 12): the fingerprint hashes files in
+// parallel, so several workers can call this at once. Only the map
+// is locked — the HashFile call itself runs outside the lock, so
+// two workers hashing the same path at once both compute the same
+// sha and store the same entry.
 func (fc *fingerprintCache) hashFile(path string) (int64, string, error) {
 	if fc == nil {
 		return HashFile(path)
@@ -160,7 +175,10 @@ func (fc *fingerprintCache) hashFile(path string) (int64, string, error) {
 	}
 	info, statErr := os.Stat(abs)
 	if statErr == nil {
-		if e, ok := fc.files[abs]; ok && e.Size == info.Size() && e.Mtime == info.ModTime().UnixNano() {
+		fc.mu.Lock()
+		e, ok := fc.files[abs]
+		fc.mu.Unlock()
+		if ok && e.Size == info.Size() && e.Mtime == info.ModTime().UnixNano() {
 			return e.Size, e.SHA, nil
 		}
 	}
@@ -169,9 +187,67 @@ func (fc *fingerprintCache) hashFile(path string) (int64, string, error) {
 		return size, sha, err
 	}
 	if statErr == nil {
+		fc.mu.Lock()
 		fc.files[abs] = cacheEntry{SHA: sha, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
+		fc.mu.Unlock()
 	}
 	return size, sha, nil
+}
+
+// hashWorkerCount is the parallelism for fingerprint file hashing
+// (item 12): hashing is CPU-bound (SHA-256) plus disk reads, so
+// more workers than cores only contend — cap at 8 (the phone has
+// 8 cores; the download pool uses the same 8).
+func hashWorkerCount() int {
+	n := runtime.NumCPU()
+	if n < 1 {
+		n = 1
+	}
+	if n > 8 {
+		n = 8
+	}
+	return n
+}
+
+// hashResult is one file's hash from hashFilesParallel.
+type hashResult struct {
+	sha string
+	err error
+}
+
+// hashFilesParallel hashes paths with hashWorkerCount workers and
+// returns one result per path in INPUT order, so the caller writes
+// the fingerprint lines in the same order as the old sequential
+// code and the fingerprint is byte-identical — only the
+// computation order changes. The caller reports errors in input
+// order (first error wins), so error messages stay deterministic.
+func hashFilesParallel(paths []string, hash func(path string) (string, error)) []hashResult {
+	results := make([]hashResult, len(paths))
+	if len(paths) == 0 {
+		return results
+	}
+	workers := hashWorkerCount()
+	if workers > len(paths) {
+		workers = len(paths)
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				sha, err := hash(paths[i])
+				results[i] = hashResult{sha: sha, err: err}
+			}
+		}()
+	}
+	for i := range paths {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	return results
 }
 
 // VerifyLastBuildAix checks that the .aix recorded in st is still on
@@ -955,14 +1031,6 @@ func cacheDir(fs *services.FileService) string {
 // leave the fingerprint untouched (FIMP-3). Missing files are
 // skipped, not errors.
 func hashCachedArtifacts(h io.Writer, fs *services.FileService, fc *fingerprintCache) {
-	hashOne := func(label, path string) {
-		if path == "" {
-			return
-		}
-		if _, sha, err := fc.hashFile(path); err == nil {
-			fmt.Fprintf(h, "cache:%s:%s\n", label, sha)
-		}
-	}
 	var files []string
 	seen := map[string]bool{}
 	add := func(label, path string) {
@@ -1014,9 +1082,24 @@ func hashCachedArtifacts(h io.Writer, fs *services.FileService, fc *fingerprintC
 		add(coord, path)
 	}
 	sort.Strings(files)
-	for _, f := range files {
-		i := strings.IndexByte(f, 0)
-		hashOne(f[:i], f[i+1:])
+	// The files are hashed in parallel (item 12) and written in
+	// the same sorted order as before, so the fingerprint is
+	// byte-identical; an unreadable file is skipped exactly as
+	// the old sequential loop skipped it.
+	paths := make([]string, len(files))
+	labels := make([]string, len(files))
+	for i, f := range files {
+		j := strings.IndexByte(f, 0)
+		labels[i], paths[i] = f[:j], f[j+1:]
+	}
+	results := hashFilesParallel(paths, func(path string) (string, error) {
+		_, sha, err := fc.hashFile(path)
+		return sha, err
+	})
+	for i := range paths {
+		if results[i].err == nil {
+			fmt.Fprintf(h, "cache:%s:%s\n", labels[i], results[i].sha)
+		}
 	}
 }
 
@@ -1057,16 +1140,22 @@ func hashStagingDir(h io.Writer, dir string) error {
 		return err
 	}
 	sort.Strings(files)
-	for _, path := range files {
+	// Hashed in parallel (item 12), written in the same sorted
+	// order as before, so the fingerprint is byte-identical; the
+	// first error in walk order is reported, as before.
+	results := hashFilesParallel(files, func(path string) (string, error) {
+		_, sha, err := HashFile(path)
+		return sha, err
+	})
+	for i, path := range files {
+		if err := results[i].err; err != nil {
+			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
+		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			rel = path
 		}
-		if _, sha, err := HashFile(path); err != nil {
-			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
-		} else {
-			fmt.Fprintf(h, "staging:%s:%s\n", filepath.ToSlash(rel), sha)
-		}
+		fmt.Fprintf(h, "staging:%s:%s\n", filepath.ToSlash(rel), results[i].sha)
 	}
 	return nil
 }
@@ -1114,19 +1203,22 @@ func hashDirCached(h io.Writer, dir string, fc *fingerprintCache) error {
 		return err
 	}
 	sort.Strings(files)
-	for _, path := range files {
+	// Hashed in parallel (item 12), written in the same sorted
+	// order as before, so the fingerprint is byte-identical; the
+	// first error in walk order is reported, as before.
+	results := hashFilesParallel(files, func(path string) (string, error) {
+		_, sha, err := fc.hashFile(path)
+		return sha, err
+	})
+	for i, path := range files {
+		if err := results[i].err; err != nil {
+			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
+		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			rel = path
 		}
-		// Stream the file through the hasher (HashFile) instead of
-		// slurping it with os.ReadFile: a large deps/ tree used to
-		// spike memory with one whole file per entry.
-		if _, sha, err := fc.hashFile(path); err != nil {
-			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
-		} else {
-			fmt.Fprintf(h, "file:%s:%s\n", filepath.ToSlash(rel), sha)
-		}
+		fmt.Fprintf(h, "file:%s:%s\n", filepath.ToSlash(rel), results[i].sha)
 	}
 	return nil
 }
@@ -1252,10 +1344,21 @@ func hashToolJarDir(h io.Writer, fs *services.FileService, fc *fingerprintCache,
 		return false
 	}
 	sort.Strings(names)
+	// Hashed in parallel (item 12), written in the same sorted
+	// order as before; an unreadable jar is skipped exactly as
+	// the old sequential loop skipped it.
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = filepath.Join(dir, name)
+	}
+	results := hashFilesParallel(paths, func(path string) (string, error) {
+		_, sha, err := fc.hashFile(path)
+		return sha, err
+	})
 	hashed := false
-	for _, name := range names {
-		if _, sha, err := fc.hashFile(filepath.Join(dir, name)); err == nil {
-			fmt.Fprintf(h, "tool:%s/%s:%s\n", label, name, sha)
+	for i, name := range names {
+		if err := results[i].err; err == nil {
+			fmt.Fprintf(h, "tool:%s/%s:%s\n", label, name, results[i].sha)
 			hashed = true
 		}
 	}

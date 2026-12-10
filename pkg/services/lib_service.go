@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -960,41 +961,116 @@ func scopeRankOf(s resolver.Scope) int {
 // check below reuses a complete, fresh extraction), so callers must
 // not announce "Extracting N AARs..." before the call — on a warm
 // sync that line claimed work that never happened.
+// ExtractAars extracts every AAR that is missing, partial or
+// stale, and returns how many were actually extracted. The
+// extractions run in parallel (item 12): each AAR unzips into its
+// own dest dir, so the workers never touch each other's output —
+// the dest is a function of the AAR's path (see aarExtractDest),
+// and the same AAR listed twice is deduped by dest before the
+// fan-out, so two workers can never extract into one directory.
+// Workers are capped at 8, like the download pool and the
+// fingerprint hasher. The first error in INPUT order is the one
+// returned (same AAR named as the old sequential loop named),
+// with the count of extractions that did succeed; the callers
+// only read the count when there is no error.
 func (ls *LibService) ExtractAars(aars []string) (int, error) {
-	extracted := 0
+	if len(aars) == 0 {
+		return 0, nil
+	}
+	type job struct {
+		aar  string
+		dest string
+	}
+	jobs := make([]job, 0, len(aars))
+	seen := map[string]bool{}
 	for _, aar := range aars {
-		var dest string
-		// Local AARs extracted under .AIXFY/build/extracted-aars/<aar_name>
-		// Remote AARs extracted in their own path directory
-		if strings.HasPrefix(aar, ls.fs.LocalDepsDir()) {
-			// The extraction dir name is a function of the AAR's
-			// path relative to deps/ (see
-			// resolver.LocalAarExtractName): two AARs sharing a
-			// basename in different sub-directories get different
-			// dirs instead of extracting into each other.
-			name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))
-			if rel, err := filepath.Rel(ls.fs.LocalDepsDir(), aar); err == nil {
-				name = resolver.LocalAarExtractName(rel)
-			}
-			dest = filepath.Join(ls.fs.BuildAarsDir(), name)
-		} else {
-			name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))
-			dest = filepath.Join(filepath.Dir(aar), name)
+		dest := ls.aarExtractDest(aar)
+		if seen[dest] {
+			continue
 		}
-
-		if !ls.aarExtractionValid(aar, dest) {
-			// Missing, partial/corrupt (no AndroidManifest.xml,
-			// or no classes.jar for an AAR that ships one), or
-			// older than the AAR: a stale extraction used to be
-			// reused forever.
-			_ = os.RemoveAll(dest)
-			if err := utils.Unzip(aar, dest); err != nil {
-				return extracted, err
+		seen[dest] = true
+		jobs = append(jobs, job{aar, dest})
+	}
+	type result struct {
+		extracted bool
+		err       error
+	}
+	results := make([]result, len(jobs))
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				results[i].extracted, results[i].err = ls.extractOneAar(jobs[i].aar, jobs[i].dest)
 			}
+		}()
+	}
+	for i := range jobs {
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+	extracted := 0
+	for i := range jobs {
+		if results[i].err != nil {
+			return extracted, results[i].err
+		}
+		if results[i].extracted {
 			extracted++
 		}
 	}
 	return extracted, nil
+}
+
+// aarExtractDest is the directory an AAR extracts into: local
+// AARs under .AIXFY/build/extracted-aars/<name> (the name a
+// function of the path relative to deps/, so two AARs sharing a
+// basename in different sub-directories get different dirs),
+// remote AARs next to the AAR itself.
+func (ls *LibService) aarExtractDest(aar string) string {
+	if strings.HasPrefix(aar, ls.fs.LocalDepsDir()) {
+		// The extraction dir name is a function of the AAR's
+		// path relative to deps/ (see
+		// resolver.LocalAarExtractName): two AARs sharing a
+		// basename in different sub-directories get different
+		// dirs instead of extracting into each other.
+		name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))
+		if rel, err := filepath.Rel(ls.fs.LocalDepsDir(), aar); err == nil {
+			name = resolver.LocalAarExtractName(rel)
+		}
+		return filepath.Join(ls.fs.BuildAarsDir(), name)
+	}
+	name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))
+	return filepath.Join(filepath.Dir(aar), name)
+}
+
+// extractOneAar extracts a single AAR into dest when the
+// extraction there is missing, partial/corrupt, or older than the
+// AAR — and reports whether it extracted anything. A stale
+// extraction used to be reused forever; a resource-only AAR used
+// to be re-extracted on every build because classes.jar was
+// required unconditionally (see aarExtractionValid).
+func (ls *LibService) extractOneAar(aar, dest string) (bool, error) {
+	if ls.aarExtractionValid(aar, dest) {
+		return false, nil
+	}
+	_ = os.RemoveAll(dest)
+	if err := utils.Unzip(aar, dest); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // aarExtractionValid reports whether dest holds a complete, fresh
