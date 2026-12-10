@@ -151,3 +151,55 @@ func TestLoggerJSONMode(t *testing.T) {
 		}
 	}
 }
+
+// Warn records the message for the end-of-build recap, in order,
+// deduped by exact text: the same warning from two phases of one
+// build is one fact, and the recap shows it once.
+func TestLoggerWarnRecordsWarnings(t *testing.T) {
+	lgr := NewLogger()
+	captureStdout(t, func() {
+		lgr.Warn("first warning")
+		lgr.Warn("second warning")
+		lgr.Warn("first warning")
+	})
+	got := lgr.Warnings()
+	if len(got) != 2 || got[0] != "first warning" || got[1] != "second warning" {
+		t.Fatalf("Warnings() = %q, want [first warning second warning]", got)
+	}
+}
+
+// Subprocess warn lines (ParseAndLog) are NOT recorded: the
+// diagnostics collector already owns compiler warnings, and
+// recording them here too would show each one twice in the recap.
+func TestLoggerParseAndLogDoesNotRecordWarnings(t *testing.T) {
+	lgr := NewLogger()
+	captureStdout(t, func() {
+		lgr.ParseAndLog("Warning: something looks odd\n")
+		lgr.ParseAndLog("error: something broke\n")
+	})
+	if got := lgr.Warnings(); len(got) != 0 {
+		t.Fatalf("Warnings() = %q, want none after ParseAndLog", got)
+	}
+}
+
+// A discarding logger records nothing: its caller asked for no
+// output at all, and the recap is output.
+func TestLoggerDiscardingRecordsNothing(t *testing.T) {
+	lgr := NewDiscardingLogger()
+	lgr.Warn("a warning nobody asked for")
+	if got := lgr.Warnings(); len(got) != 0 {
+		t.Fatalf("Warnings() = %q, want none from a discarding logger", got)
+	}
+}
+
+// Warnings returns a copy: mutating it must not corrupt the
+// logger's own record.
+func TestLoggerWarningsReturnsCopy(t *testing.T) {
+	lgr := NewLogger()
+	captureStdout(t, func() { lgr.Warn("keep me") })
+	got := lgr.Warnings()
+	got[0] = "changed"
+	if again := lgr.Warnings(); len(again) != 1 || again[0] != "keep me" {
+		t.Fatalf("Warnings() after mutating the copy = %q, want [keep me]", again)
+	}
+}

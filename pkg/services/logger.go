@@ -78,6 +78,18 @@ type Logger struct {
 	// panicking and without printing to a caller that asked for
 	// no logger at all.
 	Discard bool
+	// warned is every distinct message passed to Warn, in order:
+	// the end-of-build warnings recap reads it back, so a tool
+	// warning printed inline mid-build is not lost in the
+	// scrollback. warnLog lines from subprocess output
+	// (ParseAndLog) are NOT recorded here — the diagnostics
+	// collector already owns those, and recording them too
+	// would show the same compiler warning twice in the recap.
+	// warnedSet dedups by exact text (warnOnce does the same at
+	// the call site; the logger is the second layer, for the
+	// callers that warn directly).
+	warned    []string
+	warnedSet map[string]bool
 }
 
 // defaultTaskHeartbeatAfter is the silence after which a running
@@ -170,7 +182,42 @@ func (l *Logger) Info(msg string) {
 }
 
 func (l *Logger) Warn(msg string) {
+	// Record the warning for the end-of-build recap (see the
+	// warned field). A discarding logger records nothing — its
+	// caller asked for no output at all, and the recap is
+	// output. The nil-receiver behaviour is unchanged (Log
+	// panics on nil, as before).
+	if l != nil && !l.Discard {
+		l.mu.Lock()
+		if l.warnedSet == nil {
+			l.warnedSet = make(map[string]bool)
+		}
+		if !l.warnedSet[msg] {
+			l.warnedSet[msg] = true
+			l.warned = append(l.warned, msg)
+		}
+		l.mu.Unlock()
+	}
 	l.Log(msg, color.YellowString("⚠ warn  "))
+}
+
+// Warnings returns the distinct messages passed to Warn, in the
+// order they first appeared — the tool warnings of this run, for
+// the end-of-build recap. A nil or discarding logger has none.
+// The returned slice is a copy: the caller may not mutate the
+// logger's record.
+func (l *Logger) Warnings() []string {
+	if l == nil || l.Discard {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.warned) == 0 {
+		return nil
+	}
+	out := make([]string, len(l.warned))
+	copy(out, l.warned)
+	return out
 }
 
 func (l *Logger) Err(msg string) {

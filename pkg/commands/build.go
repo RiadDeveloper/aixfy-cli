@@ -2167,31 +2167,68 @@ func (bc *BuildCommand) catchAndStop(err error) {
 	bc.logFinalLine(false)
 }
 
+// logWarningsRecap prints every warning of the build in one place
+// at the end — the compiler warnings the diagnostics collector
+// gathered plus every tool warning the logger recorded — merged
+// and deduped by exact text, capped at 5 shown with a count for
+// the rest, mirroring the "What went wrong" block. A build with
+// no warnings prints nothing. The two sources can overlap (a
+// compiler warning also reaches the logger as a ParseAndLog line,
+// but those lines are not recorded — see Logger.warned), so the
+// dedup is a backstop, not the mechanism.
+func (bc *BuildCommand) logWarningsRecap() {
+	if bc.lgr == nil {
+		return
+	}
+	var warns []string
+	seen := make(map[string]bool)
+	add := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		warns = append(warns, s)
+	}
+	if bc.diag != nil {
+		for _, d := range bc.diag.Warnings() {
+			add(diagnostics.Format(d))
+		}
+	}
+	for _, w := range bc.lgr.Warnings() {
+		add(w)
+	}
+	if len(warns) == 0 {
+		return
+	}
+	bc.lgr.Log("")
+	bc.lgr.Log(color.YellowString(fmt.Sprintf("⚠ %d warning(s):", len(warns))))
+	shown := warns
+	if len(shown) > 5 {
+		shown = shown[:5]
+	}
+	for _, w := range shown {
+		bc.lgr.Log("  " + w)
+	}
+	if len(warns) > 5 {
+		bc.lgr.Log(fmt.Sprintf("  ... and %d more warning(s) — see the full log above.", len(warns)-5))
+	}
+}
+
 func (bc *BuildCommand) logFinalLine(success bool) {
 	elapsed := time.Since(bc.stopwatch).Seconds()
 	timeStr := fmt.Sprintf("%.2fs", elapsed)
 
 	if success {
-		// Warnings at a glance: compiler warnings collected
-		// during the build (javac/kotlinc) are easy to miss in
-		// the scrollback, so the successful build ends with
-		// them, mirroring the "What went wrong" block on
-		// failure — same shape, same 5-item cap.
-		if bc.diag != nil && bc.diag.HasWarnings() {
-			warns := bc.diag.Warnings()
-			bc.lgr.Log("")
-			bc.lgr.Log(color.YellowString(fmt.Sprintf("⚠ %d warning(s):", len(warns))))
-			shown := warns
-			if len(shown) > 5 {
-				shown = shown[:5]
-			}
-			for _, d := range shown {
-				bc.lgr.Log("  " + diagnostics.Format(d))
-			}
-			if len(warns) > 5 {
-				bc.lgr.Log(fmt.Sprintf("  ... and %d more warning(s) — see the full log above.", len(warns)-5))
-			}
-		}
+		// Warnings at a glance: every warning of the build, in
+		// one place at the end, so none of them is lost in the
+		// scrollback — the compiler warnings the collector
+		// gathered plus every tool warning the build printed
+		// inline (a dead keep rule, a duplicate class, a
+		// >4 MB .aix, a deprecated flag, ...). Both sources are
+		// merged and deduped by exact text, and the block is
+		// the same shape as the failure block below, capped at
+		// the same 5 items.
+		bc.logWarningsRecap()
 		// Where the time went: the slow steps, in order, so the
 		// author sees at a glance what a build actually cost —
 		// the profile lines stay debug-only, this one line is
@@ -2228,6 +2265,12 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 		bc.lgr.Log(color.CyanString("✨ ══════════════════════════════════════════════════ ✨"))
 		bc.lgr.Log("")
 	} else {
+		// A failed build had warnings too — a deprecation the
+		// author should still fix, a duplicate class that may
+		// be why the build broke — and they were lost in the
+		// scrollback exactly when the author most needs them.
+		// Same recap as the success path, before the banner.
+		bc.logWarningsRecap()
 		bc.lgr.Log("")
 		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
 		bc.lgr.Log("💥               " + color.New(color.FgRed, color.Bold).Sprint("BUILD FAILED"))
