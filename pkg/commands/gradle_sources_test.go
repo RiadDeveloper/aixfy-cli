@@ -54,7 +54,7 @@ func TestParseGradleDepFileParallelSources(t *testing.T) {
 	}
 
 	start := time.Now()
-	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, services.NewDiscardingLogger())
+	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, false, services.NewDiscardingLogger())
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("parseGradleDepFile returned error: %v", err)
@@ -104,7 +104,7 @@ func TestParseGradleDepFileMissingSourcesSwallowed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, services.NewDiscardingLogger())
+	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, false, services.NewDiscardingLogger())
 	if err != nil {
 		t.Fatalf("parseGradleDepFile returned error: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestParseGradleDepFileSourcesAlreadyCached(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, services.NewDiscardingLogger())
+	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, false, services.NewDiscardingLogger())
 	if err != nil {
 		t.Fatalf("parseGradleDepFile returned error: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestParseGradleDepFileNoSourcesSkipsFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, true, services.NewDiscardingLogger())
+	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, true, false, services.NewDiscardingLogger())
 	if err != nil {
 		t.Fatalf("parseGradleDepFile returned error: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestParseGradleDepFileSharedSourcesFetchedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, services.NewDiscardingLogger())
+	arts, err := parseGradleDepFile(depFile, resolver.ScopeCompile, cfg, false, false, services.NewDiscardingLogger())
 	if err != nil {
 		t.Fatalf("parseGradleDepFile returned error: %v", err)
 	}

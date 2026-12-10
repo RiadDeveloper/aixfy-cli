@@ -847,6 +847,10 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 		res := resolver.NewArtifactResolver(userRepos)
 		wireResolverWarn(res, dc.lgr)
+		// A forced sync re-probes sources jars a previous sync
+		// recorded as absent (item 9); a plain sync trusts the
+		// record and never pays the round-trips again.
+		res.IgnoreMissingSourcesMarkers = force
 		defer res.CloseHttpConn()
 
 		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil, opts.NoSources, false)
@@ -967,11 +971,14 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			// prune it to the (empty) declared set, exactly as
 			// the resolver paths do with Retain — local work only,
 			// no network, and no task line: there was nothing to
-			// sync. last_sync.json is still saved below, so the
+			// sync. One Info line says so out loud, so the user
+			// sees the sync did not silently download anything.
+			// last_sync.json is still saved below, so the
 			// next build knows the empty set is current — and a
 			// later aixfy.yml edit that ADDS a dependency changes
 			// the recorded lists, so doProjectDepsNeedSync fires
 			// again and the sync runs.
+			dc.lgr.Info("No dependencies declared — nothing to download.")
 			if dc.lib.ExtensionDepsBox != nil {
 				if err := dc.lib.ExtensionDepsBox.Retain(nil); err != nil {
 					dc.lgr.Warn(fmt.Sprintf("Could not prune the project dependency cache: %v", err))
@@ -979,7 +986,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			}
 		} else {
 			dc.lgr.StartTask("Syncing project dependencies")
-			if err := dc.syncProjectDeps(cfg, extProvidedCoords, extCoords, androidMavenFallback, opts.NoSources); err != nil {
+			if err := dc.syncProjectDeps(cfg, extProvidedCoords, extCoords, androidMavenFallback, opts.NoSources, force); err != nil {
 				dc.lgr.StopTask(false)
 				dc.lgr.Err(err.Error())
 				return 1
@@ -1608,7 +1615,7 @@ func parseGradleDepLine(line string) (coord, filePath, extension, classifier str
 // line never reached. Sources are still fetched (they feed the
 // IDE files), and a missing sources jar still never fails the
 // sync: per-artifact errors are swallowed exactly as before.
-func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, noSources bool, lgr *services.Logger) (map[string]resolver.Artifact, error) {
+func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, noSources, force bool, lgr *services.Logger) (map[string]resolver.Artifact, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("gradle did not produce %s: %v", filepath.Base(path), err)
@@ -1619,6 +1626,10 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 	// itself downloaded, not their sources.
 	srcRes := resolver.NewArtifactResolver(cfg.Repositories)
 	wireResolverWarn(srcRes, lgr)
+	// A forced sync re-probes sources jars a previous sync
+	// recorded as absent (item 9); a plain sync trusts the
+	// record and never pays the round-trips again.
+	srcRes.IgnoreMissingSourcesMarkers = force
 	defer srcRes.CloseHttpConn()
 
 	// Phase 1: parse only. The Coordinate stays plain g:a:v until
@@ -1684,22 +1695,38 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 	if !noSources {
 		byCoord := make(map[string][]int)
 		for i := range parsed {
-			if parsed[i].needsSrc {
+			// A sources jar already recorded as absent is not
+			// counted among the jars to fetch: the totals line
+			// must promise only files that can arrive, and the
+			// tracker must not wait on one that never will.
+			if parsed[i].needsSrc && !srcRes.SourcesJarKnownMissing(parsed[i].art) {
 				byCoord[parsed[i].art.Coordinate] = append(byCoord[parsed[i].art.Coordinate], i)
 			}
 		}
 		if len(byCoord) > 0 {
 			total := 0
 			seen := make(map[string]bool)
+			needSrcCoords := make(map[string]bool)
 			for _, p := range parsed {
 				if !seen[p.key] {
 					seen[p.key] = true
 					total++
 				}
+				if p.needsSrc {
+					needSrcCoords[p.art.Coordinate] = true
+				}
 			}
-			lgr.Info(fmt.Sprintf("%d artifacts: %d sources cached, %d to fetch", total, total-len(byCoord), len(byCoord)))
+			// Sources jars recorded as absent are neither cached
+			// nor to fetch: name them, so the cached count stays
+			// honest instead of absorbing them.
+			knownMissing := len(needSrcCoords) - len(byCoord)
+			totals := fmt.Sprintf("%d artifacts: %d sources cached, %d to fetch", total, total-len(needSrcCoords), len(byCoord))
+			if knownMissing > 0 {
+				totals += fmt.Sprintf(", %d known absent", knownMissing)
+			}
+			lgr.Info(totals)
 
-			tracker := newDownloadTracker(lgr, len(byCoord))
+			tracker := newDownloadTracker(lgr, len(byCoord), true)
 			srcRes.OnDownloadProgress = tracker.progress
 			srcRes.OnDownload = tracker.downloaded
 
@@ -1981,12 +2008,27 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 	// Live progress for the Maven path (the Gradle path streams
 	// the launcher's own output instead — see
 	// syncArtifactsWithGradle). One line per declared root as its
-	// resolution starts, then the totals ("N artifacts: M cached,
-	// K to download"), then a live per-file summary while the
-	// downloads run. A warm sync stays quiet and fast: every file
-	// cached means the download phase is a no-op pass that just
-	// fills in the paths.
+	// resolution starts, then one throttled line while the
+	// transitive POM walk runs inside the root ("Resolving
+	// dependencies · N resolved · <coord>", plus "Resolved N
+	// dependencies in Xs" when the walk made the user wait), then
+	// the totals ("N artifacts: M cached, K to download"), then a
+	// live per-file summary while the downloads run. A warm sync
+	// stays quiet and fast: every file cached means the download
+	// phase is a no-op pass that just fills in the paths, and a
+	// sub-2s resolution prints no summary at all.
 	all := make(map[string]resolver.Artifact)
+	// Live resolution progress (item 9): the transitive POM walk
+	// inside one root used to run for minutes with only the
+	// "Resolving 1/3 <root>" line and the heartbeat to show for
+	// it. The resolver reports every POM it resolves; the tracker
+	// turns those events into one throttled summary line and a
+	// final "Resolved N dependencies in Xs" when the phase made
+	// the user wait. Cleared on the way out so a reused resolver
+	// never reports into a finished phase.
+	resolveTrk := newResolveTracker(dc.lgr)
+	res.OnPomResolved = resolveTrk.resolved
+	defer func() { res.OnPomResolved = nil }()
 	// Count the roots first so each line says where the sync is
 	// ("Resolving 2/3 ...") instead of only naming the root —
 	// a sync of several roots used to print bare names with no
@@ -2009,6 +2051,7 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			}
 		}
 	}
+	resolveTrk.finish()
 
 	if len(all) > 0 {
 		if err := dc.downloadArtifactsParallel(res, all, noSources); err != nil {
@@ -2091,7 +2134,14 @@ func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver,
 	toDownload := len(list) - cached
 	dc.lgr.Info(fmt.Sprintf("%d artifact%s: %d cached, %d to download", len(list), plural(len(list)), cached, toDownload))
 
-	tracker := newDownloadTracker(dc.lgr, len(list))
+	// The tracker counts the files that will actually download,
+	// not the resolved list: cached artifacts never report
+	// progress, so a denominator of len(list) reads "1/105 files"
+	// for a 5-file download and can never reach its own total.
+	// Sources jars ride along as bonus detail (shown in flight,
+	// named if slow, "+ N sources jars" in the finish line) but
+	// never move the headline — see downloadTracker.
+	tracker := newDownloadTracker(dc.lgr, toDownload, false)
 	res.OnDownloadProgress = tracker.progress
 	res.OnDownload = tracker.downloaded
 	defer func() {
@@ -3286,12 +3336,12 @@ func projectSyncCoords(cfg *config.Config) (compile, provided []string) {
 // reason about — plus silently switching resolvers changes which
 // versions resolve. So a resolution failure fails loudly with
 // Gradle's error; the user retries explicitly with --maven.
-func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compileCoords []string, androidMavenFallback, noSources bool) error {
+func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compileCoords []string, androidMavenFallback, noSources, force bool) error {
 	if cfg.Resolver == "gradle" && !androidMavenFallback {
-		if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, providedCoords, compileCoords, noSources); err != nil {
+		if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, providedCoords, compileCoords, noSources, force); err != nil {
 			if errors.Is(err, errGradleJarUnavailable) {
 				dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
-				if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources); err != nil {
+				if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force); err != nil {
 					return fmt.Errorf("Failed to sync project dependencies using Maven fallback: %v", err)
 				}
 				return nil
@@ -3300,15 +3350,19 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 		}
 		return nil
 	}
-	if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources); err != nil {
+	if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force); err != nil {
 		return fmt.Errorf("Failed to sync project dependencies: %v", err)
 	}
 	return nil
 }
 
-func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources bool) error {
+func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources, force bool) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
 	wireResolverWarn(res, dc.lgr)
+	// A forced sync re-probes sources jars a previous sync
+	// recorded as absent (item 9); a plain sync trusts the
+	// record and never pays the round-trips again.
+	res.IgnoreMissingSourcesMarkers = force
 	defer res.CloseHttpConn()
 
 	// Provided first
@@ -3877,7 +3931,7 @@ func parseLegacyGradleDownloadLine(line string) (string, bool) {
 	return rest[:i], true
 }
 
-func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources bool) error {
+func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources, force bool) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
 		return err
@@ -4001,11 +4055,11 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	// root (okio, via okhttp) is stored provided and never merged
 	// — the single-file form scoped only the direct roots and
 	// shipped such transitives as program classes (J14).
-	compileArts, err := parseGradleDepFile(filepath.Join(resolverDir, "dependencies.txt"), resolver.ScopeCompile, cfg, noSources, dc.lgr)
+	compileArts, err := parseGradleDepFile(filepath.Join(resolverDir, "dependencies.txt"), resolver.ScopeCompile, cfg, noSources, force, dc.lgr)
 	if err != nil {
 		return err
 	}
-	providedArts, err := parseGradleDepFile(filepath.Join(resolverDir, "provided-dependencies.txt"), resolver.ScopeProvided, cfg, noSources, dc.lgr)
+	providedArts, err := parseGradleDepFile(filepath.Join(resolverDir, "provided-dependencies.txt"), resolver.ScopeProvided, cfg, noSources, force, dc.lgr)
 	if err != nil {
 		return err
 	}

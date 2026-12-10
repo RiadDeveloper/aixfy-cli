@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type ArtifactResolver struct {
@@ -46,6 +47,29 @@ type ArtifactResolver struct {
 	// behind the sync's live summary line. Throttled upstream
 	// (~100ms) plus a final call at EOF.
 	OnDownloadProgress func(coordinate, fileName string, downloaded, total int64)
+	// OnPomResolved, when set, is called with the coordinate of
+	// every artifact whose POM the resolver just resolved — once
+	// per graph node, in walk order, so a sync can show resolution
+	// progress instead of minutes of silence while the transitive
+	// graph is walked. A node already resolved in this run does
+	// not call it again (the memoised early return skips the
+	// fetch), and a POM served from the local store still calls
+	// it: the event means "this node is resolved now", not "this
+	// POM was downloaded". Nil keeps the old silence, so
+	// library-style uses and tests that never set it behave
+	// exactly as before.
+	OnPomResolved func(coordinate string)
+	// IgnoreMissingSourcesMarkers, when set, makes
+	// DownloadSourcesJar re-probe the repositories for a
+	// -sources.jar a previous sync recorded as absent (see the
+	// missing-sources marker below) instead of trusting that
+	// record. The commands layer sets it on a forced sync
+	// (`aixfy sync --force`): a sources jar published after the
+	// first check is found again, and a jar that is still absent
+	// re-records the marker. A plain sync leaves it false, so a
+	// warm sync never pays a round-trip for a jar already known
+	// not to exist.
+	IgnoreMissingSourcesMarkers bool
 	// fetchProgressPaths maps a repo-relative fetch path to the
 	// display coordinate of the artifact file being downloaded
 	// there (or "<coordinate> (sources)" for a sources jar).
@@ -1368,6 +1392,15 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	if len(poms) == 0 {
 		return nil, fmt.Errorf("unable to resolve POM for %s", coordinate)
 	}
+	// One event per graph node, in walk order: the POM chain for
+	// this coordinate is resolved, so the node counts as resolved
+	// now — whether its POM came from the network or the local
+	// store. Nodes already resolved in this run returned early
+	// above and never reach here, so a shared transitive
+	// dependency is counted once.
+	if ar.OnPomResolved != nil {
+		ar.OnPomResolved(coordinate)
+	}
 
 	pom := &poms[0]
 	parentPoms := poms[1:]
@@ -1714,6 +1747,40 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 	return "", fmt.Errorf("unable to find artifact file for %s in any repository: %s", art.Coordinate, strings.Join(attempts, "; "))
 }
 
+// missingSourcesMarkerPath is the local-store path of the
+// record that no -sources.jar is published for a coordinate: the
+// sources path with a marker suffix, sitting next to where the
+// jar would live. A plain file in the store — `aixfy deps clean`
+// removes it with the rest of the unreferenced store files, so a
+// cache clean re-probes everything, and a forced sync ignores it
+// (IgnoreMissingSourcesMarkers) and re-records the outcome.
+func missingSourcesMarkerPath(sourcesPath string) string {
+	return sourcesPath + ".aixfy-missing"
+}
+
+// SourcesJarKnownMissing reports whether a previous sync recorded
+// that no -sources.jar is published for this artifact — so the
+// caller can skip counting it among the jars to fetch (the Gradle
+// path's "K to fetch" totals) instead of listing a file that will
+// never arrive. A snapshot coordinate is never known missing: its
+// sources jar can appear with the next snapshot build. A forced
+// sync (IgnoreMissingSourcesMarkers) is never known missing
+// either: it re-probes.
+func (ar *ArtifactResolver) SourcesJarKnownMissing(art Artifact) bool {
+	if ar.IgnoreMissingSourcesMarkers || ar.localRepo == nil {
+		return false
+	}
+	coord, err := ParseArtifactCoordinate(art.Coordinate)
+	if err != nil || coord.IsSnapshot() {
+		return false
+	}
+	sourcesPath, err := ar.artifactSourcesPath(coord)
+	if err != nil {
+		return false
+	}
+	return ar.localRepo.Has(missingSourcesMarkerPath(sourcesPath))
+}
+
 func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	coord, err := ParseArtifactCoordinate(art.Coordinate)
 	if err != nil {
@@ -1723,6 +1790,20 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	sourcesPath, err := ar.artifactSourcesPath(coord)
 	if err != nil {
 		return "", err
+	}
+
+	// A sources jar already known absent is not re-probed: the
+	// repositories publish -sources.jar at release time or never
+	// — Google publishes none for play-services artifacts — so
+	// every warm sync used to pay one round-trip per repository
+	// per artifact just to 404 again (a warm AdMob sync: ~200
+	// round-trips, ~4s on a slow link, for zero downloads). The
+	// marker is only trusted for release coordinates and only
+	// when a plain sync is running: snapshots can gain a sources
+	// jar with the next build, and a forced sync re-probes.
+	markerPath := missingSourcesMarkerPath(sourcesPath)
+	if !coord.IsSnapshot() && !ar.IgnoreMissingSourcesMarkers && ar.localRepo != nil && ar.localRepo.Has(markerPath) {
+		return "", nil
 	}
 
 	// Register the fetch path so progress events for the sources
@@ -1747,11 +1828,29 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	}
 
 	attempts := []string{localAttempt(err)}
+	// allNotFound stays true only when every repository answered
+	// a clean 404: a transport error, a rate-limit refusal or
+	// any other failure is not "no sources jar published", and
+	// must not be recorded as one — the next sync has to try
+	// again instead of trusting a marker written on a bad day.
+	allNotFound := true
 	for _, repo := range ar.repos {
 		res, err = repo.FetchRaw(sourcesPath)
 		if err == nil && res != nil {
+			// A repository HAS the jar, whatever happens below:
+			// a failed Save is disk trouble, not an absent
+			// sources jar, and must never be recorded as one.
+			allNotFound = false
 			// Save in local cache
 			if cachedFile, err := ar.localRepo.Save(sourcesPath, res.Content); err == nil {
+				// A sources jar that exists now must not stay
+				// marked absent from an earlier check: drop
+				// the marker, so the next plain sync serves
+				// the jar from the store instead of skipping
+				// the fetch it already made.
+				if ar.localRepo != nil {
+					_ = ar.localRepo.Remove(markerPath)
+				}
 				if ar.OnDownload != nil {
 					ar.OnDownload(art.Coordinate + " (sources)")
 				}
@@ -1761,7 +1860,18 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 			}
 			continue
 		}
+		if err != nil {
+			allNotFound = false
+		}
 		attempts = append(attempts, repoAttempt(repo, err))
+	}
+	// Every repository 404d: record the absence, so the next
+	// sync skips the probes entirely. Best-effort — a missing
+	// marker only costs the probes, never the build — and
+	// release coordinates only, for the snapshot reason above.
+	if allNotFound && !coord.IsSnapshot() && ar.localRepo != nil {
+		note := fmt.Sprintf("aixfy: no -sources.jar published for %s (checked %s); delete this file or run `aixfy sync --force` to re-check.\n", art.Coordinate, time.Now().Format(time.RFC3339))
+		_, _ = ar.localRepo.Save(markerPath, []byte(note))
 	}
 	return "", fmt.Errorf("sources jar not found for %s: %s", art.Coordinate, strings.Join(attempts, "; "))
 }

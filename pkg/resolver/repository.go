@@ -445,6 +445,21 @@ func (l *LocalRepository) Has(path string) bool {
 	return true
 }
 
+// Remove deletes a file from the local store. A missing file is
+// not an error: the caller is clearing a record (a stale
+// missing-sources marker), not demanding the file exist. The path
+// is held to the same escape rule as Save.
+func (l *LocalRepository) Remove(path string) error {
+	full := filepath.Join(l.RepositoryPath, path)
+	if rel, err := filepath.Rel(l.RepositoryPath, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("refusing to remove %q: path escapes the local repository", path)
+	}
+	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (l *LocalRepository) Save(path string, content []byte) (string, error) {
 	full := filepath.Join(l.RepositoryPath, path)
 	// R2-R1: refuse any path that escapes the store, whatever

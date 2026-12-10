@@ -25,16 +25,31 @@ import (
 // piped output and the app's line-by-line terminal stay readable.
 // The final summary is one line on both forms; a warm sync
 // (nothing downloaded) prints nothing at all.
+//
+// The headline counts only the files the phase's totals line
+// counted: artifacts in the Maven download phase (countSources
+// false), sources jars in the Gradle sources phase (countSources
+// true). A sources jar in the Maven phase still shows in flight
+// with its percent and still lands in the slowest list and the
+// finish line ("+ N sources jars"), but it never moves the
+// "x/y files" headline — it is a bonus download next to the
+// artifacts the totals line promised, so counting it would push
+// the headline past its own denominator ("6/5 files") while a
+// cached artifact would hold the denominator at files that will
+// never download ("1/105 files" for 5 real downloads).
 type downloadTracker struct {
 	mu sync.Mutex
 
 	lgr  *services.Logger
 	live bool // lgr.LiveProgress()
 
-	totalFiles int
-	doneFiles  int
-	files      map[string]*trackedDownload
-	order      []string // display coords, first-seen order
+	totalFiles    int
+	countSources  bool
+	doneFiles     int
+	sourcesDone   int
+	artifactFiles int // non-sources entries in files (the cap's count)
+	files         map[string]*trackedDownload
+	order         []string // display coords, first-seen order
 
 	started   time.Time
 	totalSize int64 // sum of known per-file totals (0 = none known yet)
@@ -50,6 +65,7 @@ type trackedDownload struct {
 	download int64
 	started  bool
 	finished bool
+	sources  bool // a "-sources.jar" fetch, not the artifact itself
 	start    time.Time
 	// finishedAt is when the resolver's OnDownload hook fired;
 	// start..finishedAt is the file's own download time (see
@@ -57,32 +73,41 @@ type trackedDownload struct {
 	finishedAt time.Time
 }
 
-func newDownloadTracker(lgr *services.Logger, totalFiles int) *downloadTracker {
+func newDownloadTracker(lgr *services.Logger, totalFiles int, countSources bool) *downloadTracker {
 	return &downloadTracker{
-		lgr:        lgr,
-		live:       lgr.LiveProgress(),
-		totalFiles: totalFiles,
-		files:      make(map[string]*trackedDownload),
-		started:    time.Now(),
+		lgr:          lgr,
+		live:         lgr.LiveProgress(),
+		totalFiles:   totalFiles,
+		countSources: countSources,
+		files:        make(map[string]*trackedDownload),
+		started:      time.Now(),
 	}
 }
 
 // progress records a byte-count event for one file. Unknown
 // coordinates are ignored — the resolver only reports files the
 // sync registered, but a stale event after the phase ends must
-// never create a phantom entry.
+// never create a phantom entry. The cap counts artifacts only:
+// sources jars are unbounded bonus downloads, so a sources event
+// must never occupy a slot a real artifact's first progress event
+// needs — a dropped artifact event would leave it uncounted at
+// the end ("Downloaded 3 files" for 5 downloads).
 func (t *downloadTracker) progress(coord, fileName string, downloaded, total int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	sources := strings.HasSuffix(coord, " (sources)")
 	f, ok := t.files[coord]
 	if !ok {
-		if len(t.files) >= t.totalFiles {
+		if !sources && t.artifactFiles >= t.totalFiles {
 			return
 		}
-		f = &trackedDownload{coord: coord, fileName: fileName, total: -1}
+		f = &trackedDownload{coord: coord, fileName: fileName, total: -1, sources: sources}
 		t.files[coord] = f
 		t.order = append(t.order, coord)
+		if !sources {
+			t.artifactFiles++
+		}
 	}
 	if !f.started {
 		f.started = true
@@ -110,7 +135,12 @@ func (t *downloadTracker) progress(coord, fileName string, downloaded, total int
 // downloaded records a file's completion (the resolver's
 // OnDownload hook, fired after a successful fetch). A file that
 // never reported progress (a tiny file, one read) completes with
-// no size — the line then reads like the old plain one.
+// no size — the line then reads like the old plain one. A
+// sources jar counts separately (sourcesDone) unless this phase's
+// headline counts sources (countSources): the Maven totals line
+// promised artifacts, so a sources completion must not move its
+// headline, while the Gradle sources phase has nothing else to
+// count.
 func (t *downloadTracker) downloaded(coord string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -124,7 +154,11 @@ func (t *downloadTracker) downloaded(coord string) {
 	}
 	f.finished = true
 	f.finishedAt = time.Now()
-	t.doneFiles++
+	if f.sources && !t.countSources {
+		t.sourcesDone++
+	} else {
+		t.doneFiles++
+	}
 	t.doneSize = t.sumDownloadedLocked()
 	t.renderLocked()
 }
@@ -135,16 +169,27 @@ func (t *downloadTracker) downloaded(coord string) {
 // line up front already said everything was cached, and
 // "Downloaded 0 files" would be noise. The slowest files are
 // named with their own times, so a slow download is visible at a
-// glance instead of hidden inside the phase total.
+// glance instead of hidden inside the phase total. Sources jars
+// land as their own count ("+ 2 sources jars"): they are real
+// downloads, but they were never in the totals line's artifact
+// count, so folding them into the file count would overstate it.
 func (t *downloadTracker) finish() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if t.doneFiles == 0 {
+	if t.doneFiles == 0 && t.sourcesDone == 0 {
 		return
 	}
 	elapsed := time.Since(t.started).Round(100 * time.Millisecond)
-	summary := fmt.Sprintf("Downloaded %d file%s", t.doneFiles, plural(t.doneFiles))
+	var summary string
+	if t.doneFiles > 0 {
+		summary = fmt.Sprintf("Downloaded %d file%s", t.doneFiles, plural(t.doneFiles))
+		if t.sourcesDone > 0 {
+			summary += fmt.Sprintf(" + %d sources jar%s", t.sourcesDone, plural(t.sourcesDone))
+		}
+	} else {
+		summary = fmt.Sprintf("Downloaded %d sources jar%s", t.sourcesDone, plural(t.sourcesDone))
+	}
 	if t.doneSize > 0 {
 		summary += " (" + formatBytes(t.doneSize) + ")"
 	}
@@ -213,12 +258,20 @@ func (t *downloadTracker) renderLocked() {
 
 // summaryLocked builds the live line: counts and bytes first, then
 // the speed, then up to three in-flight files with their percent,
-// then "+N more".
+// then "+N more". The counts are the headline files only —
+// artifacts in the Maven phase, sources jars in the Gradle sources
+// phase — and are omitted entirely when the phase expects no
+// headline file (0 artifacts to download, sources jars still in
+// flight): "Downloading 0/0 files" would be noise next to the
+// totals line that already said 0 to download.
 //
 //	Downloading 3/7 files · 5.1/12.3 MB (41%) · 420 KB/s · play-services-ads-lite-25.5.0.aar 47% · gson-2.10.1.jar 82%
 func (t *downloadTracker) summaryLocked() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Downloading %d/%d files", t.doneFiles, t.totalFiles)
+	b.WriteString("Downloading")
+	if t.totalFiles > 0 {
+		fmt.Fprintf(&b, " %d/%d files", t.doneFiles, t.totalFiles)
+	}
 	if t.totalSize > 0 {
 		pct := int64(0)
 		if t.totalSize > 0 {
@@ -279,4 +332,110 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// resolveTracker renders live progress for the Maven resolution
+// phase: the transitive POM graph walk inside one root, which used
+// to run for minutes with only the "Resolving 1/3 <root>" line and
+// the heartbeat to show for it. It counts every POM the resolver
+// resolves (OnPomResolved, one event per graph node) and shows the
+// running count plus the coordinate just resolved — one throttled
+// summary line, never one line per POM, the same shape as the
+// download tracker's live line. The final summary prints only when
+// the phase actually made the user wait (over resolveQuietAfter):
+// a warm sync resolves the whole graph from cache in well under
+// that and stays quiet — the totals line that follows ("N
+// artifacts: M cached, K to download") already says the outcome.
+type resolveTracker struct {
+	mu sync.Mutex
+
+	lgr  *services.Logger
+	live bool // lgr.LiveProgress()
+
+	count     int
+	lastCoord string
+	started   time.Time
+
+	lastRender time.Time
+}
+
+// resolveQuietAfter is the phase length below which the final
+// summary stays silent: a warm sync resolves the whole graph from
+// cache in well under this, and naming its duration would be noise
+// next to the totals line.
+const resolveQuietAfter = 2 * time.Second
+
+func newResolveTracker(lgr *services.Logger) *resolveTracker {
+	return &resolveTracker{
+		lgr:     lgr,
+		live:    lgr.LiveProgress(),
+		started: time.Now(),
+	}
+}
+
+// resolved records one POM resolution: the resolver's OnPomResolved
+// hook, fired once per graph node in walk order.
+func (t *resolveTracker) resolved(coord string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.count++
+	t.lastCoord = coord
+	t.renderLocked()
+}
+
+// renderLocked refreshes the live summary line: on a TTY at most
+// ~5 times a second, on a pipe through Logger.ProgressThrottled,
+// which prints a full line at most once per ~2s — the same shape
+// as the download tracker's live line.
+func (t *resolveTracker) renderLocked() {
+	if !t.live {
+		t.lgr.ProgressThrottled(t.summaryLocked())
+		return
+	}
+	now := time.Now()
+	if !t.lastRender.IsZero() && now.Sub(t.lastRender) < 200*time.Millisecond {
+		return
+	}
+	t.lastRender = now
+	t.lgr.Progress(t.summaryLocked())
+}
+
+// summaryLocked builds the live line: the running count first,
+// then the coordinate just resolved, so the user sees both how far
+// the walk has got and what it is working on.
+//
+//	Resolving dependencies · 23 resolved · com.google.guava:guava:32.1.2-android
+func (t *resolveTracker) summaryLocked() string {
+	return fmt.Sprintf("Resolving dependencies · %d resolved · %s", t.count, t.lastCoord)
+}
+
+// finishSummary returns the phase's final line, or "" when the
+// phase stays quiet: nothing resolved, or the whole walk finished
+// before the user could have noticed (under resolveQuietAfter).
+// The caller prints a non-empty return.
+func (t *resolveTracker) finishSummary() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.count == 0 {
+		return ""
+	}
+	elapsed := time.Since(t.started)
+	if elapsed < resolveQuietAfter {
+		return ""
+	}
+	return fmt.Sprintf("Resolved %d dependencies in %s", t.count, elapsed.Round(100*time.Millisecond))
+}
+
+// finish ends the phase: it clears the live line and prints the
+// final summary, one line, on both TTY and pipe. When the phase
+// stays quiet it prints nothing at all — the totals line that
+// follows already says the outcome.
+func (t *resolveTracker) finish() {
+	if summary := t.finishSummary(); summary != "" {
+		if t.live {
+			t.lgr.ProgressDone(summary)
+			return
+		}
+		t.lgr.Info(summary)
+	}
 }

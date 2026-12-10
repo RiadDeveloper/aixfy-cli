@@ -17,7 +17,7 @@ import (
 // percent first, then each in-flight file with its percent.
 func TestDownloadTrackerSummary(t *testing.T) {
 	lgr := services.NewLogger()
-	tr := newDownloadTracker(lgr, 4)
+	tr := newDownloadTracker(lgr, 4, false)
 	tr.progress("com.example:a:1.0", "a-1.0.jar", 500, 1000)
 	tr.progress("com.example:b:1.0", "b-1.0.jar", 250, 1000)
 	tr.downloaded("com.example:a:1.0")
@@ -41,7 +41,7 @@ func TestDownloadTrackerSummary(t *testing.T) {
 // a percent — the total is unknown, not zero.
 func TestDownloadTrackerUnknownTotal(t *testing.T) {
 	lgr := services.NewLogger()
-	tr := newDownloadTracker(lgr, 1)
+	tr := newDownloadTracker(lgr, 1, false)
 	tr.progress("com.example:a:1.0", "a-1.0.jar", 500, -1)
 
 	summary := tr.summaryLocked()
@@ -59,7 +59,7 @@ func TestDownloadTrackerUnknownTotal(t *testing.T) {
 // took at least 100ms (a faster file is not a slow download).
 func TestDownloadTrackerSlowest(t *testing.T) {
 	lgr := services.NewLogger()
-	tr := newDownloadTracker(lgr, 3)
+	tr := newDownloadTracker(lgr, 3, false)
 	now := time.Now()
 	tr.files["com.example:slow:1.0"] = &trackedDownload{coord: "com.example:slow:1.0", fileName: "slow-1.0.jar", finished: true, start: now.Add(-3200 * time.Millisecond), finishedAt: now}
 	tr.files["com.example:mid:1.0"] = &trackedDownload{coord: "com.example:mid:1.0", fileName: "mid-1.0.jar", finished: true, start: now.Add(-1100 * time.Millisecond), finishedAt: now}
@@ -73,7 +73,7 @@ func TestDownloadTrackerSlowest(t *testing.T) {
 		t.Fatalf("slowestLocked(1) = %q, want %q", got, "slow-1.0.jar 3.2s")
 	}
 	// Nothing slow enough: no slowest part at all.
-	quiet := newDownloadTracker(lgr, 1)
+	quiet := newDownloadTracker(lgr, 1, false)
 	quiet.files["com.example:fast:1.0"] = &trackedDownload{coord: "com.example:fast:1.0", fileName: "fast-1.0.jar", finished: true, start: now.Add(-50 * time.Millisecond), finishedAt: now}
 	quiet.order = []string{"com.example:fast:1.0"}
 	if got := quiet.slowestLocked(3); got != "" {
@@ -87,7 +87,7 @@ func TestDownloadTrackerSlowest(t *testing.T) {
 // already said everything was cached.
 func TestDownloadTrackerFinish(t *testing.T) {
 	lgr := services.NewLogger()
-	tr := newDownloadTracker(lgr, 2)
+	tr := newDownloadTracker(lgr, 2, false)
 	tr.progress("com.example:a:1.0", "a-1.0.jar", 1000, 1000)
 	tr.downloaded("com.example:a:1.0")
 
@@ -99,7 +99,7 @@ func TestDownloadTrackerFinish(t *testing.T) {
 		t.Fatalf("finish line must carry the downloaded size: %q", out)
 	}
 
-	warm := newDownloadTracker(lgr, 2)
+	warm := newDownloadTracker(lgr, 2, false)
 	out = captureStdout(t, func() { warm.finish() })
 	if out != "" {
 		t.Fatalf("warm sync must print no finish line, got %q", out)
@@ -115,7 +115,7 @@ func TestDownloadTrackerFinish(t *testing.T) {
 // in 209 per-file lines; the single throttled line replaces them.)
 func TestDownloadTrackerPipedNoPerFileLines(t *testing.T) {
 	lgr := services.NewLogger()
-	tr := newDownloadTracker(lgr, 4)
+	tr := newDownloadTracker(lgr, 4, false)
 	out := captureStdout(t, func() {
 		for i := 0; i < 20; i++ {
 			tr.progress("com.example:a:1.0", "a-1.0.jar", int64(100*(i+1)), 2000)
@@ -139,6 +139,115 @@ func TestDownloadTrackerPipedNoPerFileLines(t *testing.T) {
 	}
 	if strings.Contains(out, "\r") {
 		t.Fatalf("carriage return leaked into piped output: %q", out)
+	}
+}
+
+// The headline counts only the files the totals line promised:
+// sources jars ride along as in-flight detail and land in the
+// finish line as their own count, but a sources completion must
+// never move the "x/y files" headline — it would push the count
+// past its own denominator ("2/1 files") while a cached artifact
+// would hold the denominator at files that never download.
+func TestDownloadTrackerSourcesDoNotMoveHeadline(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 2, false)
+	tr.progress("com.example:a:1.0", "a-1.0.jar", 500, 1000)
+	tr.progress("com.example:b:1.0 (sources)", "b-1.0-sources.jar", 100, 200)
+
+	summary := tr.summaryLocked()
+	if !strings.Contains(summary, "Downloading 0/2 files") {
+		t.Fatalf("headline must count artifacts only (0/2), got %q", summary)
+	}
+	if !strings.Contains(summary, "b-1.0-sources.jar 50%") {
+		t.Fatalf("in-flight sources jar must still show with its percent: %q", summary)
+	}
+
+	tr.downloaded("com.example:b:1.0 (sources)")
+	summary = tr.summaryLocked()
+	if !strings.Contains(summary, "Downloading 0/2 files") {
+		t.Fatalf("a finished sources jar must not move the headline, got %q", summary)
+	}
+	if strings.Contains(summary, "b-1.0-sources.jar") {
+		t.Fatalf("finished file must drop out of the summary: %q", summary)
+	}
+
+	tr.downloaded("com.example:a:1.0")
+	out := captureStdout(t, func() { tr.finish() })
+	if !strings.Contains(out, "Downloaded 1 file + 1 sources jar") {
+		t.Fatalf("finish line must name the sources jar separately: %q", out)
+	}
+	if !strings.Contains(out, "600 B") {
+		t.Fatalf("finish line must carry the total downloaded size: %q", out)
+	}
+}
+
+// A phase that expects no headline file — every artifact cached,
+// sources jars still in flight — shows no counts at all, never
+// "Downloading 0/0 files": the totals line already said 0 to
+// download, and the in-flight sources jar is the whole story.
+func TestDownloadTrackerSourcesOnlyPhase(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 0, false)
+	tr.progress("com.example:a:1.0 (sources)", "a-1.0-sources.jar", 100, 200)
+
+	summary := tr.summaryLocked()
+	if strings.Contains(summary, "0/0") {
+		t.Fatalf("sources-only phase must not print a 0/0 headline: %q", summary)
+	}
+	if !strings.Contains(summary, "a-1.0-sources.jar 50%") {
+		t.Fatalf("in-flight sources jar must show: %q", summary)
+	}
+
+	tr.downloaded("com.example:a:1.0 (sources)")
+	out := captureStdout(t, func() { tr.finish() })
+	if !strings.Contains(out, "Downloaded 1 sources jar") {
+		t.Fatalf("finish line must name the sources-only download: %q", out)
+	}
+}
+
+// In a phase whose headline counts sources jars (the Gradle
+// sources phase), a sources completion DOES move the headline:
+// there the totals line promised sources jars, not artifacts.
+func TestDownloadTrackerSourcesCountedPhase(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 2, true)
+	tr.progress("com.example:a:1.0 (sources)", "a-1.0-sources.jar", 100, 200)
+	tr.downloaded("com.example:a:1.0 (sources)")
+
+	summary := tr.summaryLocked()
+	if !strings.Contains(summary, "Downloading 1/2 files") {
+		t.Fatalf("sources-counted headline must read 1/2, got %q", summary)
+	}
+
+	out := captureStdout(t, func() { tr.finish() })
+	if !strings.Contains(out, "Downloaded 1 file") {
+		t.Fatalf("finish line must count the sources jar as a file here: %q", out)
+	}
+}
+
+// Sources progress events must never occupy an artifact's slot:
+// with one artifact to download and three sources jars already
+// in flight, the artifact's first progress event still registers
+// — a dropped one would leave it uncounted at the end.
+func TestDownloadTrackerSourcesDoNotConsumeArtifactSlots(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 1, false)
+	tr.progress("com.example:x:1.0 (sources)", "x-1.0-sources.jar", 10, 100)
+	tr.progress("com.example:y:1.0 (sources)", "y-1.0-sources.jar", 10, 100)
+	tr.progress("com.example:z:1.0 (sources)", "z-1.0-sources.jar", 10, 100)
+	tr.progress("com.example:a:1.0", "a-1.0.jar", 500, 1000)
+
+	// The live line shows only three in-flight files, so the
+	// artifact sits behind "+1 more" — but it must be tracked:
+	// a dropped first-progress event would leave it uncounted
+	// at the end.
+	if f, ok := tr.files["com.example:a:1.0"]; !ok || f.download != 500 {
+		t.Fatalf("artifact progress must register after sources events: files = %v", tr.files)
+	}
+	tr.downloaded("com.example:a:1.0")
+	out := captureStdout(t, func() { tr.finish() })
+	if !strings.Contains(out, "Downloaded 1 file") {
+		t.Fatalf("artifact must be counted at the end: %q", out)
 	}
 }
 
@@ -268,5 +377,51 @@ func TestDownloadArtifactsParallel(t *testing.T) {
 		if _, err := os.Stat(art.ArtifactFile); err != nil {
 			t.Fatalf("artifact %s file %s missing: %v", coord, art.ArtifactFile, err)
 		}
+	}
+}
+
+// The resolution summary line reads at a glance: the running
+// count first, then the coordinate just resolved.
+func TestResolveTrackerSummary(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newResolveTracker(lgr)
+	tr.resolved("com.example:a:1.0")
+	tr.resolved("com.example:b:2.0")
+
+	summary := tr.summaryLocked()
+	if want := "Resolving dependencies · 2 resolved · com.example:b:2.0"; summary != want {
+		t.Fatalf("summary %q, want %q", summary, want)
+	}
+}
+
+// finish() stays silent when nothing resolved, and when the whole
+// walk finished before the user could have noticed — a warm sync
+// resolves from cache in well under two seconds, and naming its
+// duration would be noise next to the totals line.
+func TestResolveTrackerFinishQuiet(t *testing.T) {
+	lgr := services.NewLogger()
+	empty := newResolveTracker(lgr)
+	if got := empty.finishSummary(); got != "" {
+		t.Fatalf("empty tracker finishSummary = %q, want empty", got)
+	}
+	fast := newResolveTracker(lgr)
+	fast.resolved("com.example:a:1.0")
+	if got := fast.finishSummary(); got != "" {
+		t.Fatalf("fast tracker finishSummary = %q, want empty", got)
+	}
+}
+
+// A walk that made the user wait gets one final line with its own
+// time, so a slow resolution is visible at a glance instead of
+// hidden inside the phase total.
+func TestResolveTrackerFinishSummary(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newResolveTracker(lgr)
+	tr.started = time.Now().Add(-3200 * time.Millisecond)
+	tr.resolved("com.example:a:1.0")
+	tr.resolved("com.example:b:2.0")
+
+	if got := tr.finishSummary(); got != "Resolved 2 dependencies in 3.2s" {
+		t.Fatalf("finishSummary = %q, want %q", got, "Resolved 2 dependencies in 3.2s")
 	}
 }
