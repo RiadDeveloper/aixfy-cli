@@ -17,6 +17,25 @@ import (
 type ArtifactResolver struct {
 	repos     []Repository
 	localRepo *LocalRepository
+	// bundledRepo, when set, is a read-only Maven-layout directory
+	// shipped inside the tool tree (compilers/xtend-runtime) holding
+	// the empty-Xtend-project closure: the 10 runtime jars + the 17
+	// POMs their resolution walks (artifact POMs, parent POMs, the
+	// one imported BOM), each with its .sha1 sidecar. It is a
+	// second local cache, NOT a remote repository: a hit here is
+	// served exactly like a local-store hit — IsCached counts it,
+	// DownloadArtifact returns it without firing OnDownload, and
+	// resolvePomChain reads its POMs without touching the network
+	// — so a fresh install's empty-Xtend build downloads zero
+	// files. Version-specific Maven paths mean an override to
+	// another version misses here and falls through to the remotes
+	// as before; an absent bundled dir (old installs, tests) leaves
+	// it nil and changes nothing. The bundled files are
+	// byte-identical to what Maven Central serves (copied from the
+	// store with Central-verified .sha1 sidecars), so pins stay
+	// identical. Set by NewArtifactResolver from the store's home
+	// dir, or directly by SetBundledRepository.
+	bundledRepo *LocalRepository
 	// OnDownload, when set, is called with the coordinate of every
 	// artifact file actually fetched from a remote repository — a
 	// local-store hit does not call it — so a sync can show live
@@ -117,6 +136,15 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 		inProgress:         make(map[string]bool),
 		fetchProgressPaths: make(map[string]string),
 	}
+	// The bundled Xtend runtime lives next to the store, under the
+	// same install root: <home>/compilers/xtend-runtime (old layout:
+	// <home>/lib/compilers/xtend-runtime). The store itself is
+	// <home>/dependencies (or the old <home>/repository), so its
+	// parent IS the install root — no env re-reading, no second
+	// tool-tree probe. A per-user store (~/.aixfy/dependencies)
+	// has no bundled dir next to it, so the probe simply finds
+	// nothing there and the resolver behaves as before.
+	ar.SetBundledRepository(bundledXtendRuntimeDir(local.RepositoryPath))
 	// Forward each remote repo's fetch progress into the resolver's
 	// own progress hook: the repo reports by path, the resolver
 	// translates the path to the downloading artifact's coordinate
@@ -132,6 +160,43 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 		}
 	}
 	return ar
+}
+
+// SetBundledRepository points the resolver at a read-only
+// Maven-layout directory of bundled artifacts (see the bundledRepo
+// field). An empty dir or a dir that does not exist clears it, so a
+// missing bundled tree is plain downloads as today. NewArtifactResolver
+// calls this with the probe result; tests call it directly with a
+// fixture dir.
+func (ar *ArtifactResolver) SetBundledRepository(dir string) {
+	if dir == "" {
+		ar.bundledRepo = nil
+		return
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		ar.bundledRepo = nil
+		return
+	}
+	ar.bundledRepo = NewLocalRepository(dir, "bundled")
+}
+
+// bundledXtendRuntimeDir finds the bundled Xtend runtime closure
+// under an install root: <storeParent>/compilers/xtend-runtime in
+// the new layout, <storeParent>/lib/compilers/xtend-runtime in the
+// old one. storePath is the local store's path (<home>/dependencies
+// or <home>/repository), so its parent is the install root. "" when
+// neither layout exists.
+func bundledXtendRuntimeDir(storePath string) string {
+	home := filepath.Dir(storePath)
+	for _, cand := range []string{
+		filepath.Join(home, "compilers", "xtend-runtime"),
+		filepath.Join(home, "lib", "compilers", "xtend-runtime"),
+	} {
+		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
+			return cand
+		}
+	}
+	return ""
 }
 
 // warn routes a warning through OnWarn when set, or to raw stderr
@@ -254,12 +319,50 @@ func (ar *ArtifactResolver) reportFetchProgress(path string, downloaded, total i
 // local store (present, non-empty, under the fetch limit). A
 // checksum-failed cache entry still counts here — the download
 // re-fetches it and reports it as downloaded.
+// fetchRawFromCache tries one local cache (the store, then the
+// bundled tree) for a raw path, verifying the bytes against its
+// checksum sidecar first (F2). Returns (nil, nil) on a plain miss;
+// on a checksum mismatch it warns and returns the mismatch as the
+// error, so the caller falls through to the next cache or the
+// remotes. label is "cached" for the store, "bundled" for the
+// bundled tree, so the warning names where the bad file came from.
+func (ar *ArtifactResolver) fetchRawFromCache(repo *LocalRepository, path, label string) (*FetchResult, error) {
+	res, err := repo.FetchRaw(path)
+	if err != nil || res == nil {
+		return nil, err
+	}
+	if verr := repo.verifyCached(path, res.Content); verr != nil {
+		ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — re-downloading.", label, path, verr))
+		return nil, verr
+	}
+	return res, nil
+}
+
+// fetchPomFromCache is fetchRawFromCache for a coordinate's POM.
+func (ar *ArtifactResolver) fetchPomFromCache(repo *LocalRepository, coord ArtifactCoordinate, label string) (*FetchResult, error) {
+	res, err := repo.FetchPom(coord)
+	if err != nil || res == nil {
+		return nil, err
+	}
+	if verr := repo.verifyCached(coord.PomPath(), res.Content); verr != nil {
+		ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — re-downloading.", label, coord.PomPath(), verr))
+		return nil, verr
+	}
+	return res, nil
+}
+
 func (ar *ArtifactResolver) IsCached(art Artifact) bool {
 	path, err := ar.ArtifactPath(art)
 	if err != nil {
 		return false
 	}
-	return ar.localRepo.Has(path)
+	if ar.localRepo.Has(path) {
+		return true
+	}
+	// A bundled artifact counts as cached: the sync totals line
+	// reads "10 cached, 0 to download" on a fresh install instead
+	// of promising 10 downloads that never happen.
+	return ar.bundledRepo != nil && ar.bundledRepo.Has(path)
 }
 
 // IsSourcesCached is IsCached for the sources jar.
@@ -343,17 +446,19 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 	// verifyCached only ran on the remote path. On mismatch the
 	// hit is discarded and the remote fetch below re-downloads
 	// it. Files with no checksum sidecar stay trusted, as before.
-	res, err := ar.localRepo.FetchPom(coord)
-	if err == nil && res != nil {
-		if verr := ar.localRepo.verifyCached(coord.PomPath(), res.Content); verr != nil {
-			ar.warn(fmt.Sprintf("cached %s failed checksum (%v) — re-downloading.", coord.PomPath(), verr))
-			err = verr
-			res = nil
-		}
+	// A bundled POM is the same shape (second local cache): a
+	// corrupt store POM is rescued by the bundled copy, and a
+	// corrupt bundled POM falls through to the remotes. On a
+	// bundled hit localPomPath points into the bundled tree — it
+	// is only ever used as the on-disk POM path for profile
+	// activation and relative-path parent lookup.
+	res, err := ar.fetchPomFromCache(ar.localRepo, coord, "cached")
+	if (err != nil || res == nil) && ar.bundledRepo != nil {
+		res, err = ar.fetchPomFromCache(ar.bundledRepo, coord, "bundled")
 	}
 	if err == nil && res != nil {
 		pomFileContent = res.Content
-		localPomPath = filepath.Join(ar.localRepo.RepositoryPath, coord.PomPath())
+		localPomPath = res.CachedFile
 	} else {
 		// Record why every attempt failed: the old bare "in any
 		// repository" hid whether a repo 404'd, 429'd or was
@@ -1714,14 +1819,13 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 	// unchecked, because verifyCached only ran on the remote
 	// path. On mismatch the hit is discarded and the remote
 	// fetch below re-downloads it. Files with no checksum
-	// sidecar stay trusted, as before.
-	res, err := ar.localRepo.FetchRaw(path)
-	if err == nil && res != nil {
-		if verr := ar.localRepo.verifyCached(path, res.Content); verr != nil {
-			ar.warn(fmt.Sprintf("cached %s failed checksum (%v) — re-downloading.", path, verr))
-			err = verr
-			res = nil
-		}
+	// sidecar stay trusted, as before. A bundled hit is the
+	// same shape: the bundled tree is a second local cache, and
+	// a checksum failure there falls through to the remotes
+	// exactly like a corrupt store entry.
+	res, err := ar.fetchRawFromCache(ar.localRepo, path, "cached")
+	if (err != nil || res == nil) && ar.bundledRepo != nil {
+		res, err = ar.fetchRawFromCache(ar.bundledRepo, path, "bundled")
 	}
 	if err == nil && res != nil {
 		return res.CachedFile, nil
