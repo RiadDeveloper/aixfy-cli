@@ -243,6 +243,74 @@ coords = """$(printf '%s\n' "${ENGINE_COORDS[@]}")"""
 seen = {}          # name -> (data, source jar)
 services = {}      # service name -> [lines in first-seen order]
 service_order = []
+# plugin.properties is merged as a KEY UNION (first wins per key),
+# not first-wins per file like every other entry: 19 of the 42
+# engine jars carry a root plugin.properties, and the first-wins
+# merge kept only emf.common's (19 keys, 1,438 B) while ecore's 229
+# keys (24,191 B) were lost — including every _UI_* diagnostic key
+# EMF's Diagnostician needs, so every Xtend build printed "the
+# Xtend validator could not find its own diagnostic text". Only 6
+# keys collide across bundles (pluginName, providerName,
+# contentTypesName, preferencesExtPt/Name, traceComponentLabel —
+# display names only); all _UI_* keys are unique to ecore. The
+# merged file keeps each key's raw line from its first jar, keys in
+# first-seen order; comments carry no runtime meaning and are
+# dropped. (4a, fix round 2026-12-11.)
+plugin_props = {}  # key -> raw line, first wins
+plugin_order = []  # keys in first-seen order
+plugin_files = []  # jars that contributed a plugin.properties
+def add_plugin_props(data, src):
+    text = data.decode("utf-8", "replace")
+    # Join backslash-continued lines (none exist in the bundled
+    # files, but a future one must not split a key across lines).
+    # NOTE: this Python runs inside an UNQUOTED bash heredoc, so a
+    # literal backslash in the source would be eaten by bash — the
+    # backslash character is spelled chr(92) throughout, never "\\".
+    lines = []
+    buf = ""
+    for raw in text.splitlines():
+        buf = buf + raw if buf else raw
+        bs = len(buf) - len(buf.rstrip(chr(92)))
+        if bs % 2 == 1:
+            buf = buf[:-1]
+            continue
+        lines.append(buf)
+        buf = ""
+    if buf:
+        lines.append(buf)
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("!"):
+            continue
+        # Key ends at the first unescaped '=', ':' or whitespace
+        # (java.util.Properties rules); unescape for comparison
+        # only — the stored line stays byte-identical.
+        i = 0
+        while i < len(s):
+            c = s[i]
+            if c == chr(92):
+                i += 2
+                continue
+            if c in "=:" or c.isspace():
+                break
+            i += 1
+        # Unescape the key for comparison only (a backslash quotes
+        # the next character) — hand-rolled, no regex: the pattern
+        # would need literal backslashes the heredoc cannot carry.
+        raw_key = s[:i]
+        key = ""
+        j = 0
+        while j < len(raw_key):
+            if raw_key[j] == chr(92) and j + 1 < len(raw_key):
+                key += raw_key[j + 1]
+                j += 2
+            else:
+                key += raw_key[j]
+                j += 1
+        if key not in plugin_props:
+            plugin_props[key] = line
+            plugin_order.append(key)
+    plugin_files.append(src)
 def add_service(name, data, src):
     lines = [l.strip() for l in data.decode("utf-8", "replace").splitlines()
              if l.strip() and not l.strip().startswith("#")]
@@ -267,6 +335,9 @@ for src in inputs:
             if name.startswith("META-INF/services/"):
                 add_service(name, zin.read(name), src)
                 continue
+            if name == "plugin.properties":
+                add_plugin_props(zin.read(name), src)
+                continue
             if name not in seen:
                 seen[name] = zin.read(name)
 # AixfyXtend's own classes win over any same-named entry (none expected).
@@ -281,6 +352,12 @@ if "META-INF/aixfyxtend.kotlin_module" not in seen:
     mod_path = os.path.join(classes_dir, "META-INF/aixfyxtend.kotlin_module")
     if os.path.isfile(mod_path):
         seen["META-INF/aixfyxtend.kotlin_module"] = open(mod_path, "rb").read()
+# The merged plugin.properties (key union above) wins over any
+# same-named entry, including a driver copy if one ever appears.
+if plugin_order:
+    body = ("\n".join(plugin_props[k] for k in plugin_order) + "\n").encode("utf-8")
+    seen["plugin.properties"] = body
+    print(f"plugin.properties: {len(plugin_order)} keys merged from {len(plugin_files)} jars")
 manifest = ("Manifest-Version: 1.0\r\n"
             "Main-Class: com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt\r\n"
             "AixfyXtend-Version: 1.0.0\r\n"
@@ -333,6 +410,25 @@ echo "=== smoke check ==="
 echo "AixfyXtendCompilerKt class OK"
 # jarsigner provenance: the shipped jar must carry a valid signature.
 jarsec_verify_jar "$OUT_JAR"
+# The Xtend compiler needs its runtime libraries on the PROJECT
+# classpath (--cp), not just inside the fat jar: without xbase.lib
+# + xtend.lib there it fails every file with "Couldn't find the
+# mandatory library 'org.eclipse.xtext.xbase.lib'". The old smoke
+# check passed only by accident — validation crashed on the missing
+# _UI_DiagnosticRoot_diagnostic text (4a) before ever reaching the
+# library check, so the good file "compiled" with a broken
+# validator. With the properties restored (4a) validation runs
+# fully, so the smoke classpath must be a real one: take the two
+# runtime jars from the engine jars resolved above.
+XBASE_JAR=""; XTEND_JAR=""
+for ej in "${ENGINE_JARS[@]}"; do
+  case "$ej" in
+    *org.eclipse.xtext.xbase.lib-2.38.0.jar) XBASE_JAR="$ej" ;;
+    *org.eclipse.xtend.lib-2.38.0.jar) XTEND_JAR="$ej" ;;
+  esac
+done
+[ -f "$XBASE_JAR" ] && [ -f "$XTEND_JAR" ] || { echo "SMOKE SETUP FAIL: xbase.lib/xtend.lib not among the engine jars"; exit 1; }
+SMOKE_CP="$STDLIB:$XBASE_JAR:$XTEND_JAR"
 # The jar refuses to run without a per-spawn token, so mint one for
 # the smoke runs and pass it on FD 3 (the Linux channel the Go tool
 # uses). The token is captured into a variable, never echoed.
@@ -353,8 +449,16 @@ class Smoke {
   }
 }
 XEOF
-java -jar "$OUT_JAR" --cp "$STDLIB" --out "$SMOKE_DIR/out" "$SMOKE_DIR/src" 3<<<"$SMOKE_TOKEN" \
-  || { echo "SMOKE FAIL: good file did not compile"; exit 1; }
+java -jar "$OUT_JAR" --cp "$SMOKE_CP" --out "$SMOKE_DIR/out" "$SMOKE_DIR/src" 3<<<"$SMOKE_TOKEN" > "$SMOKE_DIR/good.log" 2>&1 \
+  || { echo "SMOKE FAIL: good file did not compile"; cat "$SMOKE_DIR/good.log"; exit 1; }
+# 4a regression gate: the merged plugin.properties must carry the
+# diagnostic text — a MissingResourceException here means the key
+# union regressed and the "Xtend note" warning is back.
+if grep -q "_UI_DiagnosticRoot_diagnostic" "$SMOKE_DIR/good.log"; then
+  echo "SMOKE FAIL: diagnostic text still missing from the rebuilt jar (plugin.properties union regressed)"
+  exit 1
+fi
+echo "diagnostic text present (no MissingResourceException) OK"
 [ -f "$SMOKE_DIR/out/com/example/Smoke.java" ] \
   || { echo "SMOKE FAIL: no generated Java for good file"; exit 1; }
 grep -q "Hello" "$SMOKE_DIR/out/com/example/Smoke.java" \
@@ -369,7 +473,7 @@ class Bad {
   }
 }
 XEOF
-if java -jar "$OUT_JAR" --cp "$STDLIB" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 3<<<"$SMOKE_TOKEN" 2>/dev/null; then
+if java -jar "$OUT_JAR" --cp "$SMOKE_CP" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 3<<<"$SMOKE_TOKEN" 2>/dev/null; then
   echo "SMOKE FAIL: broken file exited 0"
   exit 1
 fi

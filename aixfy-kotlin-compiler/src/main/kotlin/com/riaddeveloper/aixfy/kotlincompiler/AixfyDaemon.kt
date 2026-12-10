@@ -158,6 +158,19 @@ class AixfyDaemon(
     @Volatile private var lastActivityMs = System.currentTimeMillis()
     @Volatile private var compileCount = 0
     @Volatile private var shuttingDown = false
+    // compiling is true while a COMPILE request is running: the
+    // watchdog must never kill the daemon mid-compile. It used to
+    // judge idleness from lastActivityMs, which only moves at
+    // COMPILE start and end — so a compile running longer than
+    // idleSeconds (600s) was killed by exitProcess(0) halfway
+    // through, and the client saw an EOF, restarted the daemon
+    // and burned a second full compile. A first phone compile is
+    // 60–90s so this was not the usual trigger, but a slow or
+    // huge compile must never be killed for being slow: the
+    // client's own 3/5-minute deadline is the bound that applies
+    // to a running compile, and the idle/lifetime caps only ever
+    // fire between compiles.
+    @Volatile private var compiling = false
     private val startedMs = System.currentTimeMillis()
 
     fun serve() {
@@ -185,13 +198,20 @@ class AixfyDaemon(
         // Watchdog: idle timeout, compile cap and lifetime cap.
         // It only ever exits the process; the accept loop below
         // never touches these counters except through the
-        // volatile fields.
+        // volatile fields. None of the three caps fires while a
+        // compile is running (see compiling): the caps bound how
+        // long the daemon sits around BETWEEN compiles, and a
+        // compile in flight always runs to its answer — the
+        // client, not the watchdog, bounds a running compile.
         thread(name = "aixfy-daemon-watchdog", isDaemon = true) {
             while (!shuttingDown) {
                 try {
                     Thread.sleep(5000)
                 } catch (_: InterruptedException) {
                     break
+                }
+                if (compiling) {
+                    continue
                 }
                 val now = System.currentTimeMillis()
                 val idleMs = now - lastActivityMs
@@ -309,7 +329,12 @@ class AixfyDaemon(
                     return
                 }
                 lastActivityMs = System.currentTimeMillis()
-                val (code, output) = runCompile(argsFile, token, verbose)
+                compiling = true
+                val (code, output) = try {
+                    runCompile(argsFile, token, verbose)
+                } finally {
+                    compiling = false
+                }
                 compileCount++
                 lastActivityMs = System.currentTimeMillis()
                 if (code == -1) {
