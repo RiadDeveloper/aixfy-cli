@@ -322,6 +322,47 @@ func TestKotlinDaemonStatusStaleState(t *testing.T) {
 	}
 }
 
+// TestKotlinDaemonStateRoundTripsNonce: the daemon writes the
+// start nonce the client passed (--nonce) into daemon.json, and
+// the client reads it back — spawnDaemon waits for a state file
+// carrying ITS nonce, so a stale file from a crashed daemon
+// (same fingerprint, dead port) is never mistaken for this
+// start's readiness.
+func TestKotlinDaemonStateRoundTripsNonce(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":12345,"pid":1234,"fingerprint":%q,"startedUnix":1700000000,"nonce":"abc123"}`, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := c.readState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Nonce != "abc123" {
+		t.Fatalf("readState nonce = %q, want %q", st.Nonce, "abc123")
+	}
+	// A state file written before nonces existed (no nonce key)
+	// still reads: the nonce is empty, never an error.
+	legacy := fmt.Sprintf(`{"version":1,"port":12345,"pid":1234,"fingerprint":%q,"startedUnix":1700000000}`, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(legacy), 0644); err != nil {
+		t.Fatal(err)
+	}
+	st, err = c.readState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Nonce != "" {
+		t.Fatalf("legacy state nonce = %q, want empty", st.Nonce)
+	}
+}
+
 func TestKotlinDaemonAddOpensArgs(t *testing.T) {
 	if got := kotlinCompilerAddOpensArgs(8); got != nil {
 		t.Errorf("Java 8 must need no --add-opens, got %v", got)

@@ -2,6 +2,7 @@ package utils
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -215,6 +216,25 @@ func TestTimeoutErrorWrapsWaitErr(t *testing.T) {
 	}
 	if want := "aixfy-test timed out after 1s: signal: killed"; err.Error() != want {
 		t.Fatalf("timeoutError = %q, want %q", err.Error(), want)
+	}
+}
+
+// IsTimeoutError distinguishes a deadline kill from a real
+// failure: callers (the Kotlin cold compile) name the phase in
+// the timeout case instead of reporting a compiler error.
+func TestIsTimeoutError(t *testing.T) {
+	if IsTimeoutError(nil) {
+		t.Fatal("nil is not a timeout")
+	}
+	if IsTimeoutError(errors.New("exit status 1")) {
+		t.Fatal("a plain failure is not a timeout")
+	}
+	if !IsTimeoutError(timeoutError("sleep", time.Second, nil)) {
+		t.Fatal("timeoutError must be a timeout")
+	}
+	wrapped := fmt.Errorf("Kotlin compile failed: %w", timeoutError("java", time.Minute, nil))
+	if !IsTimeoutError(wrapped) {
+		t.Fatal("a wrapped timeoutError must still be a timeout")
 	}
 }
 

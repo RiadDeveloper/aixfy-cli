@@ -342,6 +342,52 @@ func TestXtendTempDir(t *testing.T) {
 	}
 }
 
+// TestKotlinTempDir: the Kotlin compiler JVMs take the same
+// pinned temp dir as Xtend (see compilerTempDir) — $TMPDIR when
+// set, else the tool root's temp/kotlin — so a phone JVM never
+// falls back to the Termux JDK's compiled-in tmpdir.
+func TestKotlinTempDir(t *testing.T) {
+	dir := t.TempDir()
+	myTmp := filepath.Join(dir, "mytmp")
+	t.Setenv("TMPDIR", myTmp)
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	got, err := kotlinTempDir(fs)
+	if err != nil {
+		t.Fatalf("kotlinTempDir ($TMPDIR set): %v", err)
+	}
+	if got != myTmp {
+		t.Fatalf("kotlinTempDir ($TMPDIR set) = %q, want %q", got, myTmp)
+	}
+	if fi, err := os.Stat(myTmp); err != nil || !fi.IsDir() {
+		t.Fatalf("$TMPDIR dir was not created: %v", err)
+	}
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "platform"), 0755); err != nil {
+		t.Fatalf("mkdir platform marker: %v", err)
+	}
+	t.Setenv("TMPDIR", "")
+	t.Setenv("AIXFY_HOME", root)
+	fs2, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService (tool root): %v", err)
+	}
+	got, err = kotlinTempDir(fs2)
+	if err != nil {
+		t.Fatalf("kotlinTempDir (tool root): %v", err)
+	}
+	want := filepath.Join(root, "temp", "kotlin")
+	if got != want {
+		t.Fatalf("kotlinTempDir (tool root) = %q, want %q", got, want)
+	}
+	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
+		t.Fatalf("tool-root temp dir was not created: %v", err)
+	}
+}
+
 // TestXtendRuntimeLibCoords: the two runtime libraries, pinned to
 // the same version as the compiler.
 func TestXtendRuntimeLibCoords(t *testing.T) {

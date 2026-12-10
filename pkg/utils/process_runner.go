@@ -374,15 +374,41 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	return waitErr
 }
 
+// TimeoutError reports that a child process hit its ProcessRunner
+// deadline: the command was killed at Timeout, so the error names
+// the command and the budget instead of a bare exit failure. A
+// typed error (not a plain fmt.Errorf) so callers can tell a
+// timeout from a real failure — e.g. the Kotlin cold compile,
+// whose timeout must say loudly that the Kotlin phase itself
+// tripped its budget instead of looking like a compiler error.
+type TimeoutError struct {
+	Exe     string
+	Timeout time.Duration
+	Cause   error
+}
+
+func (e *TimeoutError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("%s timed out after %s: %v", e.Exe, e.Timeout, e.Cause)
+	}
+	return fmt.Sprintf("%s timed out after %s", e.Exe, e.Timeout)
+}
+
+func (e *TimeoutError) Unwrap() error { return e.Cause }
+
+// IsTimeoutError reports whether err is (or wraps) a ProcessRunner
+// deadline: the child was killed for exceeding its budget.
+func IsTimeoutError(err error) bool {
+	var te *TimeoutError
+	return errors.As(err, &te)
+}
+
 // timeoutError builds the error for a command that hit its deadline.
 // waitErr is the process's own exit error, which is nil when the
 // process exited on its own right at the deadline — %w with a nil
 // error prints "%!w(<nil>)", so it is only wrapped when non-nil.
 func timeoutError(exe string, timeout time.Duration, waitErr error) error {
-	if waitErr != nil {
-		return fmt.Errorf("%s timed out after %s: %w", exe, timeout, waitErr)
-	}
-	return fmt.Errorf("%s timed out after %s", exe, timeout)
+	return &TimeoutError{Exe: exe, Timeout: timeout, Cause: waitErr}
 }
 
 // RunOutput runs exe and returns its combined stdout+stderr output.

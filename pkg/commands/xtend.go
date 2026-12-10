@@ -74,38 +74,33 @@ import (
 // XtendBatchCompiler class itself has no main method.)
 const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 
-// xtendTempDir resolves the temp directory the Xtend compiler may
-// write its temp classes dir into — and CREATES it, proving it is
-// writable, before the compiler ever runs. The engine
-// (XtendBatchCompiler) defaults its temp dir to
-// System.getProperty("java.io.tmpdir") and creates
-// <tmpdir>/classes<nanotime> under it with mkdirs(); when that
-// fails the build dies with "Error creating temp directory".
+// compilerTempDir resolves the temp directory a compiler JVM may
+// write into — and CREATES it, proving it is writable, before the
+// compiler ever runs.
 //
 // The JVM default is the trap: the bundled Termux OpenJDK has its
 // default java.io.tmpdir compiled in as
 // /data/data/com.termux/files/usr/tmp (the string is in the JDK's
 // libjvm.so), used whenever TMPDIR is absent from the JVM's
 // environment — and that path belongs to the real Termux app, so
-// this app can neither create it nor write under it. The CLI
-// never set a temp dir for the compiler (no --tempdir, no
-// -Djava.io.tmpdir), so a phone build whose compiler JVM ran
-// without TMPDIR fell straight into the compiled-in fallback —
-// exactly the Hdjdjd failure. The app does hand TMPDIR to the CLI
-// (TermuxSetup.env), so the env chain SHOULD deliver it, but the
-// observed failure proves it does not reliably reach the compiler
-// JVM on the phone; this helper removes that dependency entirely
-// by resolving + creating the dir in the CLI itself.
+// this app can neither create it nor write under it. The app does
+// hand TMPDIR to the CLI (TermuxSetup.env), so the env chain SHOULD
+// deliver it, but the observed Xtend failure proves it does not
+// reliably reach the compiler JVM on the phone; this helper removes
+// that dependency entirely by resolving + creating the dir in the
+// CLI itself. Every compiler JVM the CLI spawns (Xtend, Kotlin
+// daemon + cold AixfyC + KaptCli fallback, `aixfy test`'s Kotlin
+// compile) must take its -Djava.io.tmpdir from here, never the JVM
+// default.
 //
 // Resolution order: $TMPDIR when set (what the JVM would already
 // use — kept, but created and probe-written first, so a set-but-
 // unusable TMPDIR fails loudly here instead of inside the
-// compiler); else <toolRoot>/temp/xtend (the install's own temp
-// area — same shape as the Kotlin daemon's <root>/temp/
-// kotlin-daemon; on the app this is <filesDir>/temp, the app's
-// own private dir); else the OS temp dir under aixfy-xtend (a
-// bare checkout with no tool tree).
-func xtendTempDir(fs *services.FileService) (string, error) {
+// compiler); else <toolRoot>/temp/<subdir> (the install's own temp
+// area — on the app this is <filesDir>/temp, the app's own private
+// dir); else the OS temp dir under aixfy-<subdir> (a bare checkout
+// with no tool tree).
+func compilerTempDir(fs *services.FileService, subdir string) (string, error) {
 	if tmp := strings.TrimSpace(os.Getenv("TMPDIR")); tmp != "" {
 		if err := ensureWritableDir(tmp); err != nil {
 			return "", fmt.Errorf("cannot use temp directory %s (from $TMPDIR): %w", tmp, err)
@@ -113,17 +108,43 @@ func xtendTempDir(fs *services.FileService) (string, error) {
 		return tmp, nil
 	}
 	if root, ok := fs.ResolveLibPath(); ok && root != "" {
-		dir := filepath.Join(root, "temp", "xtend")
+		dir := filepath.Join(root, "temp", subdir)
 		if err := ensureWritableDir(dir); err != nil {
 			return "", fmt.Errorf("cannot create temp directory %s: %w", dir, err)
 		}
 		return dir, nil
 	}
-	dir := filepath.Join(os.TempDir(), "aixfy-xtend")
+	dir := filepath.Join(os.TempDir(), "aixfy-"+subdir)
 	if err := ensureWritableDir(dir); err != nil {
 		return "", fmt.Errorf("cannot create temp directory %s: %w", dir, err)
 	}
 	return dir, nil
+}
+
+// xtendTempDir resolves the temp directory the Xtend compiler may
+// write its temp classes dir into — and CREATES it, proving it is
+// writable, before the compiler ever runs. The engine
+// (XtendBatchCompiler) defaults its temp dir to
+// System.getProperty("java.io.tmpdir") and creates
+// <tmpdir>/classes<nanotime> under it with mkdirs(); when that
+// fails the build dies with "Error creating temp directory".
+// See compilerTempDir for why the JVM default cannot be trusted
+// on the phone.
+func xtendTempDir(fs *services.FileService) (string, error) {
+	return compilerTempDir(fs, "xtend")
+}
+
+// kotlinTempDir resolves the temp directory the Kotlin compiler
+// JVMs may write into (daemon, cold AixfyC, KaptCli fallback —
+// see compilerTempDir). The Kotlin engine writes no temp files
+// of its own (kapt's dirs are explicit under the build dir), but
+// the JVM and the compiler's internals can still reach for
+// java.io.tmpdir, and the Xtend failure proved the Termux default
+// kills a phone compiler JVM that runs without TMPDIR — so the
+// Kotlin JVMs take the same pinned dir instead of betting the
+// env chain delivers it.
+func kotlinTempDir(fs *services.FileService) (string, error) {
+	return compilerTempDir(fs, "kotlin")
 }
 
 // ensureWritableDir creates dir (with parents) and proves it is

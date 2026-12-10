@@ -2047,12 +2047,20 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *confi
 		return err
 	}
 	javaArgs := tc.addOpensArgs(bc)
+	// Same pinned temp dir as the build's Kotlin JVMs (see
+	// kotlinTempDir): `aixfy test` spawns the same compiler JVM
+	// on the same phone, so it takes the same pin.
+	tmpDir, err := kotlinTempDir(tc.fs)
+	if err != nil {
+		return err
+	}
+	javaArgs = append([]string{"-Djava.io.tmpdir=" + getShortPath(tmpDir)}, javaArgs...)
 	javaArgs = append(javaArgs,
 		"-cp", aixfycJar,
 		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
 		"@"+getShortPath(argsFile),
 	)
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, Timeout: kotlinColdCompileTimeout}
 	// Token "kotlin-driver": AixfyC validates it on startup (same
 	// dual-jar note as the build's compileKtFilesWithAixfyC — the
 	// processor also runs inside this JVM via kapt).
@@ -2078,7 +2086,15 @@ func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, cfg *conf
 		"-no-stdlib",
 	}
 	args = append(args, shortPaths(files)...)
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	// Same pinned temp dir as the build's Kotlin JVMs (see
+	// kotlinTempDir): the fallback kotlinc JVM is a compiler JVM
+	// like any other.
+	tmpDir, err := kotlinTempDir(tc.fs)
+	if err != nil {
+		return err
+	}
+	args = append([]string{"-Djava.io.tmpdir=" + getShortPath(tmpDir)}, args...)
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, Timeout: kotlinColdCompileTimeout}
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
 

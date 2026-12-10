@@ -33,6 +33,7 @@ package commands
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -88,6 +89,17 @@ var (
 	kotlinDaemonCompileTimeoutWarm  = 3 * time.Minute
 	kotlinDaemonCompileTimeoutFirst = 5 * time.Minute
 	kotlinDaemonStartTimeout        = 60 * time.Second
+	// kotlinColdCompileTimeout bounds the direct (non-daemon) Kotlin
+	// compile: the cold path used to run under ProcessRunner's
+	// 30-minute default, so a wedged cold compile plus a timed-out
+	// daemon meant up to 35 minutes of "Still working" with no loud
+	// error. A legitimate cold compile is ~20s in the sandbox and
+	// ~60–90s on the phone; 10 minutes is ~6x headroom, and the
+	// timeout error names the Kotlin phase instead of looking like
+	// a compiler failure. The daemon attempt (≤5 min) plus this
+	// cold cap is the whole Kotlin phase's budget: well under the
+	// old 30-minute default, and every trip fails loudly.
+	kotlinColdCompileTimeout = 10 * time.Minute
 )
 
 // daemonCompileTimeoutError reports a COMPILE request that got no
@@ -139,13 +151,18 @@ func kotlinDaemonEnabled(noDaemon bool) bool {
 // kotlinDaemonState is the daemon's state file (written by the
 // daemon itself after it binds its socket): the port to talk to,
 // its pid, the fingerprint of the compiler jar + Java it was
-// started with, and when it started.
+// started with, and when it started. Nonce is the random value the
+// starting client passed (--nonce): a client waits for a state
+// file carrying its own nonce, so a stale file from a crashed
+// daemon (same fingerprint, dead port) can never be mistaken for
+// this start's readiness.
 type kotlinDaemonState struct {
 	Version     int    `json:"version"`
 	Port        int    `json:"port"`
 	PID         int64  `json:"pid"`
 	Fingerprint string `json:"fingerprint"`
 	StartedUnix int64  `json:"startedUnix"`
+	Nonce       string `json:"nonce"`
 }
 
 // kotlinDaemonClient owns the client side of one daemon: where its
@@ -198,6 +215,13 @@ func (c *kotlinDaemonClient) stateFile() string {
 
 func (c *kotlinDaemonClient) logFile() string {
 	return filepath.Join(c.dir(), "daemon.log")
+}
+
+// kotlinDaemonLogPath is the daemon log's path for a FileService
+// (used in error messages when no client exists yet): the same
+// dir() resolution as the client, without needing a client.
+func kotlinDaemonLogPath(fs *services.FileService) string {
+	return newKotlinDaemonClient(fs, nil, nil, false, "", 0, "").logFile()
 }
 
 // fingerprint identifies the exact compiler the daemon runs: the
@@ -476,7 +500,12 @@ func (c *kotlinDaemonClient) ensureRunning(fp string) (started bool, err error) 
 
 // spawnDaemon starts the daemon JVM detached (it outlives the CLI
 // — the idle timeout is what stops it) and waits for its state
-// file to appear with our fingerprint.
+// file to appear with our fingerprint AND our nonce: the daemon
+// writes the nonce the client passed (--nonce) into the state
+// file, so a stale file from a crashed daemon (same fingerprint,
+// dead port) can never be mistaken for this start's readiness —
+// without the nonce the wait dialed the dead port until the
+// 60s start timeout while the fresh daemon was still booting.
 func (c *kotlinDaemonClient) spawnDaemon(fp string) error {
 	token, err := jarsecurity.MintToken(jarsecurity.JarIDKotlinDriver)
 	if err != nil {
@@ -486,7 +515,23 @@ func (c *kotlinDaemonClient) spawnDaemon(fp string) error {
 	if err != nil {
 		return err
 	}
-	javaArgs := []string{"-Dfile.encoding=UTF-8"}
+	nonceBytes := make([]byte, 16)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		cleanup()
+		return fmt.Errorf("cannot mint the daemon start nonce: %w", err)
+	}
+	nonce := hex.EncodeToString(nonceBytes)
+	// The daemon JVM gets the same pinned temp dir as every other
+	// compiler JVM (see kotlinTempDir): without -Djava.io.tmpdir
+	// a phone JVM falls back to the Termux JDK's compiled-in
+	// /data/data/com.termux/files/usr/tmp, which this app cannot
+	// write — the exact failure the Xtend fix (2143062) proved.
+	tmpDir, err := kotlinTempDir(c.fs)
+	if err != nil {
+		cleanup()
+		return err
+	}
+	javaArgs := []string{"-Dfile.encoding=UTF-8", "-Djava.io.tmpdir=" + tmpDir}
 	// The daemon runs K2JVMCompiler + kapt in-process, so it needs
 	// the same --add-opens the cold AixfyC spawn gets — but NOT
 	// TieredStopAtLevel=1: the daemon's whole point is a warm JVM,
@@ -497,6 +542,7 @@ func (c *kotlinDaemonClient) spawnDaemon(fp string) error {
 		"com.riaddeveloper.aixfy.kotlincompiler.AixfyDaemonKt",
 		"--state-file", c.stateFile(),
 		"--fingerprint", fp,
+		"--nonce", nonce,
 		"--idle-seconds", strconv.Itoa(kotlinDaemonIdleSeconds),
 		"--max-compiles", strconv.Itoa(kotlinDaemonMaxCompiles),
 		"--max-lifetime-seconds", strconv.Itoa(kotlinDaemonMaxLifetimeSec),
@@ -528,7 +574,7 @@ func (c *kotlinDaemonClient) spawnDaemon(fp string) error {
 	cleanup()
 	deadline := time.Now().Add(kotlinDaemonStartTimeout)
 	for time.Now().Before(deadline) {
-		if st, err := c.readState(); err == nil && st.Fingerprint == fp {
+		if st, err := c.readState(); err == nil && st.Fingerprint == fp && st.Nonce == nonce {
 			if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), kotlinDaemonDialTimeout); err == nil {
 				conn.Close()
 				return nil

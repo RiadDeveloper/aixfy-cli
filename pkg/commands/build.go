@@ -3044,13 +3044,32 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 		"@"+getShortPath(argsFile),
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Kotlin sources"}
+	// The cold compiler JVM gets the same pinned temp dir as the
+	// daemon (see kotlinTempDir): without -Djava.io.tmpdir a
+	// phone JVM falls back to the Termux JDK's compiled-in
+	// /data/data/com.termux/files/usr/tmp, which this app cannot
+	// write — the exact failure the Xtend fix (2143062) proved
+	// for the Xtend compiler JVM. Resolved here, after the
+	// daemon attempt, so a daemon-served build pays nothing.
+	tmpDir, err := kotlinTempDir(bc.fs)
+	if err != nil {
+		return err
+	}
+	javaArgs = append([]string{"-Djava.io.tmpdir=" + getShortPath(tmpDir)}, javaArgs...)
+
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Kotlin sources", Timeout: kotlinColdCompileTimeout}
 	// Token "kotlin-driver": AixfyC validates it on startup. The
 	// processor also runs inside this JVM (via kapt), so the two
 	// own jars share one spawn and one token — the Java side must
 	// resolve that (driver validates, processor trusts the
 	// in-process validation); see docs/jar-security.md.
-	return pr.RunExecutableWithToken(bc.javaExe(), javaArgs, bc.processorEnv(), jarsecurity.JarIDKotlinDriver)
+	if err := pr.RunExecutableWithToken(bc.javaExe(), javaArgs, bc.processorEnv(), jarsecurity.JarIDKotlinDriver); err != nil {
+		if utils.IsTimeoutError(err) {
+			return fmt.Errorf("Kotlin compile timed out after %s (direct compile, after the daemon path did not serve this build) — the Kotlin phase exceeded its budget; the daemon log is %s", kotlinColdCompileTimeout, kotlinDaemonLogPath(bc.fs))
+		}
+		return err
+	}
+	return nil
 }
 
 // compileKtFilesWithKaptCli is the fallback compilation path when
@@ -3180,6 +3199,16 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 	if err != nil {
 		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
 	}
+	// Same pinned temp dir + cold budget as the AixfyC path (see
+	// compileKtFilesWithAixfyC): the fallback's K2JVMCompiler JVM
+	// is a compiler JVM like any other, and its two stages share
+	// this javaArgs (stage 2 reuses it with a different args
+	// file), so the pin and the cap cover both stages.
+	tmpDir, err := kotlinTempDir(bc.fs)
+	if err != nil {
+		return err
+	}
+	javaArgs = append([]string{"-Djava.io.tmpdir=" + getShortPath(tmpDir)}, javaArgs...)
 	javaArgs = append(javaArgs, kotlinCompilerAddOpensArgs(javaMajor)...)
 	javaArgs = append(javaArgs,
 		"-cp", strings.Join(shortPaths(javaClasspath), getCpSeparator()),
@@ -3197,10 +3226,13 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 	// kapt plugin — exactly the two stages AixfyC runs
 	// (KotlinCompiler.kt). A single kotlinc run cannot do both in
 	// stubs mode.
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Generating Kotlin stubs (kapt)"}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Generating Kotlin stubs (kapt)", Timeout: kotlinColdCompileTimeout}
 	// Token "processor": the processor runs inside this JVM via
 	// kapt (the stock kotlinc engine itself validates no token).
 	if err := pr.RunExecutableWithToken(bc.javaExe(), javaArgs, bc.processorEnv(), jarsecurity.JarIDProcessor); err != nil {
+		if utils.IsTimeoutError(err) {
+			return fmt.Errorf("Kotlin compile timed out after %s (kapt stubs stage of the direct compile) — the Kotlin phase exceeded its budget", kotlinColdCompileTimeout)
+		}
 		return err
 	}
 
@@ -3223,9 +3255,15 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		return err
 	}
 	javaArgs2 := append(append([]string(nil), javaArgs[:len(javaArgs)-1]...), "@"+getShortPath(compileArgsFile))
-	pr2 := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Kotlin sources"}
+	pr2 := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Kotlin sources", Timeout: kotlinColdCompileTimeout}
 	// Token "processor": same JVM shape as stage 1 (see above).
-	return pr2.RunExecutableWithToken(bc.javaExe(), javaArgs2, bc.processorEnv(), jarsecurity.JarIDProcessor)
+	if err := pr2.RunExecutableWithToken(bc.javaExe(), javaArgs2, bc.processorEnv(), jarsecurity.JarIDProcessor); err != nil {
+		if utils.IsTimeoutError(err) {
+			return fmt.Errorf("Kotlin compile timed out after %s (plain-compile stage of the direct compile) — the Kotlin phase exceeded its budget", kotlinColdCompileTimeout)
+		}
+		return err
+	}
+	return nil
 }
 
 // resolveKotlinLanguageVersion resolves the -language-version /
