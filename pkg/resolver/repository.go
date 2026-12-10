@@ -974,15 +974,16 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 			result.CachedFile = cachedFile
 			result.FromCache = true
 		}
-		// Also cache the checksum files the remote publishes, so a
-		// later cache hit can be verified without a network round
-		// trip. Failures here are non-fatal: the artifact itself is
-		// already verified above.
-		for _, ext := range []string{".sha1", ".sha256", ".sha512"} {
-			if cs, err := r.FetchRaw(path + ext); err == nil && cs != nil {
-				_, _ = r.LocalCache.Save(path+ext, cs.Content)
-			}
-		}
+		// No separate checksum-caching loop here: verifyChecksums
+		// above already saved the one checksum it used, which is
+		// exactly the file a later cache hit verifies against
+		// (verifyCached tries .sha256, .sha512, .sha1 in the same
+		// order). The old loop re-fetched all three extensions
+		// unconditionally — three more sequential round-trips per
+		// file, two of them usually 404s it had just probed — so
+		// every POM and jar cost up to 7 round-trips instead of 4,
+		// and a cold Xtend sync (4 POMs) sat silent for 30s+ on a
+		// slow link with only the heartbeat to show for it.
 	}
 
 	return result, nil
@@ -1048,6 +1049,19 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 		actual := a.sum(content)
 		if !strings.EqualFold(expected, actual) {
 			return fmt.Errorf("checksum validation failed (%s) for %s: expected %s, got %s", a.name, path, expected, actual)
+		}
+		// Cache the checksum that verified this file, so a later
+		// cache hit can be verified from disk without a network
+		// round-trip (verifyCached tries the same extensions in
+		// the same order, so this one file is exactly the one it
+		// will read). Best-effort: the artifact itself is already
+		// verified, and a missing cache file only means the next
+		// hit trusts the bytes, as hand-placed files do. This is
+		// also the only checksum fetch now: the old fetchWithCache
+		// loop re-fetched all three extensions after this, three
+		// wasted round-trips per file.
+		if r.LocalCache != nil {
+			_, _ = r.LocalCache.Save(path+a.ext, res.Content)
 		}
 		return nil
 	}
