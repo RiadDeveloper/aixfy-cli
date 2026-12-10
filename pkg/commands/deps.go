@@ -913,7 +913,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 	}
 	if len(aarFiles) > 0 {
-		if err := dc.lib.ExtractAars(aarFiles); err != nil {
+		if _, err := dc.lib.ExtractAars(aarFiles); err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to extract provided AARs: %v", err))
 			return 1
@@ -1040,14 +1040,19 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			}
 		}
 		if len(projectAars) > 0 {
-			// Extracting the big AARs (play-services-ads-lite and
-			// friends) takes a while on first sync with no output
-			// at all — name the count so the wait reads as work.
-			dc.lgr.Info(fmt.Sprintf("Extracting %d AARs...", len(projectAars)))
-			if err := dc.lib.ExtractAars(projectAars); err != nil {
+			// A warm sync extracts nothing — the validity check
+			// reuses every complete, fresh extraction — so the
+			// count is announced only when something was actually
+			// extracted. Announcing "Extracting 34 AARs..." on
+			// every warm sync claimed work that never happened.
+			extracted, err := dc.lib.ExtractAars(projectAars)
+			if err != nil {
 				dc.lgr.StopTask(false)
 				dc.lgr.Err(fmt.Sprintf("Failed to extract project AARs: %v", err))
 				return 1
+			}
+			if extracted > 0 {
+				dc.lgr.Info(fmt.Sprintf("Extracted %d AARs", extracted))
 			}
 		}
 

@@ -514,7 +514,7 @@ func (ls *LibService) applyOverrides(cfg *config.Config, arts []resolver.Artifac
 	// classes jar is missing.
 	for _, p := range pairs {
 		if p.isFile && strings.EqualFold(filepath.Ext(p.replacement.ArtifactFile), ".aar") {
-			_ = ls.ExtractAars([]string{p.replacement.ArtifactFile})
+			_, _ = ls.ExtractAars([]string{p.replacement.ArtifactFile})
 		}
 	}
 	return substituteOverrides(arts, pairs)

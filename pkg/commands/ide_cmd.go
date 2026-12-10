@@ -380,7 +380,7 @@ func (c *IdeCommand) Run() int {
 		}
 	}
 	if len(projectAars) > 0 {
-		if err := c.lib.ExtractAars(projectAars); err != nil {
+		if _, err := c.lib.ExtractAars(projectAars); err != nil {
 			c.lgr.StopTask(false)
 			c.lgr.Err(fmt.Sprintf("Failed to extract project AARs: %v", err))
 			return 1

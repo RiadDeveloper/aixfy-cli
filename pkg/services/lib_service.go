@@ -747,7 +747,7 @@ func (ls *LibService) ExtensionDependencies(
 
 		// Extract local AARs
 		if len(localAars) > 0 {
-			if err := ls.ExtractAars(localAars); err != nil {
+			if _, err := ls.ExtractAars(localAars); err != nil {
 				return nil, err
 			}
 		}
@@ -955,7 +955,13 @@ func scopeRankOf(s resolver.Scope) int {
 	}
 }
 
-func (ls *LibService) ExtractAars(aars []string) error {
+// ExtractAars extracts every AAR that needs it and reports how many
+// were actually extracted: a warm sync extracts none (the validity
+// check below reuses a complete, fresh extraction), so callers must
+// not announce "Extracting N AARs..." before the call — on a warm
+// sync that line claimed work that never happened.
+func (ls *LibService) ExtractAars(aars []string) (int, error) {
+	extracted := 0
 	for _, aar := range aars {
 		var dest string
 		// Local AARs extracted under .AIXFY/build/extracted-aars/<aar_name>
@@ -983,11 +989,12 @@ func (ls *LibService) ExtractAars(aars []string) error {
 			// reused forever.
 			_ = os.RemoveAll(dest)
 			if err := utils.Unzip(aar, dest); err != nil {
-				return err
+				return extracted, err
 			}
+			extracted++
 		}
 	}
-	return nil
+	return extracted, nil
 }
 
 // aarExtractionValid reports whether dest holds a complete, fresh

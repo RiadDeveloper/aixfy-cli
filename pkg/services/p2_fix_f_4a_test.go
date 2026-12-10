@@ -55,8 +55,10 @@ func TestFixF_ResourceOnlyAarNotReextracted(t *testing.T) {
 	}
 	aar := filepath.Join(dir, "deps", "resonly.aar")
 	writeResourceOnlyAar(t, aar)
-	if err := ls.ExtractAars([]string{aar}); err != nil {
+	if n, err := ls.ExtractAars([]string{aar}); err != nil {
 		t.Fatalf("ExtractAars: %v", err)
+	} else if n != 1 {
+		t.Fatalf("first ExtractAars extracted %d, want 1", n)
 	}
 	dest := filepath.Join(fs.BuildAarsDir(), "resonly")
 	if _, err := os.Stat(filepath.Join(dest, "AndroidManifest.xml")); err != nil {
@@ -69,8 +71,10 @@ func TestFixF_ResourceOnlyAarNotReextracted(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("keep-me"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ls.ExtractAars([]string{aar}); err != nil {
+	if n, err := ls.ExtractAars([]string{aar}); err != nil {
 		t.Fatalf("second ExtractAars: %v", err)
+	} else if n != 0 {
+		t.Fatalf("second ExtractAars extracted %d, want 0 (warm reuse)", n)
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("resource-only AAR was re-extracted on the second call (marker gone): %v", err)
@@ -102,7 +106,7 @@ func TestFixF_PartialExtractionStillReextracted(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("keep-me"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ls.ExtractAars([]string{aar}); err != nil {
+	if _, err := ls.ExtractAars([]string{aar}); err != nil {
 		t.Fatalf("ExtractAars: %v", err)
 	}
 	if _, err := os.Stat(marker); err == nil {

@@ -1629,7 +1629,7 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		}
 	}
 	if len(aars) > 0 {
-		if err := lib.ExtractAars(aars); err != nil {
+		if _, err := lib.ExtractAars(aars); err != nil {
 			return err
 		}
 	}

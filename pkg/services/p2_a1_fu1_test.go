@@ -57,7 +57,7 @@ func TestExtractAarsSameBasenameCollision(t *testing.T) {
 	writeTestAar(t, aarA, "MARKER-A")
 	writeTestAar(t, aarB, "MARKER-B")
 
-	if err := ls.ExtractAars([]string{aarA, aarB}); err != nil {
+	if _, err := ls.ExtractAars([]string{aarA, aarB}); err != nil {
 		t.Fatalf("ExtractAars: %v", err)
 	}
 	entries, err := os.ReadDir(fs.BuildAarsDir())
@@ -98,7 +98,7 @@ func TestExtractAarsTopLevelKeepsPlainName(t *testing.T) {
 	}
 	aar := filepath.Join(dir, "deps", "foo.aar")
 	writeTestAar(t, aar, "MARKER")
-	if err := ls.ExtractAars([]string{aar}); err != nil {
+	if _, err := ls.ExtractAars([]string{aar}); err != nil {
 		t.Fatalf("ExtractAars: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(fs.BuildAarsDir(), "foo", "classes.jar")); err != nil {
