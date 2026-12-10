@@ -1132,7 +1132,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
-	bc.lgr.Log(fmt.Sprintf("Compiling against Android API %d (%s)", compileSDK, androidJar))
+	bc.lgr.Info(fmt.Sprintf("Compiling against Android API %d (%s)", compileSDK, androidJar))
 
 	// Check if dependencies need sync
 	syncCheckT0 := time.Now()
@@ -1655,7 +1655,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		// entirely (see jarNeedsDesugar). D8 still desugars
 		// at dex time if anything downstream needs it.
 		if !jarNeedsDesugar(sourcesJarPath) {
-			bc.lgr.Log("Skipping the desugarer — no lambdas or interface default/static methods in the extension sources.")
+			bc.lgr.Info("Skipping the desugarer — no lambdas or interface default/static methods in the extension sources.")
 		} else {
 			// The desugarer was written and tested for API 19 and up
 			// (its own floor — see Desugar.kt main): below 19 it still
@@ -1673,7 +1673,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			bc.lgr.StopTask(true)
 		}
 	} else if cfg.Desugar {
-		bc.lgr.Log("Skipping the desugarer — min_sdk 24+ supports lambdas and default methods natively.")
+		bc.lgr.Info("Skipping the desugarer — min_sdk 24+ supports lambdas and default methods natively.")
 	}
 
 	// String obfuscation runs on the sources jar — the extension's
@@ -3595,7 +3595,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// already had keepKotlin set — nothing is lost there.
 	if !bc.keepKotlin && kotlinInDeps(allDepJars) {
 		bc.keepKotlin = true
-		bc.lgr.Log("Kotlin code found in dependencies — keeping Kotlin metadata (@Metadata, .kotlin_module) through R8/ProGuard")
+		bc.lgr.Info("Kotlin code found in dependencies — keeping Kotlin metadata (@Metadata, .kotlin_module) through R8/ProGuard")
 	}
 
 	if len(requiredJars) > 0 {
