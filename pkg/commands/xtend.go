@@ -74,6 +74,78 @@ import (
 // XtendBatchCompiler class itself has no main method.)
 const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 
+// xtendTempDir resolves the temp directory the Xtend compiler may
+// write its temp classes dir into — and CREATES it, proving it is
+// writable, before the compiler ever runs. The engine
+// (XtendBatchCompiler) defaults its temp dir to
+// System.getProperty("java.io.tmpdir") and creates
+// <tmpdir>/classes<nanotime> under it with mkdirs(); when that
+// fails the build dies with "Error creating temp directory".
+//
+// The JVM default is the trap: the bundled Termux OpenJDK has its
+// default java.io.tmpdir compiled in as
+// /data/data/com.termux/files/usr/tmp (the string is in the JDK's
+// libjvm.so), used whenever TMPDIR is absent from the JVM's
+// environment — and that path belongs to the real Termux app, so
+// this app can neither create it nor write under it. The CLI
+// never set a temp dir for the compiler (no --tempdir, no
+// -Djava.io.tmpdir), so a phone build whose compiler JVM ran
+// without TMPDIR fell straight into the compiled-in fallback —
+// exactly the Hdjdjd failure. The app does hand TMPDIR to the CLI
+// (TermuxSetup.env), so the env chain SHOULD deliver it, but the
+// observed failure proves it does not reliably reach the compiler
+// JVM on the phone; this helper removes that dependency entirely
+// by resolving + creating the dir in the CLI itself.
+//
+// Resolution order: $TMPDIR when set (what the JVM would already
+// use — kept, but created and probe-written first, so a set-but-
+// unusable TMPDIR fails loudly here instead of inside the
+// compiler); else <toolRoot>/temp/xtend (the install's own temp
+// area — same shape as the Kotlin daemon's <root>/temp/
+// kotlin-daemon; on the app this is <filesDir>/temp, the app's
+// own private dir); else the OS temp dir under aixfy-xtend (a
+// bare checkout with no tool tree).
+func xtendTempDir(fs *services.FileService) (string, error) {
+	if tmp := strings.TrimSpace(os.Getenv("TMPDIR")); tmp != "" {
+		if err := ensureWritableDir(tmp); err != nil {
+			return "", fmt.Errorf("cannot use temp directory %s (from $TMPDIR): %w", tmp, err)
+		}
+		return tmp, nil
+	}
+	if root, ok := fs.ResolveLibPath(); ok && root != "" {
+		dir := filepath.Join(root, "temp", "xtend")
+		if err := ensureWritableDir(dir); err != nil {
+			return "", fmt.Errorf("cannot create temp directory %s: %w", dir, err)
+		}
+		return dir, nil
+	}
+	dir := filepath.Join(os.TempDir(), "aixfy-xtend")
+	if err := ensureWritableDir(dir); err != nil {
+		return "", fmt.Errorf("cannot create temp directory %s: %w", dir, err)
+	}
+	return dir, nil
+}
+
+// ensureWritableDir creates dir (with parents) and proves it is
+// writable with a probe file, which is removed again. MkdirAll
+// alone only proves the path exists: a dir owned by another app
+// (the real Termux's /data/data/com.termux/files/usr/tmp on a
+// phone with Termux installed) passes MkdirAll yet rejects every
+// write — the compiler would then die inside createTempDir with
+// the same confusing error this check exists to prevent.
+func ensureWritableDir(dir string) error {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(dir, ".aixfy-write-test-*")
+	if err != nil {
+		return err
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	return os.Remove(name)
+}
+
 // runXtendCompiler runs the Xtend batch compiler over a project's
 // src/ directory: compilerJars is the compiler classpath
 // (XtendCompilerJars), projectCp the classpath the generated code
@@ -81,8 +153,11 @@ const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 // android.jar, runtime jars, dependencies, plus the two Xtend
 // runtime libraries), srcDirs the source roots holding the .xtend
 // files (the project src/ plus generated-source roots — see
-// compileXtendFiles), genDir where the generated Java goes. logFn
-// receives the compiler's output lines for the build log.
+// compileXtendFiles), genDir where the generated Java goes, tempDir
+// a writable temp directory for the compiler's temp classes dir
+// (see xtendTempDir — never the JVM default), javaExe the java
+// launcher. logFn receives the compiler's output lines for the
+// build log.
 //
 // The compiler's exit code alone cannot be trusted: a missing
 // xtext.xbase.lib on the project classpath logs errors yet exits
@@ -90,8 +165,16 @@ const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 // outputs, and a missing one fails loudly with the compiler log
 // attached — a half-generated tree must never reach javac, where
 // it would die as a confusing "cannot find symbol".
-func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir string, javaExe string, logFn func(string)) ([]string, error) {
+func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir string, tempDir string, javaExe string, logFn func(string)) ([]string, error) {
 	args := append(fastJVMArgs(),
+		// The engine reads java.io.tmpdir for its temp classes
+		// dir; -D here pins it to the dir the caller created,
+		// and -tempdir below tells Main to use the same dir
+		// explicitly. Without both, a phone JVM falls back to
+		// the Termux JDK's compiled-in
+		// /data/data/com.termux/files/usr/tmp and the build dies
+		// creating the temp dir (see xtendTempDir).
+		"-Djava.io.tmpdir="+getShortPath(tempDir),
 		"-cp", strings.Join(compilerJars, getCpSeparator()),
 		xtendBatchMain,
 		"-cp", strings.Join(projectCp, getCpSeparator()),
@@ -101,6 +184,7 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 		// string with the interpolation silently lost.
 		"-encoding", "UTF-8",
 		"-d", getShortPath(genDir),
+		"-tempdir", getShortPath(tempDir),
 	)
 	for _, srcDir := range srcDirs {
 		args = append(args, getShortPath(srcDir))
@@ -126,12 +210,14 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 // compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) over a project's
 // src/ directory: driverJar is the single fat jar (AixfyXtendJar),
 // projectCp the classpath the generated code compiles against, srcDirs
-// the source roots, genDir where the generated Java goes. The driver
-// is invoked by main class + args file, like AixfyC, and exits 1
-// whenever ERROR issues were reported — even when the engine's
-// compile() returns true. The fallback path (runXtendCompiler over
-// the sync-box jars) stays for installs without the bundled jar.
-func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []string, genDir string, javaExe string, argsFile string, logFn func(string)) ([]string, error) {
+// the source roots, genDir where the generated Java goes, tempDir a
+// writable temp directory for the compiler's temp classes dir (see
+// xtendTempDir — never the JVM default). The driver is invoked by
+// main class + args file, like AixfyC, and exits 1 whenever ERROR
+// issues were reported — even when the engine's compile() returns
+// true. The fallback path (runXtendCompiler over the sync-box jars)
+// stays for installs without the bundled jar.
+func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []string, genDir string, tempDir string, javaExe string, argsFile string, logFn func(string)) ([]string, error) {
 	driverArgs := []string{
 		"--cp", strings.Join(projectCp, getCpSeparator()),
 		// UTF-8, always: string templates use « » for interpolation,
@@ -140,6 +226,14 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 		// string with the interpolation silently lost.
 		"--encoding", "UTF-8",
 		"--out", getShortPath(genDir),
+		// The engine reads java.io.tmpdir for its temp classes
+		// dir; --tempdir here pins it to the dir the caller
+		// created, and -Djava.io.tmpdir below covers any other
+		// java.io.tmpdir use in this JVM. Without both, a phone
+		// JVM falls back to the Termux JDK's compiled-in
+		// /data/data/com.termux/files/usr/tmp and the build dies
+		// creating the temp dir (see xtendTempDir).
+		"--tempdir", getShortPath(tempDir),
 	}
 	for _, srcDir := range srcDirs {
 		driverArgs = append(driverArgs, getShortPath(srcDir))
@@ -147,7 +241,12 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 	if err := writeArgsFile(argsFile, driverArgs); err != nil {
 		return nil, fmt.Errorf("failed to write Xtend driver args file %s: %w", argsFile, err)
 	}
+	// -Djava.io.tmpdir MUST be a real argv entry (not in the args
+	// file): it is a JVM option, and JVM options are read from
+	// argv only — anything in the args file is a program argument
+	// to the driver.
 	args := append(fastJVMArgs(),
+		"-Djava.io.tmpdir="+getShortPath(tempDir),
 		"-cp", getShortPath(driverJar),
 		services.AixfyXtendMainClass,
 		"@"+getShortPath(argsFile),
@@ -221,6 +320,17 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 		return nil, fmt.Errorf("failed to create Xtend output dir %s: %w", genDir, err)
 	}
 
+	// The compiler needs a writable temp dir for its temp classes
+	// dir — resolved and created here, before either compiler
+	// path runs, never the JVM default (see xtendTempDir: the
+	// Termux JDK's compiled-in /data/data/com.termux/files/usr/
+	// tmp kills a phone build when TMPDIR never reaches the
+	// compiler JVM).
+	tmpDir, err := xtendTempDir(bc.fs)
+	if err != nil {
+		return nil, err
+	}
+
 	// Expected outputs, computed from the sources before running:
 	// src/com/example/Foo.xtend -> gen/com/example/Foo.java.
 	// The compiler is expected to produce exactly these; a missing
@@ -249,7 +359,7 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 
 	var output []string
 	if driverJar, err := bc.lib.AixfyXtendJar(); err == nil && driverJar != "" {
-		output, err = runAixfyXtendCompiler(driverJar, compileClasspath, bc.xtendSrcDirs(), genDir, bc.javaExe(), filepath.Join(bc.fs.BuildFilesDir(), "xtendc.args"), bc.logLine)
+		output, err = runAixfyXtendCompiler(driverJar, compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir, bc.javaExe(), filepath.Join(bc.fs.BuildFilesDir(), "xtendc.args"), bc.logLine)
 		if err != nil {
 			return nil, err
 		}
@@ -258,7 +368,7 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 		if err != nil {
 			return nil, fmt.Errorf("Xtend compiler not found (no bundled compilers/xtend-compiler/aixfy-xtend-compiler-%s.jar, and %v) — run `aixfy sync` first: with `xtend: true` it fetches %s from Maven Central", services.XtendVersion, err, services.XtendCoreCoord)
 		}
-		output, err = runXtendCompiler(compilerJars, compileClasspath, bc.xtendSrcDirs(), genDir, bc.javaExe(), bc.logLine)
+		output, err = runXtendCompiler(compilerJars, compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir, bc.javaExe(), bc.logLine)
 		if err != nil {
 			return nil, err
 		}

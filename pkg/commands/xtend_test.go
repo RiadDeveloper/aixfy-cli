@@ -66,7 +66,7 @@ func TestRunXtendCompiler(t *testing.T) {
 		t.Fatalf("write template .xtend: %v", err)
 	}
 	genDir := filepath.Join(dir, "gen")
-	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "src")}, genDir, javaExe, nil); err != nil {
+	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "src")}, genDir, dir, javaExe, nil); err != nil {
 		t.Fatalf("runXtendCompiler (good file): %v", err)
 	}
 	generated := filepath.Join(genDir, "com", "example", "xtendtest", "Greeter.java")
@@ -107,7 +107,7 @@ func TestRunXtendCompiler(t *testing.T) {
 		t.Fatalf("write Caller.xtend: %v", err)
 	}
 	extraGen := filepath.Join(dir, "extra-gen")
-	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "src"), filepath.Join(dir, "extra-src")}, extraGen, javaExe, nil); err != nil {
+	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "src"), filepath.Join(dir, "extra-src")}, extraGen, dir, javaExe, nil); err != nil {
 		t.Fatalf("runXtendCompiler (extra source root): %v", err)
 	}
 	callerGen := filepath.Join(extraGen, "com", "example", "xtendtest", "Caller.java")
@@ -135,7 +135,7 @@ func TestRunXtendCompiler(t *testing.T) {
 		t.Fatalf("write broken .xtend: %v", err)
 	}
 	brokenGen := filepath.Join(dir, "broken-gen")
-	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, javaExe, nil); err == nil {
+	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, dir, javaExe, nil); err == nil {
 		t.Fatal("expected the compiler to fail on a broken .xtend file, got nil error")
 	} else if !strings.Contains(err.Error(), "unknownVariable") {
 		t.Fatalf("compiler error must name the problem, got: %v", err)
@@ -189,8 +189,19 @@ func TestRunAixfyXtendCompiler(t *testing.T) {
 	}
 	genDir := filepath.Join(dir, "gen")
 	argsFile := filepath.Join(dir, "xtendc.args")
-	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "src")}, genDir, javaExe, argsFile, nil); err != nil {
+	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "src")}, genDir, dir, javaExe, argsFile, nil); err != nil {
 		t.Fatalf("runAixfyXtendCompiler (good file): %v", err)
+	}
+	// The driver args file must pin the temp dir: without
+	// --tempdir the engine falls back to the JVM default, which
+	// on the phone is the Termux JDK's compiled-in
+	// /data/data/com.termux/files/usr/tmp (see xtendTempDir).
+	argsData, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read driver args file: %v", err)
+	}
+	if !strings.Contains(string(argsData), "--tempdir") || !strings.Contains(string(argsData), dir) {
+		t.Fatalf("driver args file must pin --tempdir to %q, got:\n%s", dir, string(argsData))
 	}
 	generated := filepath.Join(genDir, "com", "example", "xtendtest", "Greeter.java")
 	data, err := os.ReadFile(generated)
@@ -216,7 +227,7 @@ func TestRunAixfyXtendCompiler(t *testing.T) {
 	}
 	brokenGen := filepath.Join(dir, "broken-gen")
 	brokenArgs := filepath.Join(dir, "xtendc-broken.args")
-	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, javaExe, brokenArgs, nil); err == nil {
+	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, dir, javaExe, brokenArgs, nil); err == nil {
 		t.Fatal("expected the driver to fail on a broken .xtend file, got nil error")
 	} else if !strings.Contains(err.Error(), "unknownVariable") {
 		t.Fatalf("driver error must name the problem, got: %v", err)
@@ -252,6 +263,82 @@ func TestCompileXtendFilesMissingCompiler(t *testing.T) {
 		t.Fatal("expected a loud error with no Xtend compiler synced, got nil")
 	} else if !strings.Contains(err.Error(), "aixfy sync") {
 		t.Fatalf("missing-compiler error must tell the user to run `aixfy sync`, got: %v", err)
+	}
+}
+
+// TestXtendTempDir: the temp-dir resolution the Xtend compiler
+// depends on — $TMPDIR when set, the tool root's temp/xtend
+// otherwise, the OS temp dir with no tool tree — and a loud error
+// naming the path when the dir cannot be created or written.
+func TestXtendTempDir(t *testing.T) {
+	// (a) $TMPDIR set: used as-is, created first.
+	dir := t.TempDir()
+	myTmp := filepath.Join(dir, "mytmp")
+	t.Setenv("TMPDIR", myTmp)
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	got, err := xtendTempDir(fs)
+	if err != nil {
+		t.Fatalf("xtendTempDir ($TMPDIR set): %v", err)
+	}
+	if got != myTmp {
+		t.Fatalf("xtendTempDir ($TMPDIR set) = %q, want %q", got, myTmp)
+	}
+	if fi, err := os.Stat(myTmp); err != nil || !fi.IsDir() {
+		t.Fatalf("$TMPDIR dir was not created: %v", err)
+	}
+
+	// (b) $TMPDIR set but uncreatable: loud error naming the path.
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("not a dir"), 0644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	badTmp := filepath.Join(blocker, "tmp")
+	t.Setenv("TMPDIR", badTmp)
+	if _, err := xtendTempDir(fs); err == nil {
+		t.Fatal("expected a loud error for an uncreatable $TMPDIR, got nil")
+	} else if !strings.Contains(err.Error(), badTmp) {
+		t.Fatalf("temp-dir error must name the path %q, got: %v", badTmp, err)
+	}
+
+	// (c) $TMPDIR unset + tool root: <root>/temp/xtend, created.
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "platform"), 0755); err != nil {
+		t.Fatalf("mkdir platform marker: %v", err)
+	}
+	t.Setenv("TMPDIR", "")
+	t.Setenv("AIXFY_HOME", root)
+	fs2, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService (tool root): %v", err)
+	}
+	got, err = xtendTempDir(fs2)
+	if err != nil {
+		t.Fatalf("xtendTempDir (tool root): %v", err)
+	}
+	want := filepath.Join(root, "temp", "xtend")
+	if got != want {
+		t.Fatalf("xtendTempDir (tool root) = %q, want %q", got, want)
+	}
+	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
+		t.Fatalf("tool-root temp dir was not created: %v", err)
+	}
+
+	// (d) $TMPDIR unset + no tool root: OS temp dir fallback.
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	fs3, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService (no tool root): %v", err)
+	}
+	got, err = xtendTempDir(fs3)
+	if err != nil {
+		t.Fatalf("xtendTempDir (no tool root): %v", err)
+	}
+	want = filepath.Join(os.TempDir(), "aixfy-xtend")
+	if got != want {
+		t.Fatalf("xtendTempDir (no tool root) = %q, want %q", got, want)
 	}
 }
 
