@@ -163,9 +163,9 @@ func isTimeoutError(err error) bool {
 // jarsecurity jar-id the per-request tokens are minted for;
 // MainClass is the daemon server's main class inside JarPath.
 // SpawnExtraArgs are the extra JVM args the daemon spawn needs
-// beyond the shared ones (Kotlin's TieredStopAtLevel=1 cap +
-// --add-opens — the cap is measured, see kotlin_daemon.go;
-// Xtend needs none). TempDir resolves the temp dir the daemon
+// beyond the shared ones (the TieredStopAtLevel=1 JIT cap on
+// every daemon — measured, see daemonJITCapArgs — plus Kotlin's
+// --add-opens). TempDir resolves the temp dir the daemon
 // JVM may write into (pinned, never the JVM default — see
 // compilerTempDir). WarmupArgs builds the tool's warmup compile
 // (a trivial source + args file under the daemon's warmup dir)
@@ -261,8 +261,8 @@ type compilerDaemonClient struct {
 	dirOverride string
 	// extraClasspath, spawnEnv and fingerprintExtra are set by
 	// the tool's constructor (javac/d8); empty means "none".
-	extraClasspath  []string
-	spawnEnv        []string
+	extraClasspath   []string
+	spawnEnv         []string
 	fingerprintExtra string
 }
 
@@ -317,11 +317,55 @@ func (c *compilerDaemonClient) fingerprintJars() []string {
 	return jars
 }
 
+// daemonJITCapArgs is the SpawnExtraArgs for daemons whose warm
+// requests measured faster with the JIT capped at C1
+// (-XX:TieredStopAtLevel=1, fastJVMArgs — the same cap every
+// cold compiler spawn gets). The original daemon design left
+// warm JVMs full-tiered on the theory that C2 pays back over a
+// daemon's life; T3 measured the opposite for Kotlin (C2
+// compiler threads steal cores from short compiles, ~1.5-2x
+// slower per warm request, no crossover inside the 25-compile
+// cap), and the T7 A/B/A (same box, daemons restarted per leg,
+// steady builds) measured the same for the other three:
+// XtendTest warm phases full-tiered -> capped: xtend ~405ms ->
+// ~210ms, javac pre-pass ~695ms -> ~195ms, processor pass
+// ~795ms -> ~340ms, dex ~330ms -> ~150ms; AdMob: dex
+// 7.9-9.3s -> 3.9-4.2s, javac pre-pass 3.4-4.4s -> 0.55-0.80s,
+// processor pass 2.4-4.7s -> 0.84-0.88s. The C2 threads were
+// not just failing to pay back — on this 1.5-CPU sandbox they
+// were the single biggest cost in every warm request. Output
+// bytes are identical either way — the cold paths have always
+// run capped.
+func daemonJITCapArgs(javaMajor int) []string {
+	return fastJVMArgs()
+}
+
+// spawnArgsKey identifies the daemon's extra JVM spawn args
+// (SpawnExtraArgs): a short hash, "" when the tool spawns with
+// none. It rides in the fingerprint (T7) so a binary that
+// changes how the daemon JVM is spawned — the JIT cap added to
+// the xtend/javac/d8 daemons — restarts a daemon the previous
+// binary started instead of reusing it with the old JVM flags
+// until its idle timeout.
+func (c *compilerDaemonClient) spawnArgsKey() string {
+	if c.tool.SpawnExtraArgs == nil {
+		return ""
+	}
+	args := c.tool.SpawnExtraArgs(c.javaMajor)
+	if len(args) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join(args, "\x00")))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
 // fingerprint identifies the exact compiler the daemon runs: the
 // SHA-256 of every tool jar (in fingerprintJars order) plus the
 // Java major version, plus fingerprintExtra when the tool sets
-// one (the javac daemon's spawn-env hash). A rebuilt jar, a JDK
-// change, or (javac) a project/env change restarts the daemon —
+// one (the javac daemon's spawn-env hash), plus the spawn-args
+// key when the tool spawns with extra JVM args. A rebuilt jar, a
+// JDK change, a spawn-args change, or (javac) a project/env
+// change restarts the daemon —
 // a stale daemon can never serve a build with mismatched
 // compiler jars or the wrong project's environment. The hash is
 // cached in the daemon dir (fingerprint.json), keyed by each
@@ -353,8 +397,9 @@ func (c *compilerDaemonClient) fingerprint() (string, error) {
 		}
 		stats = append(stats, compilerDaemonFingerprintJar{JarPath: jar, Size: stat.Size(), MtimeNanos: stat.ModTime().UnixNano()})
 	}
+	spawnKey := c.spawnArgsKey()
 	if allStatted {
-		if fp, ok := c.readFingerprintCache(stats, c.javaMajor, c.fingerprintExtra); ok {
+		if fp, ok := c.readFingerprintCache(stats, c.javaMajor, c.fingerprintExtra, spawnKey); ok {
 			return fp, nil
 		}
 	}
@@ -376,8 +421,11 @@ func (c *compilerDaemonClient) fingerprint() (string, error) {
 	if c.fingerprintExtra != "" {
 		fp += "/" + c.fingerprintExtra
 	}
+	if spawnKey != "" {
+		fp += "/spawn:" + spawnKey
+	}
 	if allStatted {
-		c.writeFingerprintCache(stats, c.javaMajor, c.fingerprintExtra, fp)
+		c.writeFingerprintCache(stats, c.javaMajor, c.fingerprintExtra, spawnKey, fp)
 	}
 	return fp, nil
 }
@@ -403,6 +451,7 @@ type compilerDaemonFingerprintCache struct {
 	MtimeNanos       int64                          `json:"mtimeNanos,omitempty"`
 	JavaMajor        int                            `json:"javaMajor"`
 	FingerprintExtra string                         `json:"fingerprintExtra,omitempty"`
+	SpawnArgs        string                         `json:"spawnArgs,omitempty"`
 	Fingerprint      string                         `json:"fingerprint"`
 }
 
@@ -410,7 +459,7 @@ func (c *compilerDaemonClient) fingerprintCacheFile() string {
 	return filepath.Join(c.dir(), "fingerprint.json")
 }
 
-func (c *compilerDaemonClient) readFingerprintCache(jars []compilerDaemonFingerprintJar, javaMajor int, extra string) (string, bool) {
+func (c *compilerDaemonClient) readFingerprintCache(jars []compilerDaemonFingerprintJar, javaMajor int, extra, spawnKey string) (string, bool) {
 	raw, err := os.ReadFile(c.fingerprintCacheFile())
 	if err != nil {
 		return "", false
@@ -419,7 +468,7 @@ func (c *compilerDaemonClient) readFingerprintCache(jars []compilerDaemonFingerp
 	if err := json.Unmarshal(raw, &cache); err != nil {
 		return "", false
 	}
-	if cache.JavaMajor != javaMajor || cache.FingerprintExtra != extra || cache.Fingerprint == "" {
+	if cache.JavaMajor != javaMajor || cache.FingerprintExtra != extra || cache.SpawnArgs != spawnKey || cache.Fingerprint == "" {
 		return "", false
 	}
 	cached := cache.Jars
@@ -442,11 +491,12 @@ func (c *compilerDaemonClient) readFingerprintCache(jars []compilerDaemonFingerp
 	return cache.Fingerprint, true
 }
 
-func (c *compilerDaemonClient) writeFingerprintCache(jars []compilerDaemonFingerprintJar, javaMajor int, extra string, fp string) {
+func (c *compilerDaemonClient) writeFingerprintCache(jars []compilerDaemonFingerprintJar, javaMajor int, extra, spawnKey, fp string) {
 	cache := compilerDaemonFingerprintCache{
 		Jars:             jars,
 		JavaMajor:        javaMajor,
 		FingerprintExtra: extra,
+		SpawnArgs:        spawnKey,
 		Fingerprint:      fp,
 	}
 	raw, err := json.Marshal(cache)
@@ -833,12 +883,22 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 // ensureRunning starts the daemon when no live one matches the
 // fingerprint, then waits for its state file. It reports whether
 // this call started it. A daemon that is already running with the
-// right fingerprint is left alone.
+// right fingerprint is left alone. A live daemon with a DIFFERENT
+// fingerprint is stopped first (T7 audit): compile() already did
+// this, but start() reached ensureRunning directly, so every
+// `*-daemon start` after a project switch (the javac daemon's
+// per-project env fingerprint) orphaned the previous daemon until
+// its idle timeout — one extra JVM, 150-300 MB, per switch,
+// exactly what the app's launch-time start would do on the phone.
 func (c *compilerDaemonClient) ensureRunning(fp string) (started bool, err error) {
-	if st, err := c.readState(); err == nil && st.Fingerprint == fp {
-		if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), daemonDialTimeout); err == nil {
-			conn.Close()
-			return false, nil
+	if st, err := c.readState(); err == nil {
+		if st.Fingerprint == fp {
+			if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), daemonDialTimeout); err == nil {
+				conn.Close()
+				return false, nil
+			}
+		} else {
+			c.stopStaleDaemon(st)
 		}
 	}
 	if err := os.MkdirAll(c.dir(), 0755); err != nil {

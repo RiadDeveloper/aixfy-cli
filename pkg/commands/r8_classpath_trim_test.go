@@ -289,3 +289,76 @@ func TestRulesSupertypeNames(t *testing.T) {
 		t.Errorf("rulesSupertypeNames = %v, want %v", got, want)
 	}
 }
+
+// TestTrimCacheRoundTripAndKeySensitivity (T7): the trim scan
+// result is cached across builds keyed by every scan input. A
+// second trim with identical inputs serves the stored list (proved
+// by hand-editing the entry to a different valid subset — the
+// scan itself would never produce it); changing the rules, the
+// jar order, or the merged jar changes the key; a corrupt or
+// non-subset entry is a miss, never a wrong list.
+func TestTrimCacheRoundTripAndKeySensitivity(t *testing.T) {
+	bc, program, android, jars, want := trimTestTree(t)
+	home := t.TempDir()
+	t.Setenv("AIXFY_HOME", home)
+	fs, err := services.NewFileService(home, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc.fs = fs
+
+	got := bc.trimR8Classpath(program, android, jars, nil)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("first trim = %v, want %v", got, want)
+	}
+	key, err := bc.computeTrimCacheKey(program, android, jars, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryPath := filepath.Join(trimCacheDir(fs), key+".json")
+	if _, err := os.Stat(entryPath); err != nil {
+		t.Fatalf("trim cache entry not stored: %v", err)
+	}
+	// Hand-edit the entry to a different in-order subset: only a
+	// cache hit can return it.
+	subset := []string{jars[0], jars[7]}
+	storeTrimCacheEntry(fs, key, subset, 3)
+	if got := bc.trimR8Classpath(program, android, jars, nil); !reflect.DeepEqual(got, subset) {
+		t.Fatalf("second trim = %v, want cached subset %v", got, subset)
+	}
+	// A stored list that is not an in-order subset is a miss:
+	// the rescan returns the real trim.
+	storeTrimCacheEntry(fs, key, []string{jars[7], jars[0]}, 3)
+	if got := bc.trimR8Classpath(program, android, jars, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("non-subset entry: trim = %v, want rescan %v", got, want)
+	}
+	storeTrimCacheEntry(fs, key, []string{filepath.Join(home, "not-a-library.jar")}, 3)
+	if got := bc.trimR8Classpath(program, android, jars, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("foreign-path entry: trim = %v, want rescan %v", got, want)
+	}
+	// Corrupt entry: miss + rescan.
+	if err := os.WriteFile(entryPath, []byte("{not json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := bc.trimR8Classpath(program, android, jars, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("corrupt entry: trim = %v, want rescan %v", got, want)
+	}
+	// Key sensitivity: rules, jar order, merged bytes.
+	if k2, err := bc.computeTrimCacheKey(program, android, jars, []string{"-keep class * extends lib.Unused { *; }"}); err != nil || k2 == key {
+		t.Fatalf("rules change must change the key (k2=%q err=%v)", k2, err)
+	}
+	reordered := append(append([]string{}, jars[1:]...), jars[0])
+	if k2, err := bc.computeTrimCacheKey(program, android, reordered, nil); err != nil || k2 == key {
+		t.Fatalf("jar order change must change the key (k2=%q err=%v)", k2, err)
+	}
+	other := trimTestJar(t, t.TempDir(), "other.jar", map[string][]byte{
+		"com/example/Other": trimTestClass("com/example/Other", "java/lang/Object", nil, nil, nil),
+	})
+	if k2, err := bc.computeTrimCacheKey(other, android, jars, nil); err != nil || k2 == key {
+		t.Fatalf("merged jar change must change the key (k2=%q err=%v)", k2, err)
+	}
+	// The merged hash is stashed for the R8 output cache key.
+	if bc.mergedJarSHAPath != other || bc.mergedJarSHA == "" {
+		t.Fatalf("merged SHA stash = %q for %q", bc.mergedJarSHA, bc.mergedJarSHAPath)
+	}
+}

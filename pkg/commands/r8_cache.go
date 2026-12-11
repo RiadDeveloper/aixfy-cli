@@ -150,9 +150,17 @@ func (bc *BuildCommand) computeR8CacheKey(mergedJarPath string, rulesBytes []byt
 	// The exact R8 input bytes: the merged jar (project classes
 	// post-compile + dependency classes + pre-R8 Kotlin metadata
 	// strip + relocation) and the exact keep-rules bytes.
-	mergedSHA, err := sha256File(mergedJarPath)
-	if err != nil {
-		return "", fmt.Errorf("hashing the merged jar for the R8 cache key: %w", err)
+	mergedSHA := ""
+	if bc.mergedJarSHAPath == mergedJarPath && bc.mergedJarSHA != "" {
+		// The trim cache key already hashed this exact file
+		// this build (T7) — hashing it again is pure waste.
+		mergedSHA = bc.mergedJarSHA
+	} else {
+		sha, err := sha256File(mergedJarPath)
+		if err != nil {
+			return "", fmt.Errorf("hashing the merged jar for the R8 cache key: %w", err)
+		}
+		mergedSHA = sha
 	}
 	line("merged:%s", mergedSHA)
 	line("rules:%x", sha256.Sum256(rulesBytes))

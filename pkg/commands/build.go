@@ -219,6 +219,13 @@ type BuildCommand struct {
 	// outside Run (tests, other commands) — the getter falls
 	// back to its direct probe then.
 	fpMemo *buildstate.FingerprintMemo
+	// mergedJarSHA is the SHA-256 of the pre-shrink merged jar,
+	// computed by the R8 classpath trim's cache key (T7) and
+	// reused by the R8 output cache key so the multi-MB jar is
+	// hashed once per shrink, not twice. mergedJarSHAPath names
+	// the file it was computed for; a different path re-hashes.
+	mergedJarSHA     string
+	mergedJarSHAPath string
 	// compileClasspathCache memoizes the compile classpath for
 	// one Run (see buildCompileClasspath): the pre-compile
 	// checks and compile() each resolved it from the boxes
@@ -1392,8 +1399,8 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
 		Alphabetical: alphabetical,
 		NDKVersion:   ndkVersion,
-		CMakeVersion: toolVersion(findCMake(ndkDir)),
-		StripVersion: toolVersion(findStripTool(ndkPath)),
+		CMakeVersion: cachedToolVersion(bc.fs, findCMake(ndkDir)),
+		StripVersion: cachedToolVersion(bc.fs, findStripTool(ndkPath)),
 		AidlVersion:  aidlToolVersion(bc.fs),
 		Memo:         fpMemo,
 	}
@@ -2049,7 +2056,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// next build simply rebuilds — while the floor advances.
 	if bc.outputAix != "" {
 		recordFp := fp
-		if postFp, postErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts); postErr == nil {
+		postFpT0 := time.Now()
+		postFp, postErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
+		bc.profile("fingerprint (post-build)", postFpT0)
+		if postErr == nil {
 			recordFp = postFp
 		} else {
 			bc.lgr.Dbg(fmt.Sprintf("Could not recompute the build fingerprint after the build (%v); recording the pre-build fingerprint instead.", postErr))
@@ -5215,6 +5225,30 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		}
 	}
 
+	// Warm R8 daemon first (T7): a running daemon shrinks
+	// in-process with R8's code already loaded and JIT-compiled
+	// (~3s sandbox faster on a cache-miss shrink, measured —
+	// see r8_daemon.go); when it is unavailable this falls
+	// through to the cold spawn below, so a daemon failure
+	// never breaks a build. A daemon shrink failure
+	// (served=true) returns here and is never retried cold.
+	// The daemon reads the same r8.args file the cold spawn
+	// passes as @file.
+	if toolsJar, jerr := bc.lib.DaemonToolsJar(); jerr == nil {
+		if javaMajor, merr := bc.getJavaMajorVersionE(); merr == nil {
+			if served, serr := bc.tryR8DaemonCompile(toolsJar, r8Jar, javaMajor, argsFile); served {
+				if serr != nil {
+					return serr
+				}
+				return bc.finishR8Shrink(artJarPath, shrunkJar, mappingPath, snap, cacheKey)
+			}
+		} else {
+			bc.lgr.Dbg(fmt.Sprintf("R8 daemon unavailable: cannot determine Java version (%v) — shrinking cold", merr))
+		}
+	} else {
+		bc.lgr.Dbg(fmt.Sprintf("R8 daemon unavailable: %v — shrinking cold", jerr))
+	}
+
 	args := r8JavaArgs(r8Jar, argsFile)
 
 	// fastJVMArgs (-XX:TieredStopAtLevel=1) caps the JIT at C1:
@@ -5231,7 +5265,14 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 	bc.profile("r8 run", r8T0)
+	return bc.finishR8Shrink(artJarPath, shrunkJar, mappingPath, snap, cacheKey)
+}
 
+// finishR8Shrink is everything after a successful R8 run,
+// shared by the cold spawn and the warm daemon (T7): mapping
+// check, install, Kotlin-module restore, debug strip, metadata
+// warning, and the T1 output-cache store.
+func (bc *BuildCommand) finishR8Shrink(artJarPath, shrunkJar, mappingPath string, snap *kotlinShrinkSnapshot, cacheKey string) error {
 	// A shrunk build without its mapping is a broken promise:
 	// the .aix would ship obfuscated with nothing to retrace it
 	// with. R8 with --pg-map-output always writes the file, so a

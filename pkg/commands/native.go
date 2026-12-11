@@ -17,8 +17,10 @@ import (
 	"strings"
 	"time"
 
+	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
 	"aixfy/pkg/paths"
+	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 )
 
@@ -1270,6 +1272,25 @@ func exeNameFor(name string) string {
 		return name + ".exe"
 	}
 	return name
+}
+
+// cachedToolVersion is toolVersion through the shared probe
+// cache (T6): the fingerprint asks for the CMake and strip
+// versions on every build, including non-native projects and
+// fingerprint-skip builds, and each ask spawned the tool. The
+// cached value is the exact first line the probe printed,
+// validated by the tool's size+mtime, so the fingerprint bytes
+// do not change — only the spawns go away. A failed probe is
+// never cached (toolVersion's ""), matching the uncached path.
+func cachedToolVersion(fs *services.FileService, path string) string {
+	if path == "" {
+		return ""
+	}
+	v, _ := buildstate.CachedProbe(fs, "tool-version:"+path, path, func() (string, bool) {
+		out := toolVersion(path)
+		return out, out != ""
+	})
+	return v
 }
 
 // toolVersion runs <path> --version and returns its first output

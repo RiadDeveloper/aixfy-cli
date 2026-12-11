@@ -3,14 +3,21 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"aixfy/pkg/buildstate"
+	"aixfy/pkg/services"
 )
 
 // R8 classpath trim (T8).
@@ -323,21 +330,205 @@ func rulesSupertypeNames(rules []string) []string {
 // lives in (see the file header). Any doubt returns libraryJars
 // unchanged: the trim is a speed optimisation, never a correctness
 // risk the build should fail or shrink differently over.
+//
+// The scan result is cached across builds (T7 follow-up): the
+// scan costs ~0.1-0.5s sandbox and was paid on R8-output-cache
+// hits too, where it was most of the remaining shrink phase. The
+// cache key covers every scan input exactly — merged jar bytes,
+// android.jar, each library jar's path+bytes in order, the rules
+// (their extends/implements names feed the fixpoint), and the
+// aixfy binary (the scan logic itself) — so a hit is the same
+// list the scan would have produced, never an approximation. A
+// stored list that is not an in-order subset of this build's
+// library jars is a miss, and any key/store failure just rescans.
 func (bc *BuildCommand) trimR8Classpath(programJar, androidJar string, libraryJars, rules []string) []string {
 	if os.Getenv("AIXFY_R8_CLASSPATH_TRIM") == "0" || len(libraryJars) == 0 {
 		return libraryJars
 	}
 	t0 := time.Now()
+	key, keyErr := bc.computeTrimCacheKey(programJar, androidJar, libraryJars, rules)
+	if keyErr == nil {
+		if kept, refs, ok := loadTrimCacheEntry(bc.fs, key, libraryJars); ok {
+			bc.profile("r8 classpath trim", t0)
+			if len(kept) < len(libraryJars) {
+				bc.lgr.Dbg(fmt.Sprintf("R8 classpath trim: passing %d of %d library jars (%d referenced types reach them; cached scan)", len(kept), len(libraryJars), refs))
+			}
+			return kept
+		}
+	} else {
+		bc.lgr.Dbg(fmt.Sprintf("R8 classpath trim cache disabled for this build (%v) — scanning", keyErr))
+	}
 	trimmed, kept, refs, err := bc.computeR8ClasspathTrim(programJar, androidJar, libraryJars, rules)
 	bc.profile("r8 classpath trim", t0)
 	if err != nil {
 		bc.lgr.Dbg(fmt.Sprintf("R8 classpath trim skipped (%v) — passing all %d library jars", err, len(libraryJars)))
 		return libraryJars
 	}
+	if keyErr == nil {
+		storeTrimCacheEntry(bc.fs, key, trimmed, refs)
+	}
 	if kept < len(libraryJars) {
 		bc.lgr.Dbg(fmt.Sprintf("R8 classpath trim: passing %d of %d library jars (%d referenced types reach them; the rest hold nothing this extension uses)", kept, len(libraryJars), refs))
 	}
 	return trimmed
+}
+
+// trimCacheDir is the shared per-install trim-result cache,
+// next to the R8 output cache. Empty without a file service:
+// the cache is then disabled, never an error.
+func trimCacheDir(fs *services.FileService) string {
+	if fs == nil {
+		return ""
+	}
+	return filepath.Join(buildstate.SharedCacheDir(fs), "trim-cache")
+}
+
+const trimCacheVersion = 1
+const maxTrimCacheEntries = 32
+
+type trimCacheEntry struct {
+	Version     int      `json:"version"`
+	Kept        []string `json:"kept"`
+	Refs        int      `json:"refs"`
+	CreatedUnix int64    `json:"createdUnix"`
+}
+
+// computeTrimCacheKey hashes every input the trim scan reads.
+// Library jar paths are part of the key (not just their bytes):
+// the stored result is a list of paths, and the same bytes at a
+// different path are a different result. Tool/library hashes
+// come from the fingerprint cache the build already populated.
+// The merged jar hash is stashed on the command for the R8
+// output cache key, which needs the same hash moments later.
+func (bc *BuildCommand) computeTrimCacheKey(programJar, androidJar string, libraryJars, rules []string) (string, error) {
+	h := sha256.New()
+	line := func(format string, args ...any) {
+		fmt.Fprintf(h, format+"\n", args...)
+	}
+	line("r8-trim-cache-v1")
+	mergedSHA, err := sha256File(programJar)
+	if err != nil {
+		return "", fmt.Errorf("hashing the merged jar for the trim cache key: %w", err)
+	}
+	bc.mergedJarSHA = mergedSHA
+	bc.mergedJarSHAPath = programJar
+	line("merged:%s", mergedSHA)
+	line("rules:%x", sha256.Sum256([]byte(strings.Join(rules, "\n"))))
+	hc := buildstate.LoadFileHashCache(bc.fs)
+	androidSHA, err := hc.Hash(androidJar)
+	if err != nil {
+		return "", fmt.Errorf("hashing android.jar for the trim cache key: %w", err)
+	}
+	line("android:%s:%s", androidJar, androidSHA)
+	for _, jar := range libraryJars {
+		sha, err := hc.Hash(jar)
+		if err != nil {
+			return "", fmt.Errorf("hashing library jar %s for the trim cache key: %w", jar, err)
+		}
+		line("lib:%s:%s", jar, sha)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locating the aixfy binary for the trim cache key: %w", err)
+	}
+	binSHA, err := hc.Hash(self)
+	if err != nil {
+		return "", fmt.Errorf("hashing the aixfy binary for the trim cache key: %w", err)
+	}
+	line("bin:%s", binSHA)
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// loadTrimCacheEntry returns the stored kept-list when it is a
+// valid entry AND an in-order subset of libraryJars — the subset
+// check is the belt to the key's braces: even a hand-corrupted
+// entry can only ever drop jars this build was going to pass,
+// in the order it was going to pass them, and the key already
+// proves the scan inputs are identical. Anything else is a miss.
+func loadTrimCacheEntry(fs *services.FileService, key string, libraryJars []string) (kept []string, refs int, ok bool) {
+	dir := trimCacheDir(fs)
+	if dir == "" {
+		return nil, 0, false
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, key+".json"))
+	if err != nil {
+		return nil, 0, false
+	}
+	var entry trimCacheEntry
+	if json.Unmarshal(raw, &entry) != nil || entry.Version != trimCacheVersion {
+		return nil, 0, false
+	}
+	i := 0
+	for _, jar := range libraryJars {
+		if i < len(entry.Kept) && entry.Kept[i] == jar {
+			i++
+		}
+	}
+	if i != len(entry.Kept) {
+		return nil, 0, false
+	}
+	return entry.Kept, entry.Refs, true
+}
+
+// storeTrimCacheEntry writes one entry atomically and prunes
+// oldest-first. Best effort throughout: a store failure costs
+// the next build a rescan, never a build failure.
+func storeTrimCacheEntry(fs *services.FileService, key string, kept []string, refs int) {
+	dir := trimCacheDir(fs)
+	if dir == "" {
+		return
+	}
+	if kept == nil {
+		kept = []string{}
+	}
+	data, err := json.Marshal(trimCacheEntry{
+		Version:     trimCacheVersion,
+		Kept:        kept,
+		Refs:        refs,
+		CreatedUnix: time.Now().Unix(),
+	})
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return
+	}
+	if err := writeFileAtomic(filepath.Join(dir, key+".json"), data, 0644); err != nil {
+		return
+	}
+	pruneTrimCache(dir)
+}
+
+func pruneTrimCache(dir string) {
+	metas, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil || len(metas) <= maxTrimCacheEntries {
+		return
+	}
+	type entry struct {
+		path    string
+		created int64
+	}
+	var entries []entry
+	for _, metaPath := range metas {
+		created := int64(0)
+		if raw, err := os.ReadFile(metaPath); err == nil {
+			var meta trimCacheEntry
+			if json.Unmarshal(raw, &meta) == nil {
+				created = meta.CreatedUnix
+			}
+		}
+		if created == 0 {
+			if st, err := os.Stat(metaPath); err == nil {
+				created = st.ModTime().Unix()
+			}
+		}
+		entries = append(entries, entry{path: metaPath, created: created})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].created < entries[j].created })
+	for len(entries) > maxTrimCacheEntries {
+		os.Remove(entries[0].path)
+		entries = entries[1:]
+	}
 }
 
 func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, libraryJars, rules []string) (trimmed []string, kept, refCount int, err error) {

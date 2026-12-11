@@ -1372,6 +1372,146 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	}
 	d8DaemonCmd.AddCommand(d8DaemonStartCmd, d8DaemonStopCmd, d8DaemonStatusCmd)
 
+	// R8 daemon commands — the warm-JVM R8 shrinker (see
+	// r8_daemon.go). Same shape as d8-daemon: the daemon starts
+	// itself on the first cache-miss shrink, exits by itself
+	// after 600s idle, and never breaks a build when it is
+	// unavailable. These three subcommands are the manual
+	// controls: start it and warm it up (the app calls this at
+	// launch, so the first shrink runs warm), stop it now (the
+	// app calls this when it exits), or check whether it is
+	// alive.
+	var r8DaemonCmd = &cobra.Command{
+		Use:   "r8-daemon",
+		Short: "Manage the warm R8 shrinker daemon.",
+		Long:  "The R8 daemon keeps one JVM hot across builds so a cache-miss shrink runs with R8's code already loaded and JIT-compiled instead of paying a cold JVM start. It starts itself on the first shrink, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold R8 run).",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			_ = cmd.Help()
+		},
+	}
+	var r8DaemonStartCmd = &cobra.Command{
+		Use:   "start",
+		Short: "Start the warm R8 shrinker daemon and warm it up.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			jar, err := lib.DaemonToolsJar()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			r8Jar, err := lib.R8Jar()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			androidJar, err := lib.AndroidJarPath()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			bc := NewBuildCommand(fs, lgr, lib)
+			major, err := bc.getJavaMajorVersionE()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newR8DaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, r8Jar)
+			started, _, err := client.start([]string{androidJar}, "")
+			if err != nil {
+				if started {
+					lgr.Err(fmt.Sprintf("R8 daemon started, but the warmup failed: %v — the daemon is running cold; the first shrink will warm it up instead.", err))
+				} else {
+					lgr.Err(err.Error())
+				}
+				os.Exit(1)
+			}
+			if started {
+				lgr.Info("R8 daemon started and warmed up — the first shrink now runs warm.")
+			} else {
+				lgr.Info("R8 daemon already running and warm.")
+			}
+		},
+	}
+	var r8DaemonStopCmd = &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the warm R8 shrinker daemon.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newR8DaemonClient(fs, nil, nil, false, "", 0, "", "")
+			if err := client.stop(); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lgr.Info("R8 daemon stopped.")
+		},
+	}
+	var r8DaemonStatusCmd = &cobra.Command{
+		Use:   "status",
+		Short: "Show whether the warm R8 shrinker daemon is running.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			// Best-effort fingerprint inputs: when the compiler
+			// jars or java cannot be resolved, status still
+			// reports the daemon's liveness and says the
+			// fingerprint is unknown instead of failing.
+			client := newR8DaemonClient(fs, nil, nil, false, "", 0, "", "")
+			if lib, err := services.NewLibService(fs, lgr); err == nil {
+				if jar, err := lib.DaemonToolsJar(); err == nil {
+					if r8Jar, err := lib.R8Jar(); err == nil {
+						bc := NewBuildCommand(fs, lgr, lib)
+						if major, err := bc.getJavaMajorVersionE(); err == nil {
+							client = newR8DaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, r8Jar)
+						}
+					}
+				}
+			}
+			st, listening, fpKnown, fpMatches, err := client.status()
+			if err != nil {
+				lgr.Info("R8 daemon: not running.")
+				os.Exit(0)
+			}
+			started := time.Unix(st.StartedUnix, 0).Format("2006-01-02 15:04:05")
+			if !listening {
+				lgr.Info(fmt.Sprintf("R8 daemon: recorded on port %d (pid %d, started %s) but not answering — it is stale; the next shrink restarts it.", st.Port, st.PID, started))
+				os.Exit(0)
+			}
+			fpNote := "unknown (could not check the compiler jars)"
+			if fpKnown {
+				if fpMatches {
+					fpNote = "matches the current compiler jars"
+				} else {
+					fpNote = "does NOT match the current compiler jars — the next shrink restarts the daemon"
+				}
+			}
+			lgr.Info(fmt.Sprintf("R8 daemon: listening on 127.0.0.1:%d (pid %d, started %s). Compiler fingerprint: %s.", st.Port, st.PID, started, fpNote))
+		},
+	}
+	r8DaemonCmd.AddCommand(r8DaemonStartCmd, r8DaemonStopCmd, r8DaemonStatusCmd)
+
 	// Create Command
 	var packageOpt string
 	var languageOpt string
@@ -2413,12 +2553,13 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	xtendDaemonCmd.GroupID = "tooling"
 	javacDaemonCmd.GroupID = "tooling"
 	d8DaemonCmd.GroupID = "tooling"
+	r8DaemonCmd.GroupID = "tooling"
 	migrateCmd.GroupID = "tooling"
 	copyCmd.GroupID = "tooling"
 	upgradeCmd.GroupID = "system"
 	uninstallCmd.GroupID = "system"
 	versionCmd.GroupID = "system"
-	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd)
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd, r8DaemonCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

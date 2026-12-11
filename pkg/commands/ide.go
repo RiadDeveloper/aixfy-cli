@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
@@ -453,10 +454,47 @@ func relativizePathMap(projectDir string, m map[string]string) map[string]string
 	return out
 }
 
-// jdkMajorVersion runs <jdkHome>/bin/java -version and returns the major
-// version (17 for "17.0.21", 8 for "1.8.x"). The probe is bounded
-// (B-P2-25): a hung java used to hang `aixfy ide` with no timeout.
+// jdkMajorVersionCache memoizes jdkMajorVersion successes per JDK
+// home for the process: editor-file regeneration asks for the same
+// JDK's major at least twice per sync (the VS Code runtimes entry
+// and the kotlin-lsp workspace SDK — the two plain `java -version`
+// spawns the S10 strace left unattributed, T6), and the answer
+// cannot change mid-run. Failures are not cached: a JDK that
+// appears or is fixed between calls is re-probed, as before.
+var jdkMajorVersionCache = struct {
+	sync.Mutex
+	byHome map[string]int
+}{byHome: make(map[string]int)}
+
+// jdkMajorVersion returns the JDK's major version (17 for
+// "17.0.21", 8 for "1.8.x"). It reads <jdkHome>/release first —
+// every real JDK ships one, and reading it spawns no JVM (the same
+// source publishKnownJDKVersion uses). Only a JDK with no usable
+// release file falls back to running <jdkHome>/bin/java -version;
+// that probe is bounded (B-P2-25): a hung java used to hang
+// `aixfy ide` with no timeout.
 func jdkMajorVersion(jdkHome string) (int, error) {
+	jdkMajorVersionCache.Lock()
+	major, ok := jdkMajorVersionCache.byHome[jdkHome]
+	jdkMajorVersionCache.Unlock()
+	if ok {
+		return major, nil
+	}
+	major, err := jdkMajorVersionUncached(jdkHome)
+	if err == nil {
+		jdkMajorVersionCache.Lock()
+		jdkMajorVersionCache.byHome[jdkHome] = major
+		jdkMajorVersionCache.Unlock()
+	}
+	return major, err
+}
+
+func jdkMajorVersionUncached(jdkHome string) (int, error) {
+	if v, err := readJDKReleaseVersion(jdkHome); err == nil && v != "" {
+		if major, err := parseJavaMajorVersion(fmt.Sprintf("version %q", v), jdkHome); err == nil {
+			return major, nil
+		}
+	}
 	javaExe := filepath.Join(jdkHome, "bin", "java")
 	if runtime.GOOS == "windows" {
 		javaExe += ".exe"

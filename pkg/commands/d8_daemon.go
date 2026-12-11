@@ -65,15 +65,14 @@ type d8DaemonClient = compilerDaemonClient
 // spawn args and warmup compile. The D8 daemon needs no
 // --add-opens (the D8 library API is public): the cold spawn
 // runs with fastJVMArgs (the capped JIT) only, and the daemon
-// spawn mirrors the Kotlin/Xtend rule of NOT capping the JIT —
-// a warm JVM must not have TieredStopAtLevel=1.
+// spawn carries the same JIT cap (daemonJITCapArgs).
 var d8DaemonTool = compilerDaemonTool{
-	Name:       "D8",
-	DirName:    "d8-daemon",
-	EnvVar:     "AIXFY_D8_DAEMON",
-	TokenJarID: jarsecurity.JarIDD8Daemon,
-	MainClass:  "com.riaddeveloper.aixfy.daemon.AixfyD8Daemon",
-	SpawnExtraArgs: nil,
+	Name:           "D8",
+	DirName:        "d8-daemon",
+	EnvVar:         "AIXFY_D8_DAEMON",
+	TokenJarID:     jarsecurity.JarIDD8Daemon,
+	MainClass:      "com.riaddeveloper.aixfy.daemon.AixfyD8Daemon",
+	SpawnExtraArgs: daemonJITCapArgs,
 	TempDir: func(fs *services.FileService) (string, error) {
 		return d8TempDir(fs)
 	},

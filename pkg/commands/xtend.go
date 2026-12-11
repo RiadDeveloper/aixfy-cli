@@ -165,6 +165,13 @@ func d8TempDir(fs *services.FileService) (string, error) {
 	return compilerTempDir(fs, "d8")
 }
 
+// r8TempDir resolves the temp directory the R8 shrinker JVMs
+// may write into (daemon, warmup — see compilerTempDir), same
+// rule as javacTempDir.
+func r8TempDir(fs *services.FileService) (string, error) {
+	return compilerTempDir(fs, "r8")
+}
+
 // ensureWritableDir creates dir (with parents) and proves it is
 // writable with a probe file, which is removed again. MkdirAll
 // alone only proves the path exists: a dir owned by another app

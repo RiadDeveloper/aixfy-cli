@@ -125,10 +125,29 @@ type fingerprintCache struct {
 	path       string
 	legacyPath string
 	files      map[string]cacheEntry
+	probes     map[string]probeEntry
+	// dirty marks entries added or changed since load: save()
+	// is a no-op without it (T7 audit). The cache file is ~1 MB
+	// on a real install and ComputeFingerprint runs twice per
+	// build — marshaling and rewriting it unchanged every time
+	// is pure flash wear and wall clock, on the skip path too.
+	dirty bool
 }
 
 type cacheEntry struct {
 	SHA   string `json:"sha"`
+	Size  int64  `json:"size"`
+	Mtime int64  `json:"mtime"`
+}
+
+// probeEntry is one cached tool-version probe output (`java
+// -version`, `cmake --version`, ...), validated by the probed
+// executable's size+mtime — the same hole the file-hash cache
+// already accepts. Probing spawns a process on every build
+// (a cold JVM for java, T6/S10); the output only changes when
+// the tool does, and a tool change moves size or mtime.
+type probeEntry struct {
+	Value string `json:"value"`
 	Size  int64  `json:"size"`
 	Mtime int64  `json:"mtime"`
 }
@@ -138,12 +157,17 @@ func loadFingerprintCache(fs *services.FileService) *fingerprintCache {
 		path:       filepath.Join(SharedCacheDir(fs), "fingerprint-cache.json"),
 		legacyPath: filepath.Join(fs.BuildDir(), "fingerprint-cache.json"),
 		files:      make(map[string]cacheEntry),
+		probes:     make(map[string]probeEntry),
 	}
 	// The shared cache first; the per-project file only when the
 	// shared one is missing or unreadable — a one-time migration
 	// from the old location (S8).
 	if !fc.loadFrom(fc.path) {
-		fc.loadFrom(fc.legacyPath)
+		if fc.loadFrom(fc.legacyPath) {
+			// Migrating: the next save writes the shared
+			// location even if nothing new was hashed.
+			fc.dirty = true
+		}
 	}
 	return fc
 }
@@ -157,12 +181,16 @@ func (fc *fingerprintCache) loadFrom(path string) bool {
 		return false
 	}
 	var stored struct {
-		Files map[string]cacheEntry `json:"files"`
+		Files  map[string]cacheEntry `json:"files"`
+		Probes map[string]probeEntry `json:"probes"`
 	}
 	if json.Unmarshal(data, &stored) != nil || stored.Files == nil {
 		return false
 	}
 	fc.files = stored.Files
+	if stored.Probes != nil {
+		fc.probes = stored.Probes
+	}
 	return true
 }
 
@@ -178,11 +206,17 @@ func (fc *fingerprintCache) save() {
 		return
 	}
 	fc.mu.Lock()
+	if !fc.dirty {
+		fc.mu.Unlock()
+		return
+	}
 	files := fc.files
+	probes := fc.probes
 	fc.mu.Unlock()
 	data, err := json.Marshal(struct {
-		Files map[string]cacheEntry `json:"files"`
-	}{Files: files})
+		Files  map[string]cacheEntry `json:"files"`
+		Probes map[string]probeEntry `json:"probes,omitempty"`
+	}{Files: files, Probes: probes})
 	if err != nil {
 		return
 	}
@@ -236,11 +270,106 @@ func (fc *fingerprintCache) hashFile(path string) (int64, string, error) {
 		return size, sha, err
 	}
 	if statErr == nil {
+		entry := cacheEntry{SHA: sha, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
 		fc.mu.Lock()
-		fc.files[abs] = cacheEntry{SHA: sha, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
+		if fc.files[abs] != entry {
+			fc.files[abs] = entry
+			fc.dirty = true
+		}
 		fc.mu.Unlock()
 	}
 	return size, sha, nil
+}
+
+// probe returns the cached probe output for key when the probed
+// executable still has the recorded size+mtime. The caller folds
+// anything else the output depends on into the key itself (the
+// java probe adds the JDK release file's identity: on Android the
+// exe is the jvm-runner, and the JDK behind it can be replaced
+// without the runner binary changing).
+func (fc *fingerprintCache) probe(key, exePath string) (string, bool) {
+	if fc == nil {
+		return "", false
+	}
+	info, err := os.Stat(exePath)
+	if err != nil {
+		return "", false
+	}
+	fc.mu.Lock()
+	e, ok := fc.probes[key]
+	fc.mu.Unlock()
+	if ok && e.Size == info.Size() && e.Mtime == info.ModTime().UnixNano() {
+		return e.Value, true
+	}
+	return "", false
+}
+
+// storeProbe records a probe output against the executable's
+// current size+mtime. An unstattable exe stores nothing — the
+// next build probes again, as before the cache existed.
+func (fc *fingerprintCache) storeProbe(key, exePath, value string) {
+	if fc == nil {
+		return
+	}
+	info, err := os.Stat(exePath)
+	if err != nil {
+		return
+	}
+	entry := probeEntry{Value: value, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
+	fc.mu.Lock()
+	if fc.probes == nil {
+		fc.probes = make(map[string]probeEntry)
+	}
+	if fc.probes[key] != entry {
+		fc.probes[key] = entry
+		fc.dirty = true
+	}
+	fc.mu.Unlock()
+}
+
+// javaVersionProbeKey is the disk-cache key for the `java
+// -version` output: the exe path plus the JDK release file's
+// path+size+mtime when one resolves. The release file matters on
+// Android, where the exe is the jvm-runner binary and the JDK
+// tree behind it can be replaced without the runner changing —
+// the release file moves with the JDK. Without a release file
+// the key is the exe alone (the exe's own size+mtime validation
+// in probe() still applies).
+func javaVersionProbeKey(fs *services.FileService, javaExe string) string {
+	key := "java-version:" + javaExe
+	if home, err := fs.JavaHomeDir(); err == nil && home != "" {
+		release := filepath.Join(home, "release")
+		if info, err := os.Stat(release); err == nil {
+			key += fmt.Sprintf("|release:%s:%d:%d", release, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return key
+}
+
+// CachedProbe runs a tool-version probe through the shared
+// fingerprint cache: a size+mtime match on exePath serves the
+// stored output with no spawn; a miss runs probe and stores a
+// successful result. Only successes are cached — a failed probe
+// behaves exactly like the uncached path and retries next build.
+// fs may be nil (tests): the probe then always runs. The cache
+// file belongs to ComputeFingerprint, which loads and saves it
+// once per build; this helper loads and saves around its own
+// update, so a probe recorded here is visible to the fingerprint
+// pass that follows in the same build (and vice versa).
+func CachedProbe(fs *services.FileService, key, exePath string, probe func() (string, bool)) (string, bool) {
+	if fs == nil {
+		return probe()
+	}
+	fc := loadFingerprintCache(fs)
+	if v, ok := fc.probe(key, exePath); ok {
+		return v, true
+	}
+	v, ok := probe()
+	if ok {
+		fc.storeProbe(key, exePath, v)
+		fc.save()
+	}
+	return v, ok
 }
 
 // hashWorkerCount is the parallelism for fingerprint file hashing
@@ -555,6 +684,24 @@ func (m *FingerprintMemo) JavaVersion(javaExe string) (string, bool) {
 	}
 	m.javaVersions[javaExe] = javaVersionEntry{out: out, ok: ok}
 	return out, ok
+}
+
+// SeedJavaVersion records a `java -version` output the caller
+// already has (the fingerprint's disk probe cache, T6) so
+// JavaVersion serves it without spawning: the build's
+// getJavaMajorVersionE shares this memo, and a disk-cached
+// fingerprint probe must not push the spawn into that caller
+// instead. An existing entry wins — it came from a real probe
+// this build.
+func (m *FingerprintMemo) SeedJavaVersion(javaExe, out string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.javaVersions == nil {
+		m.javaVersions = make(map[string]javaVersionEntry)
+	}
+	if _, ok := m.javaVersions[javaExe]; !ok {
+		m.javaVersions[javaExe] = javaVersionEntry{out: out, ok: true}
+	}
 }
 
 // remoteLicense returns a `license:` URL's content, fetching at
@@ -1004,7 +1151,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	hashToolJarDir(h, fs, fc, "kotlinc", "compilers", "kotlinc", ktVer, "lib")
 
 	// The JDK: same sources, different javac, different classes.
-	// Hash the `java -version` output (cheap, and it names the exact
+	// Hash the `java -version` output (it names the exact
 	// runtime); on failure the fingerprint simply omits it. The
 	// probe goes through ProcessRunner's capture form, not
 	// exec.Command directly: on Android `java` is the jvm-runner,
@@ -1012,17 +1159,32 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// The probe is capped at a minute: it should answer in well
 	// under a second, and the ProcessRunner default (30 minutes)
 	// would stall the build on a hung runner. With a memo (one
-	// build's two calls) the probe runs once per java exe; without
-	// one it runs every call, as before.
+	// build's two calls) the probe runs once per java exe.
+	// Across builds the output is disk-cached in the fingerprint
+	// cache (T6, the unbuilt half of S10): keyed by the exe's
+	// size+mtime plus the JDK release file's identity, so a
+	// repeat build spawns no JVM for the fingerprint at all —
+	// the hashed bytes are the exact probe output either way,
+	// so the fingerprint itself does not change shape. A disk
+	// hit seeds the memo, or getJavaMajorVersionE would spawn
+	// the probe the fingerprint just avoided.
 	if javaExe := fs.JavaExe(); javaExe != "" {
-		if opts.Memo != nil {
+		probeKey := javaVersionProbeKey(fs, javaExe)
+		if out, ok := fc.probe(probeKey, javaExe); ok {
+			write("jdk", []byte(out))
+			if opts.Memo != nil {
+				opts.Memo.SeedJavaVersion(javaExe, out)
+			}
+		} else if opts.Memo != nil {
 			if out, ok := opts.Memo.JavaVersion(javaExe); ok {
 				write("jdk", []byte(out))
+				fc.storeProbe(probeKey, javaExe, out)
 			}
 		} else {
 			pr := &utils.ProcessRunner{Timeout: time.Minute}
 			if out, err := pr.RunOutput(javaExe, []string{"-version"}, nil); err == nil {
 				write("jdk", []byte(out))
+				fc.storeProbe(probeKey, javaExe, out)
 			}
 		}
 	}

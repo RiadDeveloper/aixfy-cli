@@ -444,6 +444,56 @@ func TestKotlinDaemonSpawnArgsTieredCap(t *testing.T) {
 	}
 }
 
+// TestDaemonSpawnArgsTieredCapAllTools (T7): every compiler
+// daemon spawns with the TieredStopAtLevel=1 JIT cap — T3
+// measured it for Kotlin, the T7 A/B for Xtend/javac/D8 — and
+// the spawn args ride in the fingerprint, so a binary that
+// changes them restarts the previous binary's daemon instead of
+// reusing it with stale JVM flags.
+func TestDaemonSpawnArgsTieredCapAllTools(t *testing.T) {
+	for _, tool := range []compilerDaemonTool{kotlinDaemonTool, xtendDaemonTool, javacDaemonTool, d8DaemonTool} {
+		if tool.SpawnExtraArgs == nil {
+			t.Fatalf("%s daemon has no spawn args, want the JIT cap", tool.Name)
+		}
+		found := false
+		for _, a := range tool.SpawnExtraArgs(17) {
+			if a == "-XX:TieredStopAtLevel=1" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s daemon spawn args %v lack -XX:TieredStopAtLevel=1", tool.Name, tool.SpawnExtraArgs(17))
+		}
+	}
+	c, _ := testDaemonClient(t)
+	fpCapped, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fpCapped, "/spawn:") {
+		t.Fatalf("fingerprint %q does not carry the spawn-args key", fpCapped)
+	}
+	uncapped := *c
+	uncapped.tool.SpawnExtraArgs = nil
+	fpUncapped, err := uncapped.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fpCapped == fpUncapped {
+		t.Fatal("fingerprint must change when the spawn args change")
+	}
+	// The disk fingerprint cache must not serve the capped
+	// fingerprint to the uncapped client (or vice versa).
+	again, err := uncapped.fingerprint()
+	if err != nil || again != fpUncapped {
+		t.Fatalf("uncapped fingerprint via cache = %q, %v; want %q", again, err, fpUncapped)
+	}
+	again, err = c.fingerprint()
+	if err != nil || again != fpCapped {
+		t.Fatalf("capped fingerprint via cache = %q, %v; want %q", again, err, fpCapped)
+	}
+}
+
 // daemonNeedsStart is the pre-announcement for a daemon start:
 // no daemon at all, or a recorded one that does not answer, means
 // a start is coming — the build says so BEFORE the ~20s wait
@@ -547,6 +597,59 @@ func TestKotlinDaemonStartWarmsFakeDaemon(t *testing.T) {
 	}
 	if countCompiles() != 1 {
 		t.Fatalf("second start must not send another COMPILE, got %d total", countCompiles())
+	}
+}
+
+// TestDaemonEnsureRunningStopsStaleDaemon (T7 audit): start()
+// reached ensureRunning without stopping a live daemon whose
+// fingerprint no longer matched (a project switch for the javac
+// daemon's env fingerprint), orphaning it until its idle timeout
+// — one extra JVM per switch. ensureRunning must STOP the stale
+// daemon before spawning its replacement. The replacement spawn
+// is made to fail fast (no such java) so the test only proves
+// the STOP went out first.
+func TestDaemonEnsureRunningStopsStaleDaemon(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	c.javaExe = filepath.Join(t.TempDir(), "no-such-java")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{}, 1)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 65536)
+			n, _ := conn.Read(buf)
+			if strings.Contains(string(buf[:n]), "STOP") {
+				fmt.Fprintf(conn, "EXIT 0 0\n")
+				conn.Close()
+				ln.Close()
+				stopped <- struct{}{}
+				return
+			}
+			fmt.Fprintf(conn, "EXIT 0 0\n")
+			conn.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":"stale-fingerprint","startedUnix":1700000000}`, port)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ensureRunning("current-fingerprint"); err == nil {
+		t.Fatal("ensureRunning with no java to spawn: want an error")
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("ensureRunning did not STOP the stale daemon before spawning")
 	}
 }
 

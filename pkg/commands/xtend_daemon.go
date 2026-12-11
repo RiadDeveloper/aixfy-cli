@@ -64,15 +64,14 @@ type xtendDaemonClient = compilerDaemonClient
 // class, spawn args and warmup compile. The Xtend engine needs
 // no --add-opens (unlike Kotlin's kapt): the cold spawn runs
 // with fastJVMArgs + -Djava.io.tmpdir only, and the daemon spawn
-// mirrors that minus the TieredStopAtLevel=1 cap — a warm JVM
-// must not have its JIT capped.
+// mirrors that exactly, JIT cap included (daemonJITCapArgs).
 var xtendDaemonTool = compilerDaemonTool{
 	Name:           "Xtend",
 	DirName:        "xtend-daemon",
 	EnvVar:         "AIXFY_XTEND_DAEMON",
 	TokenJarID:     jarsecurity.JarIDXtendDriver,
 	MainClass:      "com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendDaemonKt",
-	SpawnExtraArgs: nil,
+	SpawnExtraArgs: daemonJITCapArgs,
 	TempDir: func(fs *services.FileService) (string, error) {
 		return xtendTempDir(fs)
 	},

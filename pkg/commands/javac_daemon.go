@@ -93,8 +93,7 @@ type javacDaemonClient = compilerDaemonClient
 // class, spawn args and warmup compile. The javac daemon needs
 // no --add-opens (javax.tools is public API): the cold spawn
 // runs `javac` with -J flags for the capped JIT only, and the
-// daemon spawn mirrors the Kotlin/Xtend rule of NOT capping the
-// JIT — a warm JVM must not have TieredStopAtLevel=1. The
+// daemon spawn carries the same JIT cap (daemonJITCapArgs). The
 // fingerprint needs the spawn-env hash on top of the jars +
 // Java (FingerprintExtraRequired): without it a daemon spawned
 // for project A would serve project B with A's env.
@@ -105,7 +104,7 @@ var javacDaemonTool = compilerDaemonTool{
 	TokenJarID:               jarsecurity.JarIDJavacDaemon,
 	MainClass:                "com.riaddeveloper.aixfy.daemon.AixfyJavacDaemon",
 	FingerprintExtraRequired: true,
-	SpawnExtraArgs:           nil,
+	SpawnExtraArgs:           daemonJITCapArgs,
 	TempDir: func(fs *services.FileService) (string, error) {
 		return javacTempDir(fs)
 	},

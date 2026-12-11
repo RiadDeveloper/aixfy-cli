@@ -27,10 +27,10 @@
 // validated FROM the property clears it, so it is single-use
 // inside the JVM. The raw bytes are zeroed after use.
 //
-// This jar accepts two jar-ids — "javac-daemon" and "d8-daemon"
-// — because it ships both daemon mains in one jar: a token
-// minted for the javac daemon cannot drive the D8 daemon and
-// vice versa, and neither id is accepted by any other jar.
+// This jar accepts three jar-ids — "javac-daemon", "d8-daemon"
+// and "r8-daemon" — because it ships all three daemon mains in
+// one jar: a token minted for one daemon cannot drive another,
+// and none of the ids is accepted by any other jar.
 // (The processor is the exception elsewhere: it also accepts
 // "kotlin-driver", because it runs under kapt inside the aixfyc
 // JVM on that JVM's token.)
@@ -66,7 +66,7 @@ final class TokenGate {
         "aixfy: refusing to run — this jar only runs under the aixfy CLI (no valid token)";
 
     private static final Set<String> ACCEPTED_JAR_IDS = new HashSet<>(Arrays.asList(
-        "javac-daemon", "d8-daemon"));
+        "javac-daemon", "d8-daemon", "r8-daemon"));
 
     private enum Source { FD, ENV, PROP }
 

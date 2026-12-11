@@ -1505,6 +1505,32 @@ func TestJdkMajorVersionEA(t *testing.T) {
 	}
 }
 
+// TestJdkMajorVersionReleaseFile (T6): the major comes from the
+// JDK's release file with no `java -version` spawn — a JDK home
+// with a release file and no bin/java at all still answers, and
+// the legacy 1.8 shape parses to 8. This is what removes the two
+// plain probe spawns editor-file regeneration used to pay per
+// sync (VS Code runtimes + kotlin-lsp workspace SDK).
+func TestJdkMajorVersionReleaseFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "release"), []byte("JAVA_VERSION=\"17.0.21\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if major, err := jdkMajorVersion(dir); err != nil || major != 17 {
+		t.Fatalf("jdkMajorVersion(release 17.0.21, no bin/java) = %d, %v — want 17", major, err)
+	}
+	legacy := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacy, "release"), []byte("JAVA_VERSION=\"1.8.0_392\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if major, err := jdkMajorVersion(legacy); err != nil || major != 8 {
+		t.Fatalf("jdkMajorVersion(release 1.8.0_392) = %d, %v — want 8", major, err)
+	}
+	if got := javaRuntimeName(dir); got != "JavaSE-17" {
+		t.Fatalf("javaRuntimeName(release-only JDK) = %q, want JavaSE-17", got)
+	}
+}
+
 // TestIdeCommandSucceedsWithoutJDK (R2-N8): `aixfy ide` failed
 // outright on a JDK-less machine — JavaHomeDir errors when no JDK
 // resolves at all, and Run blamed "java_home" and exited 1 — even

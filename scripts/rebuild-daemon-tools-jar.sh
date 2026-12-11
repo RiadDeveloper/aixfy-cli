@@ -1,5 +1,5 @@
 # Manual rebuild of aixfy-daemon-tools.jar (tools/aixfy-daemon-tools.jar)
-# without Gradle: the javac + D8 daemon servers (T4/T5) in
+# without Gradle: the javac + D8 + R8 daemon servers (T4/T5/T7) in
 # aixfy-daemon-tools/src/main/java — pure Java, no Kotlin, no
 # engine jars. Compiled with javac (--release 11), obfuscated
 # with ProGuard 7.4.2 (driver classes only — d8.jar stays a
@@ -173,6 +173,8 @@ echo "=== smoke check ==="
   || { echo "SMOKE FAIL: AixfyJavacDaemon class not found in rebuilt jar"; exit 1; }
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.daemon.AixfyD8Daemon >/dev/null \
   || { echo "SMOKE FAIL: AixfyD8Daemon class not found in rebuilt jar"; exit 1; }
+"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.daemon.AixfyR8Daemon >/dev/null \
+  || { echo "SMOKE FAIL: AixfyR8Daemon class not found in rebuilt jar"; exit 1; }
 echo "daemon classes OK"
 # jarsigner provenance: the shipped jar must carry a valid signature.
 jarsec_verify_jar "$OUT_JAR"
@@ -206,9 +208,10 @@ printf '%s\n' '-source' '1.8' '-target' '1.8' '-Xlint:-options' '-encoding' 'UTF
 printf '%s\n' '-source' '1.8' '-target' '1.8' '-Xlint:-options' '-encoding' 'UTF8' '-d' "$SMOKE_DIR/javac-classes" '-proc:none' "\"$SMOKE_DIR/javac src with space/Bad.java\"" > "$SMOKE_DIR/javac-bad.args"
 JAVAC_TOKEN=$(jarsec_mint_token javac-daemon)
 D8_TOKEN=$(jarsec_mint_token d8-daemon)
-python3 - "$OUT_JAR" "$D8_JAR" "$SMOKE_DIR" "$JAVAC_TOKEN" "$D8_TOKEN" <<'PYEOF'
+R8_TOKEN=$(jarsec_mint_token r8-daemon)
+python3 - "$OUT_JAR" "$D8_JAR" "$SMOKE_DIR" "$JAVAC_TOKEN" "$D8_TOKEN" "$R8_TOKEN" "$REPO_ROOT/platform/android-36/android.jar" <<'PYEOF'
 import json, os, socket, subprocess, sys, time, zipfile
-jar, d8jar, smoke, jtok, dtok = sys.argv[1:6]
+jar, d8jar, smoke, jtok, dtok, rtok, androidjar = sys.argv[1:8]
 java = os.environ["JAVA_HOME"] + "/bin/java"
 def start_daemon(main, token, state, extra_cp):
     env = dict(os.environ)
@@ -288,6 +291,30 @@ assert kind == "EXIT" and code == 0, "SMOKE FAIL: second D8 run on one daemon mu
 print("D8 back-to-back on one daemon OK")
 stop(dport, dtok)
 dp.wait(timeout=10)
+# --- R8 daemon ---
+# Shrink the same class jar with android.jar as the library,
+# twice on one daemon; the shrunk jar and mapping must appear.
+os.makedirs(smoke + "/r8", exist_ok=True)
+open(smoke + "/r8/warmup.pro", "w").write("-keep class Warmup { *; }\n")
+open(smoke + "/r8.args", "w").write("\n".join([
+    "--classfile", "--release",
+    "--lib", androidjar,
+    "--pg-compat",
+    "--pg-conf", smoke + "/r8/warmup.pro",
+    "--pg-map-output", smoke + "/r8/mapping.txt",
+    "--output", smoke + "/r8/shrunk.jar",
+    smoke + "/d8/in.jar", ""]) + "\n")
+rp, rport = start_daemon("com.riaddeveloper.aixfy.daemon.AixfyR8Daemon", rtok, smoke + "/r8.json", d8jar)
+print("R8 daemon on", rport)
+for attempt in (1, 2):
+    kind, code, body = request(rport, rtok, smoke + "/r8.args")
+    assert kind == "EXIT" and code == 0, "SMOKE FAIL: R8 shrink run %d: %r %r" % (attempt, code, body)
+    with zipfile.ZipFile(smoke + "/r8/shrunk.jar") as z:
+        assert "Warmup.class" in z.namelist(), "SMOKE FAIL: no Warmup.class in R8 output: %r" % z.namelist()
+    assert os.path.exists(smoke + "/r8/mapping.txt"), "SMOKE FAIL: no mapping.txt from R8 daemon"
+print("R8 shrink back-to-back on one daemon OK")
+stop(rport, rtok)
+rp.wait(timeout=10)
 print("smoke check passed")
 PYEOF
 echo "smoke check passed"
