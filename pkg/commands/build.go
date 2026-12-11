@@ -53,7 +53,15 @@ type BuildCommand struct {
 	// at a glance what a build actually cost.
 	profileSteps []profileStep
 	keepKotlin   bool
-	blocks       bool
+	// kotlinRefMemo caches mergedJarsRefKotlin results per build
+	// (S14): the same jar list is scanned three times per build
+	// (the keepKotlin flip, the stdlib fallback, the stdlib
+	// gate), and a scan that finds nothing walks every class of
+	// every jar — an Xtend-shaped build paid three full scans of
+	// 2,728 classes. The jars do not change during a build, so
+	// one scan per list per build is enough.
+	kotlinRefMemo map[string]kotlinRefResult
+	blocks        bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -3810,7 +3818,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// already packed with the old value, but a Java project's own
 	// classes never carry Kotlin metadata, and a Kotlin project
 	// already had keepKotlin set — nothing is lost there.
-	if !bc.keepKotlin && kotlinInDeps(allDepJars) {
+	if !bc.keepKotlin && bc.kotlinInDeps(allDepJars) {
 		bc.keepKotlin = true
 		bc.lgr.Info("Kotlin code found in dependencies — keeping Kotlin metadata (@Metadata, .kotlin_module) through R8/ProGuard")
 	}
@@ -3949,7 +3957,15 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// NoClassDefFoundError on first use. allDepJars is built above
 	// (before the A-P2-1 flip) so the flip, the fallback and the
 	// gate all read the one list.
-	_, _, depsRefKotlin := mergedJarsRefKotlin(allDepJars)
+	// S14: the scan's answer only matters when !keepKotlin —
+	// mergeKotlinRuntime proceeds regardless when keepKotlin is
+	// set — so a Kotlin project pays no scan here at all. A
+	// non-Kotlin project reuses the scan the keepKotlin flip
+	// already ran (kotlinRefScan memo), so this is a memo hit.
+	depsRefKotlin := false
+	if !bc.keepKotlin {
+		_, _, depsRefKotlin = bc.kotlinRefScan(allDepJars)
+	}
 	if err := bc.mergeKotlinRuntime(cfg, depsRefKotlin, zw, addedPaths, addedClassOrigins, compressMethod, willShrink); err != nil {
 		return "", err
 	}
@@ -3964,7 +3980,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	if ktVer == "" {
 		ktVer = utils.DefaultKtVersion
 	}
-	if err := checkKotlinStdlibGate(sourcesJarPath, allDepJars, addedPaths, ktVer); err != nil {
+	if err := checkKotlinStdlibGate(sourcesJarPath, allDepJars, addedPaths, ktVer, bc.kotlinRefScan); err != nil {
 		return "", err
 	}
 
@@ -4393,7 +4409,13 @@ func (bc *BuildCommand) fetchKotlinStdlib(ktVer string, cfg *config.Config) erro
 // missing runtime jars, a filter regression), on every shrink path:
 // R8 and ProGuard run after the merge and can only shrink what is
 // there, never restore what is missing.
-func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPaths map[string]bool, ktVer string) error {
+//
+// refScan is the memoized Kotlin-reference scan (bc.kotlinRefScan,
+// S14) — the merge already scanned these jars for the keepKotlin
+// flip and the stdlib fallback, so the gate reuses that answer
+// instead of walking every class a third time. A nil refScan scans
+// directly (the tests use nil).
+func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPaths map[string]bool, ktVer string, refScan func([]string) (string, string, bool)) error {
 	for name := range addedPaths {
 		if strings.HasPrefix(name, "kotlin/") && strings.HasSuffix(name, ".class") {
 			return nil
@@ -4427,8 +4449,13 @@ func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPat
 	// kotlin/* trips the gate the same way — naming the class and
 	// the jar it came from — unless the stdlib fallback above
 	// already bundled it (in which case the addedPaths check at
-	// the top returned nil).
-	if refClass, refJar, found := mergedJarsRefKotlin(depJarPaths); found {
+	// the top returned nil). The scan is the memoized one when
+	// the caller passes it (S14), so this is not a third walk.
+	scan := mergedJarsRefKotlin
+	if refScan != nil {
+		scan = refScan
+	}
+	if refClass, refJar, found := scan(depJarPaths); found {
 		return fmt.Errorf("dependency class %s (in %s) references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:%s' under dependencies: in aixfy.yml so it is bundled", refClass, kotlinRefJarLabel(refJar), ktVer)
 	}
 	return nil
@@ -5187,6 +5214,47 @@ func mergedJarsContainKotlin(jarPaths []string) bool {
 		}
 	}
 	return false
+}
+
+// kotlinRefResult is one memoized mergedJarsRefKotlin answer (S14).
+type kotlinRefResult struct {
+	refClass string
+	refJar   string
+	found    bool
+}
+
+// kotlinRefScan is mergedJarsRefKotlin memoized per build (S14):
+// the same jar list is scanned three times per build — the
+// keepKotlin flip, the stdlib fallback, the stdlib gate — and a
+// scan that finds nothing walks every class of every jar. The jars
+// do not change during a build, so one scan per list per build is
+// enough; the memo key is the joined list (jar paths never contain
+// NUL). A BuildCommand lives for exactly one build, so the memo
+// never outlives the jars it describes.
+func (bc *BuildCommand) kotlinRefScan(jarPaths []string) (string, string, bool) {
+	key := strings.Join(jarPaths, "\x00")
+	if bc.kotlinRefMemo == nil {
+		bc.kotlinRefMemo = make(map[string]kotlinRefResult)
+	}
+	if r, ok := bc.kotlinRefMemo[key]; ok {
+		return r.refClass, r.refJar, r.found
+	}
+	refClass, refJar, found := mergedJarsRefKotlin(jarPaths)
+	bc.kotlinRefMemo[key] = kotlinRefResult{refClass: refClass, refJar: refJar, found: found}
+	return refClass, refJar, found
+}
+
+// kotlinInDeps is the free kotlinInDeps with the ref scan memoized
+// per build (S14). The free function stays for its tests; this
+// method is the one the merge uses. (A method and a free function
+// sharing the name is legal Go; the call sites — bc.kotlinInDeps
+// vs kotlinInDeps — are unambiguous.)
+func (bc *BuildCommand) kotlinInDeps(jarPaths []string) bool {
+	if mergedJarsContainKotlin(jarPaths) {
+		return true
+	}
+	_, _, found := bc.kotlinRefScan(jarPaths)
+	return found
 }
 
 // mergedJarsRefKotlin reports whether any class in the jars about

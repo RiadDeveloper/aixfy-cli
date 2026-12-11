@@ -221,12 +221,12 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 	// Stdlib merged: gate passes whatever the code references.
 	merged := map[string]bool{"kotlin/jvm/internal/Intrinsics.class": true}
 	sources := makeSourcesJar(t, map[string][]byte{"com/example/Kt.class": real})
-	if err := checkKotlinStdlibGate(sources, nil, merged, "2.4.21"); err != nil {
+	if err := checkKotlinStdlibGate(sources, nil, merged, "2.4.21", nil); err != nil {
 		t.Fatalf("gate fired with the stdlib merged: %v", err)
 	}
 
 	// No stdlib merged, code references kotlin: gate fails loudly.
-	if err := checkKotlinStdlibGate(sources, nil, map[string]bool{}, "2.4.21"); err == nil {
+	if err := checkKotlinStdlibGate(sources, nil, map[string]bool{}, "2.4.21", nil); err == nil {
 		t.Fatal("gate passed with kotlin references and no kotlin classes merged")
 	} else if !strings.Contains(err.Error(), "NoClassDefFoundError") || !strings.Contains(err.Error(), "dependencies:") || !strings.Contains(err.Error(), "kotlin-stdlib:2.4.21") {
 		t.Fatalf("gate error must name the crash, the fix and the stdlib version, got: %v", err)
@@ -234,7 +234,7 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 
 	// No stdlib merged, code references nothing kotlin: gate passes.
 	plainSources := makeSourcesJar(t, map[string][]byte{"com/example/Plain.class": plain})
-	if err := checkKotlinStdlibGate(plainSources, nil, map[string]bool{}, "2.4.21"); err != nil {
+	if err := checkKotlinStdlibGate(plainSources, nil, map[string]bool{}, "2.4.21", nil); err != nil {
 		t.Fatalf("gate fired with no kotlin references: %v", err)
 	}
 
@@ -243,18 +243,18 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 	// Kotlin-written lib whose POM scopes the stdlib as provided).
 	// The error names the dependency class and its jar.
 	kotlinLib := makeSourcesJar(t, map[string][]byte{"com/lib/KtLib.class": real})
-	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, map[string]bool{}, "2.4.21"); err == nil {
+	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, map[string]bool{}, "2.4.21", nil); err == nil {
 		t.Fatal("gate passed with a dependency class referencing kotlin and no kotlin classes merged")
 	} else if !strings.Contains(err.Error(), "com/lib/KtLib.class") || !strings.Contains(err.Error(), "NoClassDefFoundError") {
 		t.Fatalf("gate error must name the dependency class and the crash, got: %v", err)
 	}
 	// Stdlib merged: the same dependency passes.
-	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, merged, "2.4.21"); err != nil {
+	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, merged, "2.4.21", nil); err != nil {
 		t.Fatalf("gate fired with the stdlib merged and a kotlin-referencing dependency: %v", err)
 	}
 	// A dependency referencing nothing kotlin passes.
 	plainLib := makeSourcesJar(t, map[string][]byte{"com/lib/Plain.class": plain})
-	if err := checkKotlinStdlibGate(plainSources, []string{plainLib}, map[string]bool{}, "2.4.21"); err != nil {
+	if err := checkKotlinStdlibGate(plainSources, []string{plainLib}, map[string]bool{}, "2.4.21", nil); err != nil {
 		t.Fatalf("gate fired with a plain dependency: %v", err)
 	}
 }
@@ -1318,5 +1318,26 @@ func TestMergedJarsContainKotlin(t *testing.T) {
 	}
 	if mergedJarsContainKotlin(nil) || mergedJarsContainKotlin([]string{filepath.Join(dir, "missing.jar")}) {
 		t.Fatalf("empty/missing jar list detected as Kotlin")
+	}
+}
+
+// S14: the Kotlin-reference scan is memoized per build — the same
+// jar list scanned twice must hit the memo (one entry), and a
+// different list gets its own entry. The scan itself is exercised
+// by the stdlib-gate tests above; this test pins the memo shape.
+func TestKotlinRefScanMemoizedPerBuild(t *testing.T) {
+	bc := &BuildCommand{}
+	jars := []string{filepath.Join(t.TempDir(), "missing.jar")}
+	_, _, found1 := bc.kotlinRefScan(jars)
+	_, _, found2 := bc.kotlinRefScan(jars)
+	if found1 != found2 {
+		t.Fatalf("memoized scan returned different answers for the same list: %v vs %v", found1, found2)
+	}
+	if len(bc.kotlinRefMemo) != 1 {
+		t.Fatalf("same list scanned twice must leave one memo entry, got %d", len(bc.kotlinRefMemo))
+	}
+	bc.kotlinRefScan([]string{filepath.Join(t.TempDir(), "other.jar")})
+	if len(bc.kotlinRefMemo) != 2 {
+		t.Fatalf("a different list must get its own memo entry, got %d entries", len(bc.kotlinRefMemo))
 	}
 }
