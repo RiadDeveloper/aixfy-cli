@@ -1,0 +1,231 @@
+// D8 daemon client — the warm-JVM D8 dexer, on the generic
+// compiler-daemon infrastructure (see compiler_daemon.go).
+//
+// A cold build pays a fresh JVM plus D8 class loading for every
+// dex run (~1.0–1.3s in the sandbox, 4.8s on the phone — almost
+// all of it JVM start + tool init, for a handful of classes).
+// The daemon (aixfy-daemon-tools/.../AixfyD8Daemon.java) keeps
+// one JVM hot across builds: it loads D8 once, then serves
+// COMPILE requests over a loopback TCP socket, running each dex
+// run in-process through the public D8 library API
+// (D8Command.parse + D8.run) — with the exact same arguments
+// the cold path passes on its command line, so a daemon dex run
+// and a cold dex run produce byte-identical output.
+//
+// This file is only the D8 plug: the tool value, the enablement
+// check, and the warmup compile. The protocol, lifecycle,
+// fingerprint, state file and fallback all live in
+// compiler_daemon.go and are shared with the Kotlin/Xtend/javac
+// daemons.
+//
+// Why a SEPARATE daemon process, not one shared JVM with the
+// javac daemon: the rule is one daemon per tool, and D8 is the
+// reason for it — d8.jar is a fat jar bundling its own Guava
+// and friends, and the cold spawn's classpath is exactly
+// `-cp d8.jar`. A shared JVM would put d8.jar on javac's
+// classpath (and the daemon-tools jar on D8's) for no benefit,
+// and the D8 API's in-process behaviour is proven only on its
+// own classpath. A separate process keeps each tool's
+// classpath exactly as its cold spawn, so warm-vs-cold can only
+// differ by JVM reuse — which the pin checks prove. D8 needs no
+// per-request environment (the cold path passes env nil), so
+// unlike the javac daemon this one serves any project with no
+// restart rule beyond the jar fingerprint.
+//
+// Enablement: on by default on Android (GOOS=android), where
+// dex builds hurt most and rebuilds are frequent; off by
+// default on desktop — the user declined warm daemons on
+// desktop 2026-12-08. AIXFY_D8_DAEMON=1 forces it on anywhere.
+// --no-daemon / AIXFY_NO_DAEMON=1 forces it off anywhere (the
+// flag wins over the env opt-in).
+package commands
+
+import (
+	"archive/zip"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"aixfy/pkg/jarsecurity"
+	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
+)
+
+// d8DaemonState is the D8 daemon's state file record — the
+// generic state type, aliased so callers keep a per-tool name.
+type d8DaemonState = compilerDaemonState
+
+// d8DaemonClient is the D8 daemon's client — the generic client
+// instantiated with the D8 tool value.
+type d8DaemonClient = compilerDaemonClient
+
+// d8DaemonTool is the D8 plug into the generic daemon client:
+// its state dir, env var, token jar-id, daemon main class,
+// spawn args and warmup compile. The D8 daemon needs no
+// --add-opens (the D8 library API is public): the cold spawn
+// runs with fastJVMArgs (the capped JIT) only, and the daemon
+// spawn mirrors the Kotlin/Xtend rule of NOT capping the JIT —
+// a warm JVM must not have TieredStopAtLevel=1.
+var d8DaemonTool = compilerDaemonTool{
+	Name:       "D8",
+	DirName:    "d8-daemon",
+	EnvVar:     "AIXFY_D8_DAEMON",
+	TokenJarID: jarsecurity.JarIDD8Daemon,
+	MainClass:  "com.riaddeveloper.aixfy.daemon.AixfyD8Daemon",
+	SpawnExtraArgs: nil,
+	TempDir: func(fs *services.FileService) (string, error) {
+		return d8TempDir(fs)
+	},
+	WarmupArgs: d8DaemonWarmupArgs,
+}
+
+func newD8DaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, daemonToolsJar string, d8Jar string) *d8DaemonClient {
+	c := newCompilerDaemonClient(d8DaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, daemonToolsJar)
+	c.extraClasspath = []string{d8Jar}
+	return c
+}
+
+// d8DaemonEnabled reports whether dex runs may use the warm
+// daemon. noDaemon is the --no-daemon flag: it wins over
+// everything.
+func d8DaemonEnabled(noDaemon bool) bool {
+	return compilerDaemonEnabled(d8DaemonTool, noDaemon)
+}
+
+// d8DaemonLogPath is the daemon log's path for a FileService
+// (used in error messages when no client exists yet): the same
+// dir() resolution as the client, without needing a client.
+func d8DaemonLogPath(fs *services.FileService) string {
+	return compilerDaemonLogPath(d8DaemonTool, fs)
+}
+
+// tryD8DaemonCompile attempts one dex run through the warm
+// daemon (see tryKotlinDaemonCompile for the return contract,
+// which is the same here). argsFile is the d8.args file the
+// caller wrote (the exact D8 arguments, one per line). A served
+// dex run profiles as "dex d8 run (daemon)", so the "Where the
+// time went" line shows which path served it; the cold caller
+// skips its own profile step when the daemon served (see
+// execD8).
+func (bc *BuildCommand) tryD8DaemonCompile(daemonToolsJar string, d8Jar string, javaMajor int, argsFile string) (bool, error) {
+	if !d8DaemonEnabled(bc.noDaemon) {
+		return false, nil
+	}
+	t0 := time.Now()
+	client := newD8DaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, d8Jar)
+	// Announce a daemon start BEFORE the wait (see
+	// daemonNeedsStart): the first build of the day starts the
+	// daemon JVM and until now nothing said so — only the
+	// generic 15s heartbeat. A warm daemon answers the dial, so
+	// this stays silent on the fast path.
+	announcedStart := client.daemonNeedsStart()
+	if announcedStart {
+		bc.lgr.Info("Starting the D8 compiler daemon — first dex run takes a while, later builds reuse it")
+	}
+	served, started, err := client.compile(argsFile)
+	if !served {
+		if err != nil {
+			// The daemon timed out (wedged — its handler
+			// never answered) and was killed; the cold
+			// dex run below still runs, so this is a
+			// warning, not a failure — but it must be loud.
+			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct dex run", err))
+		}
+		return false, nil
+	}
+	if started && !announcedStart {
+		// The daemon was (re)started after the pre-check — a
+		// fingerprint change, or a daemon that died
+		// mid-request — so the warm-up note still belongs here.
+		bc.lgr.Info("D8 daemon started — warming up (first dex run is slower, later builds reuse it)")
+	}
+	bc.profile("dex d8 run (daemon)", t0)
+	return true, err
+}
+
+// d8DaemonWarmupSource is the trivial file the start warmup
+// dexes: a bare class with one method, so the dex run loads
+// D8's reader, desugar checks and dex writer without doing
+// real work. It references only java.lang, so the warmup dex
+// run needs no --lib at all (verified: D8 dexes it fine with
+// no library jar) — and therefore the warmup needs no project
+// config and no android.jar resolution.
+const d8DaemonWarmupSource = `public class Warmup {
+  public String greet(String name) {
+    return "Hello " + name;
+  }
+}
+`
+
+// d8DaemonWarmupArgs builds the D8 warmup dex run: the trivial
+// source, cold-compiled once with javac into a one-class jar
+// (a ~1s one-time cost at start — the warmup must dex a real
+// class, and an empty input would load almost nothing), plus
+// the args file the daemon dexes, under the daemon's warmup
+// dir. Both classpath arguments are unused (only Kotlin has a
+// kapt classpath, and the warmup class has no dependencies).
+func d8DaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (string, error) {
+	dir := c.warmupDir()
+	srcDir := filepath.Join(dir, "src")
+	classesDir := filepath.Join(dir, "classes")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
+	}
+	if err := os.MkdirAll(classesDir, 0755); err != nil {
+		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
+	}
+	srcPath := filepath.Join(srcDir, "Warmup.java")
+	if err := os.WriteFile(srcPath, []byte(d8DaemonWarmupSource), 0644); err != nil {
+		return "", fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
+	}
+	// Cold javac, once: the warmup input jar needs a real class
+	// file, and there is no cheaper source for one. This runs
+	// through ProcessRunner, so on Android it takes the
+	// jvm-runner javac path exactly like a cold build's javac.
+	pr := &utils.ProcessRunner{LogCallback: c.logLine}
+	if err := pr.RunExecutable(c.fs.JavacExe(), []string{"-d", getShortPath(classesDir), getShortPath(srcPath)}, nil); err != nil {
+		return "", fmt.Errorf("cannot compile the warmup source %s: %w", srcPath, err)
+	}
+	jarPath := filepath.Join(dir, "warmup.jar")
+	if err := zipOneClass(jarPath, filepath.Join(classesDir, "Warmup.class"), "Warmup.class"); err != nil {
+		return "", fmt.Errorf("cannot write the warmup jar %s: %w", jarPath, err)
+	}
+	argsFile := filepath.Join(dir, "d8.args")
+	args := []string{
+		"--min-api", "21",
+		"--release",
+		"--output", getShortPath(filepath.Join(dir, "classes.jar")),
+		getShortPath(jarPath),
+	}
+	if err := writeArgsFile(argsFile, args); err != nil {
+		return "", fmt.Errorf("cannot write the warmup args file %s: %w", argsFile, err)
+	}
+	return argsFile, nil
+}
+
+// zipOneClass writes a jar with a single class entry (1980
+// timestamps, like every other deterministic jar the build
+// writes — the warmup jar is scratch, but determinism costs
+// nothing here).
+func zipOneClass(jarPath, classPath, entryName string) error {
+	classBytes, err := os.ReadFile(classPath)
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(jarPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := zip.NewWriter(f)
+	defer w.Close()
+	hdr := &zip.FileHeader{Name: entryName, Method: zip.Deflate}
+	hdr.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
+	entry, err := w.CreateHeader(hdr)
+	if err != nil {
+		return err
+	}
+	_, err = entry.Write(classBytes)
+	return err
+}

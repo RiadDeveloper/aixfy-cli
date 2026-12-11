@@ -1390,6 +1390,23 @@ func (ls *LibService) AixfyXtendJar() (string, error) {
 	return "", fmt.Errorf("aixfy-xtend-compiler-%s.jar not found (expected at compilers/xtend-compiler/)", XtendVersion)
 }
 
+// DaemonToolsJar resolves the javac/D8 daemon server jar
+// (tools/aixfy-daemon-tools.jar, T4/T5). The jar is hash-checked
+// against the signed tools manifest like the other own jars; a
+// missing jar is an error, and the callers treat it as "no
+// daemon available" — the build falls back to cold javac/D8,
+// never fails. An install predating the daemon-tools jar (an
+// old install) simply never engages the javac/D8 daemons.
+func (ls *LibService) DaemonToolsJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-daemon-tools.jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	return "", fmt.Errorf("aixfy-daemon-tools.jar not found (expected at tools/ — the javac/D8 daemons need it; rebuild it with scripts/rebuild-daemon-tools-jar.sh)")
+}
+
 func (ls *LibService) PgJars() ([]string, error) {
 	if dir, err := ls.fs.ResolveFilePath("optimizers", "proguard"); err == nil {
 		var jars []string

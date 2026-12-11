@@ -148,6 +148,23 @@ func kotlinTempDir(fs *services.FileService) (string, error) {
 	return compilerTempDir(fs, "kotlin")
 }
 
+// javacTempDir resolves the temp directory the javac compiler
+// JVMs may write into (daemon, warmup — see compilerTempDir).
+// The javac daemon JVM needs the same pinned dir as every other
+// compiler JVM: without -Djava.io.tmpdir a phone JVM falls back
+// to the Termux JDK's compiled-in tmp, which this app cannot
+// write.
+func javacTempDir(fs *services.FileService) (string, error) {
+	return compilerTempDir(fs, "javac")
+}
+
+// d8TempDir resolves the temp directory the D8 dexer JVMs may
+// write into (daemon, warmup — see compilerTempDir), same rule
+// as javacTempDir.
+func d8TempDir(fs *services.FileService) (string, error) {
+	return compilerTempDir(fs, "d8")
+}
+
 // ensureWritableDir creates dir (with parents) and proves it is
 // writable with a probe file, which is removed again. MkdirAll
 // alone only proves the path exists: a dir owned by another app

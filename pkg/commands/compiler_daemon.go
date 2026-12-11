@@ -173,15 +173,22 @@ func isTimeoutError(err error) bool {
 // and returns the args file path; Classpath is what start() was
 // given (the warmup compile's classpath) and KaptClasspath its
 // second argument (only Kotlin uses it).
+// FingerprintExtraRequired marks a tool whose fingerprint needs
+// more than its jars + Java (the javac daemon: a hash of the
+// per-project spawn env — see javac_daemon.go). A client with
+// no fingerprintExtra for such a tool cannot fingerprint, so
+// status reports the fingerprint as unknown instead of claiming
+// a mismatch.
 type compilerDaemonTool struct {
-	Name           string
-	DirName        string
-	EnvVar         string
-	TokenJarID     string
-	MainClass      string
-	SpawnExtraArgs func(javaMajor int) []string
-	TempDir        func(fs *services.FileService) (string, error)
-	WarmupArgs     func(c *compilerDaemonClient, classpath []string, kaptClasspath string) (string, error)
+	Name                     string
+	DirName                  string
+	EnvVar                   string
+	TokenJarID               string
+	MainClass                string
+	FingerprintExtraRequired bool
+	SpawnExtraArgs           func(javaMajor int) []string
+	TempDir                  func(fs *services.FileService) (string, error)
+	WarmupArgs               func(c *compilerDaemonClient, classpath []string, kaptClasspath string) (string, error)
 }
 
 // compilerDaemonEnabled reports whether builds may use this
@@ -231,6 +238,15 @@ type compilerDaemonState struct {
 // — they never feed compiler output); javaExe/javaMajor/jarPath
 // may be empty/zero there too, and only the fingerprint
 // comparison then reports "unknown".
+// extraClasspath holds jars that ride on the daemon's -cp after
+// jarPath and in the fingerprint (the D8 daemon: d8.jar after
+// the daemon-tools jar). spawnEnv holds extra environment for
+// the daemon JVM, appended after the inherited environment (the
+// javac daemon: the per-project processor env — see
+// javac_daemon.go). fingerprintExtra is an already-hashed opaque
+// fingerprint input appended to the jar/Java fingerprint (the
+// javac daemon: the hash of spawnEnv, so an env change restarts
+// the daemon).
 type compilerDaemonClient struct {
 	tool      compilerDaemonTool
 	fs        *services.FileService
@@ -244,6 +260,11 @@ type compilerDaemonClient struct {
 	// daemon state at a temp dir instead of the shared install
 	// temp dir / OS temp dir).
 	dirOverride string
+	// extraClasspath, spawnEnv and fingerprintExtra are set by
+	// the tool's constructor (javac/d8); empty means "none".
+	extraClasspath  []string
+	spawnEnv        []string
+	fingerprintExtra string
 }
 
 func newCompilerDaemonClient(tool compilerDaemonTool, fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, jarPath string) *compilerDaemonClient {
@@ -287,61 +308,110 @@ func compilerDaemonLogPath(tool compilerDaemonTool, fs *services.FileService) st
 	return newCompilerDaemonClient(tool, fs, nil, nil, false, "", 0, "").logFile()
 }
 
+// fingerprintJars is every jar the daemon runs: jarPath first,
+// then extraClasspath (the D8 daemon's d8.jar). The spawn -cp
+// and the fingerprint hash use this order.
+func (c *compilerDaemonClient) fingerprintJars() []string {
+	jars := make([]string, 0, len(c.extraClasspath)+1)
+	jars = append(jars, c.jarPath)
+	jars = append(jars, c.extraClasspath...)
+	return jars
+}
+
 // fingerprint identifies the exact compiler the daemon runs: the
-// SHA-256 of the tool jar plus the Java major version. A rebuilt
-// jar or a JDK change restarts the daemon — a stale daemon can
-// never serve a build with mismatched compiler jars. The hash is
-// cached in the daemon dir (fingerprint.json), keyed by the jar's
-// path + size + mtime + Java major: the jar is a tool file that
-// only changes on upgrade, so re-hashing ~27-70 MB on every build
-// (measured ~0.2s warm / ~0.5s cold cache in the sandbox,
-// seconds on phone flash) is pure waste. A cache miss — or a
-// corrupt/unreadable cache file — just re-hashes; a failed cache
-// write is ignored, never a build failure. Same documented
-// residual hole as the fingerprint/jar-scan caches: a jar whose
-// content changes with preserved size+mtime is missed — but the
-// jar is replaced by upgrade (new mtime), never edited in place.
+// SHA-256 of every tool jar (in fingerprintJars order) plus the
+// Java major version, plus fingerprintExtra when the tool sets
+// one (the javac daemon's spawn-env hash). A rebuilt jar, a JDK
+// change, or (javac) a project/env change restarts the daemon —
+// a stale daemon can never serve a build with mismatched
+// compiler jars or the wrong project's environment. The hash is
+// cached in the daemon dir (fingerprint.json), keyed by each
+// jar's path + size + mtime + Java major + fingerprintExtra:
+// the jars are tool files that only change on upgrade, so
+// re-hashing ~27-70 MB on every build (measured ~0.2s warm /
+// ~0.5s cold cache in the sandbox, seconds on phone flash) is
+// pure waste. A cache miss — or a corrupt/unreadable cache file
+// — just re-hashes; a failed cache write is ignored, never a
+// build failure. Same documented residual hole as the
+// fingerprint/jar-scan caches: a jar whose content changes with
+// preserved size+mtime is missed — but the jar is replaced by
+// upgrade (new mtime), never edited in place.
 func (c *compilerDaemonClient) fingerprint() (string, error) {
 	if c.jarPath == "" {
 		return "", fmt.Errorf("no %s compiler jar known", c.tool.Name)
 	}
-	stat, statErr := os.Stat(c.jarPath)
-	if statErr == nil {
-		if fp, ok := c.readFingerprintCache(c.jarPath, stat.Size(), stat.ModTime().UnixNano(), c.javaMajor); ok {
+	if c.tool.FingerprintExtraRequired && c.fingerprintExtra == "" {
+		return "", fmt.Errorf("no %s daemon environment known", c.tool.Name)
+	}
+	jars := c.fingerprintJars()
+	stats := make([]compilerDaemonFingerprintJar, 0, len(jars))
+	allStatted := true
+	for _, jar := range jars {
+		stat, statErr := os.Stat(jar)
+		if statErr != nil {
+			allStatted = false
+			break
+		}
+		stats = append(stats, compilerDaemonFingerprintJar{JarPath: jar, Size: stat.Size(), MtimeNanos: stat.ModTime().UnixNano()})
+	}
+	if allStatted {
+		if fp, ok := c.readFingerprintCache(stats, c.javaMajor, c.fingerprintExtra); ok {
 			return fp, nil
 		}
 	}
-	f, err := os.Open(c.jarPath)
-	if err != nil {
-		return "", fmt.Errorf("cannot hash the %s compiler jar for the daemon fingerprint: %w", c.tool.Name, err)
+	var digests []string
+	for _, jar := range jars {
+		f, err := os.Open(jar)
+		if err != nil {
+			return "", fmt.Errorf("cannot hash the %s compiler jar for the daemon fingerprint: %w", c.tool.Name, err)
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		f.Close()
+		if copyErr != nil {
+			return "", fmt.Errorf("cannot hash the %s compiler jar for the daemon fingerprint: %w", c.tool.Name, copyErr)
+		}
+		digests = append(digests, hex.EncodeToString(h.Sum(nil)))
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("cannot hash the %s compiler jar for the daemon fingerprint: %w", c.tool.Name, err)
+	fp := strings.Join(digests, "+") + "/java" + strconv.Itoa(c.javaMajor)
+	if c.fingerprintExtra != "" {
+		fp += "/" + c.fingerprintExtra
 	}
-	fp := hex.EncodeToString(h.Sum(nil)) + "/java" + strconv.Itoa(c.javaMajor)
-	if statErr == nil {
-		c.writeFingerprintCache(c.jarPath, stat.Size(), stat.ModTime().UnixNano(), c.javaMajor, fp)
+	if allStatted {
+		c.writeFingerprintCache(stats, c.javaMajor, c.fingerprintExtra, fp)
 	}
 	return fp, nil
 }
 
+// compilerDaemonFingerprintJar is one jar in the fingerprint
+// cache: its identity is path + size + mtime, as for every
+// other hash cache in the build.
+type compilerDaemonFingerprintJar struct {
+	JarPath    string `json:"jarPath"`
+	Size       int64  `json:"size"`
+	MtimeNanos int64  `json:"mtimeNanos"`
+}
+
 // compilerDaemonFingerprintCache is the on-disk fingerprint memo
 // (see fingerprint): one entry, beside the daemon state file.
+// Jars is the multi-jar shape (T4); the bare JarPath/Size/
+// MtimeNanos fields are the legacy single-jar shape, still read
+// so a pre-T4 cache file is honoured instead of re-hashing.
 type compilerDaemonFingerprintCache struct {
-	JarPath     string `json:"jarPath"`
-	Size        int64  `json:"size"`
-	MtimeNanos  int64  `json:"mtimeNanos"`
-	JavaMajor   int    `json:"javaMajor"`
-	Fingerprint string `json:"fingerprint"`
+	Jars             []compilerDaemonFingerprintJar `json:"jars,omitempty"`
+	JarPath          string                         `json:"jarPath,omitempty"`
+	Size             int64                          `json:"size,omitempty"`
+	MtimeNanos       int64                          `json:"mtimeNanos,omitempty"`
+	JavaMajor        int                            `json:"javaMajor"`
+	FingerprintExtra string                         `json:"fingerprintExtra,omitempty"`
+	Fingerprint      string                         `json:"fingerprint"`
 }
 
 func (c *compilerDaemonClient) fingerprintCacheFile() string {
 	return filepath.Join(c.dir(), "fingerprint.json")
 }
 
-func (c *compilerDaemonClient) readFingerprintCache(jarPath string, size, mtimeNanos int64, javaMajor int) (string, bool) {
+func (c *compilerDaemonClient) readFingerprintCache(jars []compilerDaemonFingerprintJar, javaMajor int, extra string) (string, bool) {
 	raw, err := os.ReadFile(c.fingerprintCacheFile())
 	if err != nil {
 		return "", false
@@ -350,19 +420,35 @@ func (c *compilerDaemonClient) readFingerprintCache(jarPath string, size, mtimeN
 	if err := json.Unmarshal(raw, &cache); err != nil {
 		return "", false
 	}
-	if cache.JarPath != jarPath || cache.Size != size || cache.MtimeNanos != mtimeNanos || cache.JavaMajor != javaMajor || cache.Fingerprint == "" {
+	if cache.JavaMajor != javaMajor || cache.FingerprintExtra != extra || cache.Fingerprint == "" {
 		return "", false
+	}
+	cached := cache.Jars
+	if len(cached) == 0 {
+		// Legacy single-jar cache file: the one entry lives in
+		// the bare fields.
+		if cache.JarPath == "" {
+			return "", false
+		}
+		cached = []compilerDaemonFingerprintJar{{JarPath: cache.JarPath, Size: cache.Size, MtimeNanos: cache.MtimeNanos}}
+	}
+	if len(cached) != len(jars) {
+		return "", false
+	}
+	for i := range jars {
+		if cached[i] != jars[i] {
+			return "", false
+		}
 	}
 	return cache.Fingerprint, true
 }
 
-func (c *compilerDaemonClient) writeFingerprintCache(jarPath string, size, mtimeNanos int64, javaMajor int, fp string) {
+func (c *compilerDaemonClient) writeFingerprintCache(jars []compilerDaemonFingerprintJar, javaMajor int, extra string, fp string) {
 	cache := compilerDaemonFingerprintCache{
-		JarPath:     jarPath,
-		Size:        size,
-		MtimeNanos:  mtimeNanos,
-		JavaMajor:   javaMajor,
-		Fingerprint: fp,
+		Jars:             jars,
+		JavaMajor:        javaMajor,
+		FingerprintExtra: extra,
+		Fingerprint:      fp,
 	}
 	raw, err := json.Marshal(cache)
 	if err != nil {
@@ -450,8 +536,8 @@ func (c *compilerDaemonClient) compile(argsFile string) (served bool, started bo
 			}
 			c.debugf("%s daemon on port %d did not answer (%v) — restarting it", c.tool.Name, st.Port, reqErr)
 		} else if stateErr == nil {
-			c.debugf("%s daemon fingerprint changed (compiler jar or JDK updated) — restarting it", c.tool.Name)
-			c.stopDaemon(st, fp)
+			c.debugf("%s daemon fingerprint changed (compiler jar, JDK or environment updated) — restarting it", c.tool.Name)
+			c.stopStaleDaemon(st)
 		}
 		wasStarted, startErr := c.ensureRunning(fp)
 		if startErr != nil {
@@ -807,7 +893,7 @@ func (c *compilerDaemonClient) spawnDaemon(fp string) error {
 		javaArgs = append(javaArgs, extra(c.javaMajor)...)
 	}
 	javaArgs = append(javaArgs,
-		"-cp", c.jarPath,
+		"-cp", strings.Join(c.fingerprintJars(), getCpSeparator()),
 		c.tool.MainClass,
 		"--state-file", c.stateFile(),
 		"--fingerprint", fp,
@@ -832,6 +918,11 @@ func (c *compilerDaemonClient) spawnDaemon(fp string) error {
 	cmd := exec.Command(c.javaExe, javaArgs...)
 	cmd.Env = append(append([]string(nil), os.Environ()...), tokenEnv...)
 	cmd.Env = appendDaemonUTF8Env(cmd.Env)
+	// The tool's spawn env goes last, so it overrides any same
+	// key the ambient environment carries (Go's exec dedups
+	// keeping the last value): the javac daemon's per-project
+	// processor env must win over a stale ambient value.
+	cmd.Env = append(cmd.Env, c.spawnEnv...)
 	cmd.ExtraFiles = extraFiles
 	cmd.Stdout = logF
 	cmd.Stderr = logF
@@ -854,14 +945,42 @@ func (c *compilerDaemonClient) spawnDaemon(fp string) error {
 	return fmt.Errorf("the %s daemon did not listen within %s (see %s)", c.tool.Name, daemonStartTimeout, c.logFile())
 }
 
-// stopDaemon asks a running daemon to stop. Best effort: a daemon
-// that is already gone, or that refuses, is left to its idle
-// timeout — never fail a build over stopping one.
-func (c *compilerDaemonClient) stopDaemon(st *compilerDaemonState, fp string) {
-	if st == nil || st.Fingerprint != fp {
+// stopStaleDaemon stops a daemon whose fingerprint no longer
+// matches (compiler jar, JDK or environment changed) and waits
+// for its port to close, so the replacement daemon spawned right
+// after it cannot have its state file deleted by the old
+// daemon's shutdown hook (the hook deletes the state file on
+// exit, and both daemons share the path). Best effort and
+// bounded: a daemon that never answers is left to its idle
+// timeout — the replacement still spawns, and the worst case is
+// the pre-existing orphan behaviour (one extra restart later),
+// never a failed build. The 200ms grace after the port closes
+// covers the hook running just after the server socket closes.
+// This replaces stopDaemon, which only stopped a daemon whose
+// fingerprint MATCHED — so in exactly the restart case
+// compile() called it, it was a no-op and every fingerprint
+// change orphaned the old daemon until its idle timeout.
+func (c *compilerDaemonClient) stopStaleDaemon(st *compilerDaemonState) {
+	if st == nil {
 		return
 	}
-	_ = c.stopRequest(st.Port)
+	if err := c.stopRequest(st.Port); err != nil {
+		return
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	closed := false
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), 200*time.Millisecond)
+		if err != nil {
+			closed = true
+			break
+		}
+		conn.Close()
+		time.Sleep(100 * time.Millisecond)
+	}
+	if closed {
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // stop stops the daemon named by the state file, whatever its

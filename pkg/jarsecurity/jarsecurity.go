@@ -31,6 +31,8 @@ const (
 	JarIDGradlePackage = "gradle-package"
 	JarIDKotlinDriver  = "kotlin-driver"
 	JarIDXtendDriver   = "xtend-driver"
+	JarIDJavacDaemon   = "javac-daemon"
+	JarIDD8Daemon      = "d8-daemon"
 )
 
 // validJarIDs is the full set MintToken accepts.
@@ -41,6 +43,8 @@ var validJarIDs = map[string]bool{
 	JarIDGradlePackage: true,
 	JarIDKotlinDriver:  true,
 	JarIDXtendDriver:   true,
+	JarIDJavacDaemon:   true,
+	JarIDD8Daemon:      true,
 }
 
 // Token lifetime: 5 minutes from minting. Validation happens at

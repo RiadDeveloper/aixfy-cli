@@ -2799,7 +2799,12 @@ func (bc *BuildCommand) processorEnv() []string {
 
 func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string, files []string) error {
 	javacT0 := time.Now()
-	defer bc.profile("javac pre-pass", javacT0)
+	served := false
+	defer func() {
+		if !served {
+			bc.profile("javac pre-pass", javacT0)
+		}
+	}()
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
@@ -2856,6 +2861,24 @@ func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string,
 	}
 
 	prPre := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Java sources with javac"}
+	// Warm javac daemon first: a running daemon compiles
+	// in-process in ~100ms; when it is unavailable this falls
+	// through to the cold spawn below, so a daemon failure never
+	// breaks a build. A daemon compile failure (served=true)
+	// returns here and is never retried cold. The daemon reads
+	// the same pre-pass args file the cold spawn reads.
+	if toolsJar, jerr := bc.lib.DaemonToolsJar(); jerr == nil {
+		if javaMajor, merr := bc.getJavaMajorVersionE(); merr == nil {
+			if s, serr := bc.tryJavacDaemonCompile(toolsJar, javaMajor, classpath, preArgsFile, "javac pre-pass"); s {
+				served = true
+				return serr
+			}
+		} else {
+			bc.lgr.Dbg(fmt.Sprintf("javac daemon unavailable: cannot determine Java version (%v) — compiling cold", merr))
+		}
+	} else {
+		bc.lgr.Dbg(fmt.Sprintf("javac daemon unavailable: %v — compiling cold", jerr))
+	}
 	// Token "processor": the processor jar is on this javac's
 	// classpath (the -proc:none pre-pass never runs it, but the
 	// same JVM shape carries it — one token per spawn, bound to
@@ -2936,7 +2959,12 @@ func (bc *BuildCommand) collectKaptStubs() ([]string, error) {
 // no longer needed.
 func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string, javaFiles []string) error {
 	procT0 := time.Now()
-	defer bc.profile("javac processor pass", procT0)
+	served := false
+	defer func() {
+		if !served {
+			bc.profile("javac processor pass", procT0)
+		}
+	}()
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
@@ -2979,6 +3007,23 @@ func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string,
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Running the annotation processor"}
+	// Warm javac daemon first, same contract as the pre-pass:
+	// the daemon reads the same processor args file the cold
+	// spawn reads, and it was spawned with this project's env
+	// (see javacDaemonEnv), so the in-daemon processor reads
+	// the same AIXFY_* values a cold one would.
+	if toolsJar, jerr := bc.lib.DaemonToolsJar(); jerr == nil {
+		if javaMajor, merr := bc.getJavaMajorVersionE(); merr == nil {
+			if s, serr := bc.tryJavacDaemonCompile(toolsJar, javaMajor, classpath, argsFile, "javac processor pass"); s {
+				served = true
+				return serr
+			}
+		} else {
+			bc.lgr.Dbg(fmt.Sprintf("javac daemon unavailable: cannot determine Java version (%v) — running the processor cold", merr))
+		}
+	} else {
+		bc.lgr.Dbg(fmt.Sprintf("javac daemon unavailable: %v — running the processor cold", jerr))
+	}
 	// Token "processor": this is the single javac -proc:only pass
 	// that runs the annotation processor.
 	return pr.RunExecutableWithToken(bc.javacExe(), append(fastJavacArgs(), "@"+getShortPath(argsFile)), env, jarsecurity.JarIDProcessor)
@@ -4974,11 +5019,63 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		getShortPath(artJarPath),
 	)
 
+	// Warm D8 daemon first: a running daemon dexes in-process
+	// in ~100ms; when it is unavailable this falls through to
+	// the cold spawn below, so a daemon failure never breaks a
+	// build. A daemon dex failure (served=true) returns here and
+	// is never retried cold. The daemon reads the same D8
+	// arguments from an args file (d8.args, kept next to
+	// r8.args as the record of the exact dex invocation); the
+	// cold spawn keeps its inline argv, unchanged.
+	if d8ArgsFile, werr := bc.writeD8ArgsFile(cfg, androidJar, libraryJars, artJarPath); werr == nil {
+		if toolsJar, jerr := bc.lib.DaemonToolsJar(); jerr == nil {
+			if javaMajor, merr := bc.getJavaMajorVersionE(); merr == nil {
+				if served, serr := bc.tryD8DaemonCompile(toolsJar, r8Jar, javaMajor, d8ArgsFile); served {
+					return serr
+				}
+			} else {
+				bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: cannot determine Java version (%v) — dexing cold", merr))
+			}
+		} else {
+			bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: %v — dexing cold", jerr))
+		}
+	} else {
+		bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: cannot write the dex args file (%v) — dexing cold", werr))
+	}
+
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Generating DEX bytecode with D8"}
 	d8T0 := time.Now()
 	err = pr.RunExecutable(bc.javaExe(), args, nil)
 	bc.profile("dex d8 run", d8T0)
 	return err
+}
+
+// writeD8ArgsFile writes the D8 invocation for the warm daemon:
+// the exact D8 arguments execD8 passes on the cold command
+// line, minus the JVM flags, -cp and main class (the daemon JVM
+// already runs D8). One arg per line, same format as the javac
+// args files; the daemon parses it with ArgsFile. The file is
+// kept under .AIXFY/build/files/ next to r8.args, as the record
+// of the exact dex invocation. The cold path does not read it —
+// its argv is unchanged.
+func (bc *BuildCommand) writeD8ArgsFile(cfg *config.Config, androidJar string, libraryJars []string, artJarPath string) (string, error) {
+	args := []string{
+		"--min-api", fmt.Sprintf("%d", cfg.MinSDK),
+		"--lib", getShortPath(androidJar),
+	}
+	for _, lib := range libraryJars {
+		args = append(args, "--lib", getShortPath(lib))
+	}
+	args = append(args,
+		"--release",
+		"--output", getShortPath(filepath.Join(bc.fs.BuildRawDir(), "classes.jar")),
+		getShortPath(artJarPath),
+	)
+	argsFile := filepath.Join(bc.fs.BuildFilesDir(), "d8.args")
+	if err := writeArgsFile(argsFile, args); err != nil {
+		return "", err
+	}
+	return argsFile, nil
 }
 
 func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {

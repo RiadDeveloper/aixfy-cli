@@ -1100,6 +1100,278 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	}
 	xtendDaemonCmd.AddCommand(xtendDaemonStartCmd, xtendDaemonStopCmd, xtendDaemonStatusCmd)
 
+	// Javac daemon commands — the warm-JVM javac compiler (see
+	// javac_daemon.go). Same shape as kotlin-daemon /
+	// xtend-daemon: the daemon starts itself on the first Java
+	// build, exits by itself after 600s idle, and never breaks a
+	// build when it is unavailable. These three subcommands are
+	// the manual controls: start it and warm it up (the app
+	// calls this at launch, so the first build compiles warm),
+	// stop it now (the app calls this when it exits), or check
+	// whether it is alive.
+	var javacDaemonCmd = &cobra.Command{
+		Use:   "javac-daemon",
+		Short: "Manage the warm javac compiler daemon.",
+		Long:  "The javac daemon keeps one JVM hot across builds so both javac passes (pre-pass and annotation processor) run in ~100ms instead of ~1.5s cold each. It starts itself on the first Java build, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to cold javac).",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			_ = cmd.Help()
+		},
+	}
+	var javacDaemonStartCmd = &cobra.Command{
+		Use:   "start",
+		Short: "Start the warm javac compiler daemon and warm it up.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			jar, err := lib.DaemonToolsJar()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			bc := NewBuildCommand(fs, lgr, lib)
+			major, err := bc.getJavaMajorVersionE()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			// The daemon is spawned with this project's env
+			// (see javacDaemonEnvForStart): the processor pass
+			// reads it from the daemon JVM. When the env
+			// cannot be resolved here, start spawns with the
+			// partial env and the first build restarts the
+			// daemon once with the full one — correct, just
+			// one restart.
+			env, hash := javacDaemonEnvForStart(bc)
+			client := newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, env, hash)
+			started, _, err := client.start(nil, "")
+			if err != nil {
+				if started {
+					lgr.Err(fmt.Sprintf("javac daemon started, but the warmup failed: %v — the daemon is running cold; the first Java build will warm it up instead.", err))
+				} else {
+					lgr.Err(err.Error())
+				}
+				os.Exit(1)
+			}
+			if started {
+				lgr.Info("javac daemon started and warmed up — the first Java build now compiles warm.")
+			} else {
+				lgr.Info("javac daemon already running and warm.")
+			}
+		},
+	}
+	var javacDaemonStopCmd = &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the warm javac compiler daemon.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newJavacDaemonClient(fs, nil, nil, false, "", 0, "", nil, "")
+			if err := client.stop(); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lgr.Info("javac daemon stopped.")
+		},
+	}
+	var javacDaemonStatusCmd = &cobra.Command{
+		Use:   "status",
+		Short: "Show whether the warm javac compiler daemon is running.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			// Best-effort fingerprint inputs: when the compiler
+			// jar, java or project env cannot be resolved,
+			// status still reports the daemon's liveness and
+			// says the fingerprint is unknown instead of failing.
+			client := newJavacDaemonClient(fs, nil, nil, false, "", 0, "", nil, "")
+			if lib, err := services.NewLibService(fs, lgr); err == nil {
+				if jar, err := lib.DaemonToolsJar(); err == nil {
+					bc := NewBuildCommand(fs, lgr, lib)
+					if major, err := bc.getJavaMajorVersionE(); err == nil {
+						env, hash := javacDaemonEnvForStart(bc)
+						client = newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, env, hash)
+					}
+				}
+			}
+			st, listening, fpKnown, fpMatches, err := client.status()
+			if err != nil {
+				lgr.Info("javac daemon: not running.")
+				os.Exit(0)
+			}
+			started := time.Unix(st.StartedUnix, 0).Format("2006-01-02 15:04:05")
+			if !listening {
+				lgr.Info(fmt.Sprintf("javac daemon: recorded on port %d (pid %d, started %s) but not answering — it is stale; the next Java build restarts it.", st.Port, st.PID, started))
+				os.Exit(0)
+			}
+			fpNote := "unknown (could not check the compiler jar or project environment)"
+			if fpKnown {
+				if fpMatches {
+					fpNote = "matches the current compiler jar and project environment"
+				} else {
+					fpNote = "does NOT match the current compiler jar or project environment — the next Java build restarts the daemon"
+				}
+			}
+			lgr.Info(fmt.Sprintf("javac daemon: listening on 127.0.0.1:%d (pid %d, started %s). Compiler fingerprint: %s.", st.Port, st.PID, started, fpNote))
+		},
+	}
+	javacDaemonCmd.AddCommand(javacDaemonStartCmd, javacDaemonStopCmd, javacDaemonStatusCmd)
+
+	// D8 daemon commands — the warm-JVM D8 dexer (see
+	// d8_daemon.go). Same shape as javac-daemon: the daemon
+	// starts itself on the first dex run, exits by itself after
+	// 600s idle, and never breaks a build when it is
+	// unavailable. These three subcommands are the manual
+	// controls: start it and warm it up (the app calls this at
+	// launch, so the first build dexes warm), stop it now (the
+	// app calls this when it exits), or check whether it is
+	// alive.
+	var d8DaemonCmd = &cobra.Command{
+		Use:   "d8-daemon",
+		Short: "Manage the warm D8 dexer daemon.",
+		Long:  "The D8 daemon keeps one JVM hot across builds so dex runs take ~100ms instead of ~1.3s cold. It starts itself on the first dex run, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold dex run).",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			_ = cmd.Help()
+		},
+	}
+	var d8DaemonStartCmd = &cobra.Command{
+		Use:   "start",
+		Short: "Start the warm D8 dexer daemon and warm it up.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			jar, err := lib.DaemonToolsJar()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			d8Jar, err := lib.R8Jar()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			bc := NewBuildCommand(fs, lgr, lib)
+			major, err := bc.getJavaMajorVersionE()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newD8DaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, d8Jar)
+			started, _, err := client.start(nil, "")
+			if err != nil {
+				if started {
+					lgr.Err(fmt.Sprintf("D8 daemon started, but the warmup failed: %v — the daemon is running cold; the first dex run will warm it up instead.", err))
+				} else {
+					lgr.Err(err.Error())
+				}
+				os.Exit(1)
+			}
+			if started {
+				lgr.Info("D8 daemon started and warmed up — the first dex run now runs warm.")
+			} else {
+				lgr.Info("D8 daemon already running and warm.")
+			}
+		},
+	}
+	var d8DaemonStopCmd = &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the warm D8 dexer daemon.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newD8DaemonClient(fs, nil, nil, false, "", 0, "", "")
+			if err := client.stop(); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lgr.Info("D8 daemon stopped.")
+		},
+	}
+	var d8DaemonStatusCmd = &cobra.Command{
+		Use:   "status",
+		Short: "Show whether the warm D8 dexer daemon is running.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			// Best-effort fingerprint inputs: when the compiler
+			// jars or java cannot be resolved, status still
+			// reports the daemon's liveness and says the
+			// fingerprint is unknown instead of failing.
+			client := newD8DaemonClient(fs, nil, nil, false, "", 0, "", "")
+			if lib, err := services.NewLibService(fs, lgr); err == nil {
+				if jar, err := lib.DaemonToolsJar(); err == nil {
+					if d8Jar, err := lib.R8Jar(); err == nil {
+						bc := NewBuildCommand(fs, lgr, lib)
+						if major, err := bc.getJavaMajorVersionE(); err == nil {
+							client = newD8DaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, d8Jar)
+						}
+					}
+				}
+			}
+			st, listening, fpKnown, fpMatches, err := client.status()
+			if err != nil {
+				lgr.Info("D8 daemon: not running.")
+				os.Exit(0)
+			}
+			started := time.Unix(st.StartedUnix, 0).Format("2006-01-02 15:04:05")
+			if !listening {
+				lgr.Info(fmt.Sprintf("D8 daemon: recorded on port %d (pid %d, started %s) but not answering — it is stale; the next dex run restarts it.", st.Port, st.PID, started))
+				os.Exit(0)
+			}
+			fpNote := "unknown (could not check the compiler jars)"
+			if fpKnown {
+				if fpMatches {
+					fpNote = "matches the current compiler jars"
+				} else {
+					fpNote = "does NOT match the current compiler jars — the next dex run restarts the daemon"
+				}
+			}
+			lgr.Info(fmt.Sprintf("D8 daemon: listening on 127.0.0.1:%d (pid %d, started %s). Compiler fingerprint: %s.", st.Port, st.PID, started, fpNote))
+		},
+	}
+	d8DaemonCmd.AddCommand(d8DaemonStartCmd, d8DaemonStopCmd, d8DaemonStatusCmd)
+
 	// Create Command
 	var packageOpt string
 	var languageOpt string
@@ -2139,12 +2411,14 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	jetifyCmd.GroupID = "tooling"
 	kotlinDaemonCmd.GroupID = "tooling"
 	xtendDaemonCmd.GroupID = "tooling"
+	javacDaemonCmd.GroupID = "tooling"
+	d8DaemonCmd.GroupID = "tooling"
 	migrateCmd.GroupID = "tooling"
 	copyCmd.GroupID = "tooling"
 	upgradeCmd.GroupID = "system"
 	uninstallCmd.GroupID = "system"
 	versionCmd.GroupID = "system"
-	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd, xtendDaemonCmd)
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

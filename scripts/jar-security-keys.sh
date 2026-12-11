@@ -207,7 +207,7 @@ jarsec_generate_token_secret() {
 jarsec_mint_token() {
   local jar_id="$1"
   case "$jar_id" in
-    processor|desugar|relocator|gradle-package|kotlin-driver|xtend-driver) ;;
+    processor|desugar|relocator|gradle-package|kotlin-driver|xtend-driver|javac-daemon|d8-daemon) ;;
     *) echo "jarsec_mint_token: unknown jar-id '$jar_id'" >&2; return 1 ;;
   esac
   jarsec_check_keys || return 1

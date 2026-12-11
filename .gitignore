@@ -108,6 +108,7 @@ pkg/jarsecurity/keys.go
 # Jar security (docs/jar-security.md): generated HMAC key material —
 # never commit. Regenerated on every jar rebuild.
 **/TokenSecret.kt
+**/TokenSecret.java
 
 # Jar security: the signed tools manifest is install state
 # (installed by `aixfy upgrade`, generated locally for a dev checkout),
