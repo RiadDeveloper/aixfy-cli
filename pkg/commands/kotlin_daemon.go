@@ -227,12 +227,26 @@ func kotlinDaemonLogPath(fs *services.FileService) string {
 // fingerprint identifies the exact compiler the daemon runs: the
 // SHA-256 of the AixfyC jar plus the Java major version. A rebuilt
 // jar or a JDK change restarts the daemon — a stale daemon can
-// never serve a build with mismatched compiler jars. The hash costs
-// one read of the ~70 MB jar per Kotlin build when the daemon is
-// enabled; that is ~0.2s against the ~15s a cold kotlinc costs.
+// never serve a build with mismatched compiler jars. The hash is
+// cached in the daemon dir (fingerprint.json), keyed by the jar's
+// path + size + mtime + Java major: the jar is a tool file that
+// only changes on upgrade, so re-hashing ~70 MB on every Kotlin
+// build (measured ~0.2s warm / ~0.5s cold cache in the sandbox,
+// seconds on phone flash) is pure waste. A cache miss — or a
+// corrupt/unreadable cache file — just re-hashes; a failed cache
+// write is ignored, never a build failure. Same documented
+// residual hole as the fingerprint/jar-scan caches: a jar whose
+// content changes with preserved size+mtime is missed — but the
+// jar is replaced by upgrade (new mtime), never edited in place.
 func (c *kotlinDaemonClient) fingerprint() (string, error) {
 	if c.aixfycJar == "" {
 		return "", fmt.Errorf("no Kotlin compiler jar known")
+	}
+	stat, statErr := os.Stat(c.aixfycJar)
+	if statErr == nil {
+		if fp, ok := c.readFingerprintCache(c.aixfycJar, stat.Size(), stat.ModTime().UnixNano(), c.javaMajor); ok {
+			return fp, nil
+		}
 	}
 	f, err := os.Open(c.aixfycJar)
 	if err != nil {
@@ -243,7 +257,62 @@ func (c *kotlinDaemonClient) fingerprint() (string, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return "", fmt.Errorf("cannot hash the Kotlin compiler jar for the daemon fingerprint: %w", err)
 	}
-	return hex.EncodeToString(h.Sum(nil)) + "/java" + strconv.Itoa(c.javaMajor), nil
+	fp := hex.EncodeToString(h.Sum(nil)) + "/java" + strconv.Itoa(c.javaMajor)
+	if statErr == nil {
+		c.writeFingerprintCache(c.aixfycJar, stat.Size(), stat.ModTime().UnixNano(), c.javaMajor, fp)
+	}
+	return fp, nil
+}
+
+// kotlinDaemonFingerprintCache is the on-disk fingerprint memo
+// (see fingerprint): one entry, beside the daemon state file.
+type kotlinDaemonFingerprintCache struct {
+	JarPath    string `json:"jarPath"`
+	Size       int64  `json:"size"`
+	MtimeNanos int64  `json:"mtimeNanos"`
+	JavaMajor  int    `json:"javaMajor"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (c *kotlinDaemonClient) fingerprintCacheFile() string {
+	return filepath.Join(c.dir(), "fingerprint.json")
+}
+
+func (c *kotlinDaemonClient) readFingerprintCache(jarPath string, size, mtimeNanos int64, javaMajor int) (string, bool) {
+	raw, err := os.ReadFile(c.fingerprintCacheFile())
+	if err != nil {
+		return "", false
+	}
+	var cache kotlinDaemonFingerprintCache
+	if err := json.Unmarshal(raw, &cache); err != nil {
+		return "", false
+	}
+	if cache.JarPath != jarPath || cache.Size != size || cache.MtimeNanos != mtimeNanos || cache.JavaMajor != javaMajor || cache.Fingerprint == "" {
+		return "", false
+	}
+	return cache.Fingerprint, true
+}
+
+func (c *kotlinDaemonClient) writeFingerprintCache(jarPath string, size, mtimeNanos int64, javaMajor int, fp string) {
+	cache := kotlinDaemonFingerprintCache{
+		JarPath:     jarPath,
+		Size:        size,
+		MtimeNanos:  mtimeNanos,
+		JavaMajor:   javaMajor,
+		Fingerprint: fp,
+	}
+	raw, err := json.Marshal(cache)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		return
+	}
+	tmp := c.fingerprintCacheFile() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, c.fingerprintCacheFile())
 }
 
 func (c *kotlinDaemonClient) readState() (*kotlinDaemonState, error) {

@@ -190,6 +190,52 @@ func TestKotlinDaemonEnabled(t *testing.T) {
 	}
 }
 
+func TestKotlinDaemonFingerprintCached(t *testing.T) {
+	c, dir := testDaemonClient(t)
+	fp1, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The cache file must exist after the first hash.
+	if _, err := os.Stat(c.fingerprintCacheFile()); err != nil {
+		t.Fatalf("fingerprint cache file not written: %v", err)
+	}
+	// A corrupt cache file must fall back to re-hashing, not fail.
+	if err := os.WriteFile(c.fingerprintCacheFile(), []byte("{not json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fp2, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp1 != fp2 {
+		t.Error("corrupt cache must fall back to re-hashing the same jar")
+	}
+	// The second call must come from the cache: same-size
+	// different bytes with the mtime restored return the cached
+	// fingerprint — the documented hole (same as the
+	// fingerprint/jar-scan caches): a jar whose content changes
+	// with preserved size+mtime is missed.
+	jar := filepath.Join(dir, "fake-aixfyc.jar")
+	st, err := os.Stat(jar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jar, []byte("FAKE jar bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jar, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	fp3, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp1 != fp3 {
+		t.Error("fingerprint must come from the cache when size+mtime are unchanged")
+	}
+}
+
 func TestKotlinDaemonFingerprintChangesWithJar(t *testing.T) {
 	c, dir := testDaemonClient(t)
 	fp1, err := c.fingerprint()
