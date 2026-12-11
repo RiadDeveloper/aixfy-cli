@@ -5026,7 +5026,8 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 
 	// Write rules to a temporary rules file
 	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "r8-rules.pro")
-	if err := os.WriteFile(tempRulesFile, []byte(strings.Join(rules, "\n")), 0644); err != nil {
+	rulesBytes := []byte(strings.Join(rules, "\n"))
+	if err := os.WriteFile(tempRulesFile, rulesBytes, 0644); err != nil {
 		return err
 	}
 	// The effective rules file is KEPT, not deleted: it is the
@@ -5083,6 +5084,28 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	}
 	// Kept next to the rules file: the exact R8 invocation, so a
 	// shrinker failure can be reproduced by hand.
+
+	// T1: R8 output cache (see r8_cache.go). The key covers
+	// everything that can change the shrunk bytes; a hit installs
+	// the cached shrunk jar + mapping and skips the R8 run, the
+	// Kotlin-module restore and the debug strip entirely. A key
+	// that cannot be computed disables the cache for this build
+	// (R8 runs as before) — never a build failure. A hit replays
+	// the Kotlin metadata-loss warning against the installed jar
+	// and the pre-shrink snapshot above, so it warns exactly like
+	// a full run would.
+	cacheKey := ""
+	if key, err := bc.computeR8CacheKey(artJarPath, rulesBytes, r8Jar, androidJar, libraryJars, bc.r8CacheJDKString()); err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("R8 cache disabled for this build (%v) — running R8", err))
+	} else {
+		cacheKey = key
+		hitT0 := time.Now()
+		if bc.tryR8CacheHit(cacheKey, artJarPath, mappingPath) {
+			bc.profile("r8 run", hitT0)
+			bc.warnIfShrinkerLostKotlinMetadata(artJarPath, snap, "R8")
+			return nil
+		}
+	}
 
 	args := r8JavaArgs(r8Jar, argsFile)
 
@@ -5180,6 +5203,13 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// say so loudly instead of shipping the green build the
 	// pre-shrink strip log just promised.
 	bc.warnIfShrinkerLostKotlinMetadata(artJarPath, snap, "R8")
+	// T1: persist the finished output (final jar bytes + mapping)
+	// under the cache key for the next unchanged rebuild.
+	// Best-effort: a store failure only costs the next build a
+	// re-run of R8.
+	if cacheKey != "" {
+		bc.storeR8CacheResult(cacheKey, artJarPath, mappingPath)
+	}
 	return nil
 }
 
