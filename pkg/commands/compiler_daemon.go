@@ -163,10 +163,9 @@ func isTimeoutError(err error) bool {
 // jarsecurity jar-id the per-request tokens are minted for;
 // MainClass is the daemon server's main class inside JarPath.
 // SpawnExtraArgs are the extra JVM args the daemon spawn needs
-// beyond the shared ones (Kotlin's --add-opens; Xtend needs
-// none — and neither tool gets TieredStopAtLevel=1: the daemon's
-// whole point is a warm JVM, and capping the JIT would keep it
-// permanently slow). TempDir resolves the temp dir the daemon
+// beyond the shared ones (Kotlin's TieredStopAtLevel=1 cap +
+// --add-opens — the cap is measured, see kotlin_daemon.go;
+// Xtend needs none). TempDir resolves the temp dir the daemon
 // JVM may write into (pinned, never the JVM default — see
 // compilerTempDir). WarmupArgs builds the tool's warmup compile
 // (a trivial source + args file under the daemon's warmup dir)
@@ -886,9 +885,9 @@ func (c *compilerDaemonClient) spawnDaemon(fp string) error {
 	}
 	javaArgs := []string{"-Dfile.encoding=UTF-8", "-Djava.io.tmpdir=" + tmpDir}
 	// The daemon runs the compiler in-process, so it needs the
-	// same --add-opens the cold spawn gets — but NOT
-	// TieredStopAtLevel=1: the daemon's whole point is a warm JVM,
-	// and capping the JIT would keep it permanently slow.
+	// same extra JVM args the cold spawn gets (Kotlin:
+	// --add-opens + the TieredStopAtLevel=1 JIT cap, measured
+	// faster per warm compile — see kotlin_daemon.go).
 	if extra := c.tool.SpawnExtraArgs; extra != nil {
 		javaArgs = append(javaArgs, extra(c.javaMajor)...)
 	}

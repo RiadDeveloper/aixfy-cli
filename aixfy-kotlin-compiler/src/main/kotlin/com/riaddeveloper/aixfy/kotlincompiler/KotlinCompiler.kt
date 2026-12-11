@@ -117,6 +117,17 @@ object KotlinCompiler {
             classpath = args.classpath.joinToString(File.pathSeparator)
             jvmTarget = args.jvmTarget
             noStdlib = true
+            // AixfyC only ever compiles .kt sources (the source
+            // collection above filters to .kt), so the default
+            // scripting plugin can never contribute anything —
+            // but the compiler still tries to load it on every
+            // exec, fails (the scripting jars are not in this
+            // fat jar), and prints an "Exception on loading
+            // scripting plugin" error line per stage. Disabling
+            // it removes that dead load attempt and the noise;
+            // class and stub output are byte-identical with it
+            // on or off (T3 harness, KtBasic).
+            disableDefaultScriptingPlugin = true
             freeArgs = sourceFiles.map { it.absolutePath }
             // Tell the compiler which Kotlin language version to target.
             // Engine (2.4.21) accepts language versions 2.0–2.4
@@ -184,47 +195,16 @@ object KotlinCompiler {
             }
         }
 
-        // Message collector to route messages to AixfyLogger
-        val msgCollector = object : MessageCollector {
-            private var hasErrors = false
-            override fun clear() { hasErrors = false }
-            override fun hasErrors() = hasErrors
-            override fun report(
-                severity: CompilerMessageSeverity,
-                message: String,
-                location: CompilerMessageSourceLocation?,
-            ) {
-                val loc = location?.let { " (${it.path}:${it.line}:${it.column})" } ?: ""
-                val full = "$message$loc"
-                when (severity) {
-                    CompilerMessageSeverity.ERROR, CompilerMessageSeverity.EXCEPTION -> {
-                        hasErrors = true
-                        AixfyLogger.err(full)
-                    }
-                    CompilerMessageSeverity.WARNING, CompilerMessageSeverity.STRONG_WARNING -> {
-                        AixfyLogger.warn(full)
-                    }
-                    CompilerMessageSeverity.INFO -> AixfyLogger.info(full)
-                    else -> AixfyLogger.dbg(full)
-                }
-            }
-        }
-
-        val compiler = K2JVMCompiler()
-
         if (args.kaptClasspath.isNotEmpty()) {
-            AixfyLogger.dbg("Invoking K2JVMCompiler programmatically (Stage 1: Kapt)")
-            val exitCode1 = compiler.exec(msgCollector, Services.EMPTY, compilerArguments)
-            if (exitCode1 != ExitCode.OK || msgCollector.hasErrors()) {
-                return CompileResult(success = false, exitCode = exitCode1.code)
-            }
-
-            // Stage 2: Compile class files without the Kapt plugin options
+            // Stage 2 arguments: compile class files without the
+            // Kapt plugin options. Same classpath, jvm-target and
+            // language/api versions as stage 1.
             val compileArguments = K2JVMCompilerArguments().apply {
                 destination = args.outputDir
                 classpath = args.classpath.joinToString(File.pathSeparator)
                 jvmTarget = args.jvmTarget
                 noStdlib = true
+                disableDefaultScriptingPlugin = true
                 freeArgs = sourceFiles.map { it.absolutePath }
                 if (targetLangVer != null) {
                     languageVersion = targetLangVer
@@ -233,20 +213,111 @@ object KotlinCompiler {
                 applyExtraFlags(this, args.extraFlags)
             }
 
-            AixfyLogger.dbg("Invoking K2JVMCompiler programmatically (Stage 2: Code Compilation)")
-            msgCollector.clear()
-            val exitCode2 = compiler.exec(msgCollector, Services.EMPTY, compileArguments)
+            // The two stages are independent: stage 1 (kapt,
+            // stubs only) writes the stub sources under the kapt
+            // dir, stage 2 (plain) writes the class files to the
+            // output dir; neither reads the other's output, and
+            // both read the same sources and classpath. They used
+            // to run back to back, so a warm daemon compile paid
+            // two full frontend analyses in series (~45% kapt
+            // stubs + ~55% codegen on KtBasic, T3 profile). Run
+            // them concurrently — each on its own K2JVMCompiler
+            // instance with its own buffering message collector —
+            // and replay the buffered messages stage 1 first, so
+            // the printed diagnostics and the exit-code choice
+            // are exactly what the sequential run produced (a
+            // stage-1 failure still wins and is reported first;
+            // stage 2's messages are then dropped, as they were
+            // when stage 2 never ran). Class and stub bytes are
+            // identical to the sequential run (T3 harness, 17
+            // parallel runs byte-compared; KtBasic pin).
+            AixfyLogger.dbg("Invoking K2JVMCompiler programmatically (Stage 1: Kapt + Stage 2: Code Compilation, in parallel)")
+            val kaptCollector = BufferingMessageCollector()
+            val codeCollector = BufferingMessageCollector()
+            var exitCode1: ExitCode? = null
+            var stage1Failure: Throwable? = null
+            val kaptThread = Thread {
+                try {
+                    exitCode1 = K2JVMCompiler().exec(kaptCollector, Services.EMPTY, compilerArguments)
+                } catch (t: Throwable) {
+                    stage1Failure = t
+                }
+            }
+            kaptThread.name = "aixfy-kapt-stubs"
+            kaptThread.start()
+            val exitCode2 = try {
+                K2JVMCompiler().exec(codeCollector, Services.EMPTY, compileArguments)
+            } catch (t: Throwable) {
+                kaptThread.join()
+                throw t
+            }
+            kaptThread.join()
+            stage1Failure?.let { throw it }
+            val kaptExit = exitCode1 ?: ExitCode.INTERNAL_ERROR
+            kaptCollector.replay()
+            if (kaptExit != ExitCode.OK || kaptCollector.hasErrors()) {
+                return CompileResult(success = false, exitCode = kaptExit.code)
+            }
+            codeCollector.replay()
             return CompileResult(
-                success = exitCode2 == ExitCode.OK && !msgCollector.hasErrors(),
+                success = exitCode2 == ExitCode.OK && !codeCollector.hasErrors(),
                 exitCode = exitCode2.code
             )
         } else {
             AixfyLogger.dbg("Invoking K2JVMCompiler programmatically")
-            val exitCode = compiler.exec(msgCollector, Services.EMPTY, compilerArguments)
+            val msgCollector = BufferingMessageCollector()
+            val exitCode = K2JVMCompiler().exec(msgCollector, Services.EMPTY, compilerArguments)
+            msgCollector.replay()
             return CompileResult(
                 success = exitCode == ExitCode.OK && !msgCollector.hasErrors(),
                 exitCode = exitCode.code
             )
+        }
+    }
+
+    /**
+     * A MessageCollector that buffers instead of printing, so the
+     * two parallel compile stages never interleave their
+     * diagnostics: each stage collects into its own instance and
+     * the caller replays them in stage order through AixfyLogger,
+     * with the same severity routing the direct collector used.
+     */
+    private class BufferingMessageCollector : MessageCollector {
+        private val messages = mutableListOf<Pair<CompilerMessageSeverity, String>>()
+        private var errors = false
+
+        override fun clear() {
+            messages.clear()
+            errors = false
+        }
+
+        override fun hasErrors() = errors
+
+        override fun report(
+            severity: CompilerMessageSeverity,
+            message: String,
+            location: CompilerMessageSourceLocation?,
+        ) {
+            if (severity == CompilerMessageSeverity.ERROR ||
+                severity == CompilerMessageSeverity.EXCEPTION
+            ) {
+                errors = true
+            }
+            val loc = location?.let { " (${it.path}:${it.line}:${it.column})" } ?: ""
+            messages.add(severity to "$message$loc")
+        }
+
+        fun replay() {
+            for ((severity, full) in messages) {
+                when (severity) {
+                    CompilerMessageSeverity.ERROR, CompilerMessageSeverity.EXCEPTION ->
+                        AixfyLogger.err(full)
+                    CompilerMessageSeverity.WARNING, CompilerMessageSeverity.STRONG_WARNING ->
+                        AixfyLogger.warn(full)
+                    CompilerMessageSeverity.INFO -> AixfyLogger.info(full)
+                    else -> AixfyLogger.dbg(full)
+                }
+            }
         }
     }
 

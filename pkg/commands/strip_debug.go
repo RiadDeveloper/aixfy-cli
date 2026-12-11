@@ -67,6 +67,31 @@ func (bc *BuildCommand) refOnlyHasKotlinReflect() bool {
 // path, and nothing at all left to do on the ProGuard path.
 func (bc *BuildCommand) stripKotlinMetadata(jarPath string) error {
 	defer bc.profile("strip kotlin metadata", time.Now())
+	// T3: the meta-only strip is a pure function of the merged
+	// jar bytes + the ref-only jars + the strip tool itself, and
+	// it costs a cold JVM spawn plus an ASM rewrite of every
+	// Kotlin class (~500-800ms sandbox on KtBasic) on EVERY
+	// Kotlin shrinker build — including unchanged rebuilds where
+	// the R8 cache then hits and the strip was the only real
+	// work left in that stretch. Cache the stripped jar in the
+	// shared cache (strip_cache.go); a hit installs it and
+	// replays the tool's log lines, a miss runs the tool exactly
+	// as before and stores the result. Any cache failure is a
+	// miss, never a build failure.
+	if key, err := bc.computeStripCacheKey(jarPath, bc.r8CacheJDKString()); err == nil {
+		if bc.tryStripCacheHit(key, jarPath) {
+			return nil
+		}
+		var lines []string
+		err := bc.runStripToolWithLog(jarPath, func(line string) {
+			lines = append(lines, line)
+			bc.logLine(line)
+		}, "meta-only")
+		if err == nil {
+			bc.storeStripCacheResult(key, jarPath, lines)
+		}
+		return err
+	}
 	return bc.runStripTool(jarPath, "meta-only")
 }
 
@@ -92,6 +117,13 @@ func (bc *BuildCommand) stripDebugAttributes(jarPath string) error {
 }
 
 func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error {
+	return bc.runStripToolWithLog(jarPath, bc.logLine, extraArgs...)
+}
+
+// runStripToolWithLog is runStripTool with the tool's output
+// routed through logFn (the strip cache captures the lines on a
+// miss so a hit can replay them verbatim).
+func (bc *BuildCommand) runStripToolWithLog(jarPath string, logFn func(string), extraArgs ...string) error {
 	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.11.1.jar")
 	if err != nil {
 		return fmt.Errorf("failed to locate asm-9.11.1.jar (needed by shrunk-jar stripping): %w", err)
@@ -121,7 +153,7 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 			if err := bc.verifyStripDebugClasses(classDir); err != nil {
 				return err
 			}
-			pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+			pr := &utils.ProcessRunner{LogCallback: logFn}
 			cp := asmJar + string(filepath.ListSeparator) + classDir
 			args := append(fastJVMArgs(),
 				"-cp", cp,
@@ -153,7 +185,7 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 	}
 	defer os.Remove(javaFile)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: logFn}
 	args := append(fastJVMArgs(),
 		"-cp", asmJar,
 		javaFile,

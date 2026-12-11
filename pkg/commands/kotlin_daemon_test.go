@@ -424,6 +424,26 @@ func TestKotlinDaemonAddOpensArgs(t *testing.T) {
 	}
 }
 
+// TestKotlinDaemonSpawnArgsTieredCap pins the T3 JIT cap: the
+// daemon spawn carries -XX:TieredStopAtLevel=1 (measured faster
+// per warm compile than full tiered — the C2 threads steal cores
+// from the short compile runs) plus the --add-opens set.
+func TestKotlinDaemonSpawnArgsTieredCap(t *testing.T) {
+	args := kotlinDaemonTool.SpawnExtraArgs(17)
+	if len(args) == 0 || args[0] != "-XX:TieredStopAtLevel=1" {
+		t.Fatalf("daemon spawn args must start with the TieredStopAtLevel=1 cap, got %v", args)
+	}
+	opens := 0
+	for _, a := range args[1:] {
+		if strings.HasPrefix(a, "--add-opens=") {
+			opens++
+		}
+	}
+	if opens != 11 {
+		t.Fatalf("daemon spawn args must carry the 11 --add-opens after the cap, got %d: %v", opens, args)
+	}
+}
+
 // daemonNeedsStart is the pre-announcement for a daemon start:
 // no daemon at all, or a recorded one that does not answer, means
 // a start is coming — the build says so BEFORE the ~20s wait

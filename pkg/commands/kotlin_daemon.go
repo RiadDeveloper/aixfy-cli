@@ -78,7 +78,16 @@ var kotlinDaemonTool = compilerDaemonTool{
 	TokenJarID: jarsecurity.JarIDKotlinDriver,
 	MainClass:  "com.riaddeveloper.aixfy.kotlincompiler.AixfyDaemonKt",
 	SpawnExtraArgs: func(javaMajor int) []string {
-		return kotlinCompilerAddOpensArgs(javaMajor)
+		// TieredStopAtLevel=1 (fastJVMArgs), the same JIT cap
+		// every cold compiler spawn gets: a warm daemon compile
+		// is two short frontend+backend runs, and the C2
+		// compiler threads steal cores from them — measured
+		// (T3 harness, KtBasic, 12 rounds) the full-tiered
+		// daemon JVM compiles ~1.5-2x slower per request than
+		// the C1-capped one, with no crossover inside the
+		// daemon's 25-compile cap. Output bytes are identical
+		// either way (the cold path has always run capped).
+		return append(fastJVMArgs(), kotlinCompilerAddOpensArgs(javaMajor)...)
 	},
 	TempDir: func(fs *services.FileService) (string, error) {
 		return kotlinTempDir(fs)
