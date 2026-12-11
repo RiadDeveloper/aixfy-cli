@@ -51,6 +51,7 @@ import (
 
 	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // kotlinDaemonIdleSeconds / maxCompiles / maxLifetimeSeconds are the
@@ -372,6 +373,10 @@ func (c *kotlinDaemonClient) compile(argsFile string) (served bool, started bool
 			if reqErr == nil {
 				c.feedOutput(output)
 				if code == 0 {
+					// A served compile warms the daemon: a later
+					// `kotlin-daemon start` must not pay for a
+					// second warmup compile (S2).
+					c.markWarm(st)
 					return true, started, nil
 				}
 				return true, started, fmt.Errorf("Kotlin compile failed (exit %d) — see the compiler errors above", code)
@@ -545,6 +550,165 @@ func (c *kotlinDaemonClient) daemonNeedsStart() bool {
 	}
 	conn.Close()
 	return false
+}
+
+// kotlinDaemonWarmState is the warm marker (warm.json): a daemon
+// instance is warm when a compile — a real build's, or start's
+// warmup — has loaded the compiler in it. The marker names the
+// instance (nonce + fingerprint), so a restarted daemon is never
+// mistaken for a warm one.
+type kotlinDaemonWarmState struct {
+	Nonce       string `json:"nonce"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (c *kotlinDaemonClient) warmFile() string {
+	return filepath.Join(c.dir(), "warm.json")
+}
+
+func (c *kotlinDaemonClient) warmupDir() string {
+	return filepath.Join(c.dir(), "warmup")
+}
+
+// isWarm reports whether the daemon recorded in st has already
+// served a compile (and so has the compiler loaded).
+func (c *kotlinDaemonClient) isWarm(st *kotlinDaemonState) bool {
+	if st == nil {
+		return false
+	}
+	raw, err := os.ReadFile(c.warmFile())
+	if err != nil {
+		return false
+	}
+	var w kotlinDaemonWarmState
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return false
+	}
+	return w.Nonce == st.Nonce && w.Fingerprint == st.Fingerprint
+}
+
+// markWarm records that the daemon in st has served a compile.
+// Best-effort: a failed write just means the next start pays for
+// a warmup compile it did not need.
+func (c *kotlinDaemonClient) markWarm(st *kotlinDaemonState) {
+	if st == nil {
+		return
+	}
+	raw, err := json.Marshal(kotlinDaemonWarmState{Nonce: st.Nonce, Fingerprint: st.Fingerprint})
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		return
+	}
+	tmp := c.warmFile() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, c.warmFile())
+}
+
+// kotlinDaemonWarmupSource is the trivial class the start warmup
+// compiles: it resolves kotlin.Any (so the stdlib must be on the
+// warmup classpath) and nothing else, so the compile loads the
+// compiler frontend + backend without doing real work.
+const kotlinDaemonWarmupSource = "class Warmup\n"
+
+// start ensures the daemon is running and warm (S2): it starts
+// the JVM when needed, then runs one trivial warmup compile so
+// the compiler classes are loaded — the first real COMPILE after
+// start is warm (~2-4s) instead of cold (~20s JVM start +
+// compiler load on the phone). The app calls this at launch; a
+// build's first compile otherwise pays the cold cost every
+// session. Returns (started, warm, err): started reports whether
+// this call started the JVM; warm reports whether the daemon is
+// warm now. A daemon that is up but whose warmup failed returns
+// warm=false with the warmup error — the daemon still serves
+// builds, its first real compile just warms it instead. A second
+// start on an already-warm daemon is a no-op (no second warmup
+// compile, no compile counted against the daemon's budget).
+// classpath/kaptClasspath are the warmup compile's classpath
+// (the Kotlin stdlib) and kapt classpath (the processor jar) —
+// resolved by the caller, like the real build's.
+func (c *kotlinDaemonClient) start(classpath []string, kaptClasspath string) (started bool, warm bool, err error) {
+	fp, err := c.fingerprint()
+	if err != nil {
+		return false, false, fmt.Errorf("cannot start the Kotlin daemon: %w", err)
+	}
+	if st, err := c.readState(); err == nil && st.Fingerprint == fp {
+		if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), kotlinDaemonDialTimeout); err == nil {
+			conn.Close()
+			if c.isWarm(st) {
+				return false, true, nil
+			}
+		}
+	}
+	started, err = c.ensureRunning(fp)
+	if err != nil {
+		return false, false, err
+	}
+	if err := c.warmup(classpath, kaptClasspath); err != nil {
+		return started, false, err
+	}
+	return started, true, nil
+}
+
+// warmup runs one trivial compile against the running daemon so
+// its compiler classes load. The caller must have ensured the
+// daemon is running (start does).
+func (c *kotlinDaemonClient) warmup(classpath []string, kaptClasspath string) error {
+	fp, err := c.fingerprint()
+	if err != nil {
+		return fmt.Errorf("cannot warm up the Kotlin daemon: %w", err)
+	}
+	st, err := c.readState()
+	if err != nil {
+		return fmt.Errorf("cannot warm up the Kotlin daemon: no daemon state: %w", err)
+	}
+	if st.Fingerprint != fp {
+		return fmt.Errorf("cannot warm up the Kotlin daemon: the running daemon does not match the current compiler jar")
+	}
+	if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), kotlinDaemonDialTimeout); err != nil {
+		return fmt.Errorf("cannot warm up the Kotlin daemon: it is not listening on port %d: %w", st.Port, err)
+	} else {
+		conn.Close()
+	}
+	dir := c.warmupDir()
+	if err := os.MkdirAll(filepath.Join(dir, "classes"), 0755); err != nil {
+		return fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "kapt"), 0755); err != nil {
+		return fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
+	}
+	srcPath := filepath.Join(dir, "Warmup.kt")
+	if err := os.WriteFile(srcPath, []byte(kotlinDaemonWarmupSource), 0644); err != nil {
+		return fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
+	}
+	argsFile := filepath.Join(dir, "kotlinc.args")
+	args := []string{
+		"--out", getShortPath(filepath.Join(dir, "classes")),
+		"--cp", strings.Join(shortPaths(classpath), getCpSeparator()),
+		"--kapt-cp", getShortPath(kaptClasspath),
+		"--kapt-out", getShortPath(filepath.Join(dir, "kapt")),
+		"--jvm-target", "1.8",
+		"--kotlin-ver", utils.DefaultKtVersion,
+		"--src", getShortPath(srcPath),
+	}
+	if err := writeArgsFile(argsFile, args); err != nil {
+		return fmt.Errorf("cannot write the warmup args file %s: %w", argsFile, err)
+	}
+	// The first compile loads the compiler: give it the
+	// first-compile budget, not the warm one.
+	code, output, reqErr := c.compileRequest(st.Port, argsFile, kotlinDaemonCompileTimeoutFirst)
+	if reqErr != nil {
+		return fmt.Errorf("warmup compile did not answer: %w", reqErr)
+	}
+	if code != 0 {
+		c.feedOutput(output)
+		return fmt.Errorf("warmup compile failed (exit %d) — see the compiler errors above", code)
+	}
+	c.markWarm(st)
+	return nil
 }
 
 // ensureRunning starts the daemon when no live one matches the

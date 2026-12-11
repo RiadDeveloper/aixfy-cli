@@ -461,3 +461,131 @@ func TestKotlinDaemonNeedsStart(t *testing.T) {
 		t.Error("a recorded daemon that does not answer must mean a start is needed")
 	}
 }
+
+// S2: start() warms a running-but-cold fake daemon with one warmup
+// COMPILE, records the warm marker, and a second start() is a
+// no-op (no second COMPILE).
+func TestKotlinDaemonStartWarmsFakeDaemon(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, lines := fakeDaemon(t, "", "")
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":%q,"startedUnix":1700000000}`, port, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	countCompiles := func() int {
+		n := 0
+		for _, l := range *lines {
+			if l == "COMPILE" {
+				n++
+			}
+		}
+		return n
+	}
+	started, warm, err := c.start(nil, "")
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if started {
+		t.Error("start must not report a JVM start when the daemon was already running")
+	}
+	if !warm {
+		t.Fatal("start must warm a running-but-cold daemon")
+	}
+	if countCompiles() != 1 {
+		t.Fatalf("start must send exactly one warmup COMPILE, got %d", countCompiles())
+	}
+	argsLine := ""
+	for _, l := range *lines {
+		if strings.HasPrefix(l, "ARGS ") {
+			argsLine = l
+		}
+	}
+	if !strings.Contains(argsLine, "warmup") || !strings.HasSuffix(argsLine, "kotlinc.args") {
+		t.Errorf("warmup ARGS must point at the warmup args file, got %q", argsLine)
+	}
+	if _, err := os.Stat(c.warmFile()); err != nil {
+		t.Fatalf("warm marker missing after start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(c.warmupDir(), "Warmup.kt")); err != nil {
+		t.Fatalf("warmup source missing: %v", err)
+	}
+	started, warm, err = c.start(nil, "")
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	if started || !warm {
+		t.Errorf("second start = started=%v warm=%v, want started=false warm=true", started, warm)
+	}
+	if countCompiles() != 1 {
+		t.Fatalf("second start must not send another COMPILE, got %d total", countCompiles())
+	}
+}
+
+// S2: a real build compile marks the daemon warm, so a later
+// start() finds it warm without a warmup COMPILE.
+func TestKotlinDaemonCompileMarksWarm(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, lines := fakeDaemon(t, "", "")
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":%q,"startedUnix":1700000000}`, port, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	served, _, err := c.compile("/tmp/fake.args")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if !served {
+		t.Fatal("fake daemon should have served the compile")
+	}
+	if _, err := os.Stat(c.warmFile()); err != nil {
+		t.Fatalf("warm marker missing after a served compile: %v", err)
+	}
+	started, warm, err := c.start(nil, "")
+	if err != nil {
+		t.Fatalf("start after a served compile: %v", err)
+	}
+	if started || !warm {
+		t.Errorf("start after a served compile = started=%v warm=%v, want started=false warm=true", started, warm)
+	}
+	compiles := 0
+	for _, l := range *lines {
+		if l == "COMPILE" {
+			compiles++
+		}
+	}
+	if compiles != 1 {
+		t.Fatalf("start must not send a warmup COMPILE after a served compile, got %d total", compiles)
+	}
+}
+
+// S2: start() with no daemon running and no JVM to spawn fails
+// fast instead of hanging on the 60s start timeout.
+func TestKotlinDaemonStartFailsWithNoDaemon(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	c.javaExe = "nonexistent-java-binary-xyz"
+	_, _, err := c.start(nil, "")
+	if err == nil {
+		t.Fatal("start with no daemon and no JVM must fail, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot start the Kotlin daemon JVM") {
+		t.Errorf("start error = %v, want the JVM spawn failure", err)
+	}
+}

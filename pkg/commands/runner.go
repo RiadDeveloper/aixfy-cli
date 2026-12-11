@@ -826,17 +826,74 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	// Kotlin daemon commands — the warm-JVM Kotlin compiler
 	// (see kotlin_daemon.go). The daemon starts itself on the
-	// first Kotlin build, exits by itself after 120s idle, and
-	// never breaks a build when it is unavailable. These two
-	// subcommands are the manual controls: stop it now (the app
-	// calls this when it exits), or check whether it is alive.
+	// first Kotlin build, exits by itself after 600s idle, and
+	// never breaks a build when it is unavailable. These three
+	// subcommands are the manual controls: start it and warm it
+	// up (the app calls this at launch, so the first build
+	// compiles warm), stop it now (the app calls this when it
+	// exits), or check whether it is alive.
 	var kotlinDaemonCmd = &cobra.Command{
 		Use:   "kotlin-daemon",
 		Short: "Manage the warm Kotlin compiler daemon.",
-		Long:  "The Kotlin daemon keeps one JVM hot across builds so Kotlin compiles in ~1-2s instead of ~17s cold. It starts itself on the first Kotlin build, exits by itself after 120s idle, and never breaks a build when it is unavailable (the build falls back to a cold compile).",
+		Long:  "The Kotlin daemon keeps one JVM hot across builds so Kotlin compiles in ~1-2s instead of ~17s cold. It starts itself on the first Kotlin build, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold compile).",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			_ = cmd.Help()
+		},
+	}
+	var kotlinDaemonStartCmd = &cobra.Command{
+		Use:   "start",
+		Short: "Start the warm Kotlin compiler daemon and warm it up.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			jar, err := lib.AixfycJar()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			bc := NewBuildCommand(fs, lgr, lib)
+			major, err := bc.getJavaMajorVersionE()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newKotlinDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+			// The warmup compiles a trivial class: it still
+			// resolves kotlin.Any, so the stdlib goes on its
+			// classpath, and kapt runs stubs-only against the
+			// processor jar, like a real build. A resolution
+			// failure here is not fatal to starting — the
+			// warmup then reports the compiler's own error.
+			var stdlib []string
+			if jars, err := lib.KotlinRuntimeJars(utils.DefaultKtVersion); err == nil {
+				stdlib = jars
+			}
+			procJar, _ := lib.ProcessorJar()
+			started, _, err := client.start(stdlib, procJar)
+			if err != nil {
+				if started {
+					lgr.Err(fmt.Sprintf("Kotlin daemon started, but the warmup failed: %v — the daemon is running cold; the first Kotlin build will warm it up instead.", err))
+				} else {
+					lgr.Err(err.Error())
+				}
+				os.Exit(1)
+			}
+			if started {
+				lgr.Info("Kotlin daemon started and warmed up — the first Kotlin build now compiles warm.")
+			} else {
+				lgr.Info("Kotlin daemon already running and warm.")
+			}
 		},
 	}
 	var kotlinDaemonStopCmd = &cobra.Command{
@@ -903,7 +960,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			lgr.Info(fmt.Sprintf("Kotlin daemon: listening on 127.0.0.1:%d (pid %d, started %s). Compiler fingerprint: %s.", st.Port, st.PID, started, fpNote))
 		},
 	}
-	kotlinDaemonCmd.AddCommand(kotlinDaemonStopCmd, kotlinDaemonStatusCmd)
+	kotlinDaemonCmd.AddCommand(kotlinDaemonStartCmd, kotlinDaemonStopCmd, kotlinDaemonStatusCmd)
 
 	// Create Command
 	var packageOpt string
