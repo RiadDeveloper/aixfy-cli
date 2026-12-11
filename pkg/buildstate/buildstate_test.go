@@ -75,16 +75,22 @@ func TestFingerprintCoversLicenseAndEpoch(t *testing.T) {
 // from scratch, and a changed source file must still change the
 // fingerprint — the cache is keyed by size+mtime, so a normal edit
 // (new mtime) re-hashes. The cache file itself must exist after a
-// compute.
+// compute — at the SHARED location (S8), not under .AIXFY — and
+// must survive `aixfy clean` (removing .AIXFY) so the next build
+// still reuses the hashes.
 func TestFingerprintCacheReusesHashes(t *testing.T) {
 	fs, cfg := fingerprintTestFS(t)
 	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
 	if err != nil {
 		t.Fatalf("ComputeFingerprint: %v", err)
 	}
-	cachePath := filepath.Join(fs.BuildDir(), "fingerprint-cache.json")
+	cachePath := filepath.Join(cacheDir(fs), "fingerprint-cache.json")
 	if st, err := os.Stat(cachePath); err != nil || st.Size() == 0 {
-		t.Fatalf("fingerprint cache file missing or empty after compute: %v", err)
+		t.Fatalf("shared fingerprint cache file missing or empty after compute: %v", err)
+	}
+	// The old per-project location must NOT be written anymore.
+	if _, err := os.Stat(filepath.Join(fs.BuildDir(), "fingerprint-cache.json")); err == nil {
+		t.Fatal("fingerprint cache was written to the legacy per-project path instead of the shared one")
 	}
 	again, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
 	if err != nil {
@@ -92,6 +98,20 @@ func TestFingerprintCacheReusesHashes(t *testing.T) {
 	}
 	if again != base {
 		t.Fatal("second fingerprint differs from the first with no changes — the cache corrupted the value")
+	}
+	// `aixfy clean` wipes .AIXFY: the shared cache must survive it.
+	if err := os.RemoveAll(fs.DotAIXFYDir()); err != nil {
+		t.Fatalf("remove .AIXFY: %v", err)
+	}
+	afterClean, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after clean: %v", err)
+	}
+	if afterClean != base {
+		t.Fatal("fingerprint changed after `aixfy clean` with no input changes — the shared cache did not survive")
+	}
+	if st, err := os.Stat(cachePath); err != nil || st.Size() == 0 {
+		t.Fatalf("shared fingerprint cache file missing or empty after clean + recompute: %v", err)
 	}
 	srcPath := filepath.Join(fs.SrcDir(), "Foo.java")
 	if err := os.WriteFile(srcPath, []byte("class Foo { int x; }"), 0644); err != nil {

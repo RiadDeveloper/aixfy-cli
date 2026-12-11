@@ -93,19 +93,26 @@ func HashFile(path string) (int64, string, error) {
 
 // fingerprintCache remembers the content hash of files hashed for
 // the build fingerprint, keyed by absolute path with the file's
-// size + mtime. A build hashes ~300 MB of tool jars and runtime
-// trees on every invocation (1.4-2.8s on the sandbox); the
-// tool-tree files almost never change, so a metadata match reuses
-// the stored hash and only changed files are re-hashed. The
+// size + mtime. A cold build hashes hundreds of MB of tool jars
+// and runtime trees (1.4-2.8s on the sandbox before the S9 gates);
+// the tool-tree files almost never change, so a metadata match
+// reuses the stored hash and only changed files are re-hashed. The
 // residual hole is the usual one for metadata gating: a content
 // change that preserves both size and mtime is missed (the
 // fingerprint then stays unchanged and the build is skipped as up
-// to date). The cache lives per project in
-// .AIXFY/build/fingerprint-cache.json (wiped by `aixfy clean`)
-// and is best-effort: any load/save failure falls back to
-// hashing. It is deliberately NOT used for hashStagingDir — the
-// staging hash verifies the last build's output, so it must
-// always re-read the bytes.
+// to date). The cache lives SHARED in <install>/cache/
+// fingerprint-cache.json (S8) — next to the box indexes, outside
+// any project — so `aixfy clean` (which wipes .AIXFY) no longer
+// throws the cold-hash work away; the old per-project file is
+// read once as a migration source when the shared file is
+// missing. Entries are keyed by absolute path, so one file serves
+// every project on the install, and two installs never share
+// entries. The cache is best-effort: any load/save failure falls
+// back to hashing. It is deliberately NOT used for hashStagingDir
+// — the staging hash verifies the last build's output, so it must
+// always re-read the bytes. Two builds saving at once can lose
+// each other's new entries (last rename wins) — benign: the loser
+// just re-hashes next time.
 //
 // mu guards files: the fingerprint now hashes files in parallel
 // (hashFilesParallel), so several workers can call hashFile at
@@ -114,9 +121,10 @@ func HashFile(path string) (int64, string, error) {
 // (a tree listed twice under two names) both compute the same
 // sha and store the same entry.
 type fingerprintCache struct {
-	mu    sync.Mutex
-	path  string
-	files map[string]cacheEntry
+	mu         sync.Mutex
+	path       string
+	legacyPath string
+	files      map[string]cacheEntry
 }
 
 type cacheEntry struct {
@@ -127,34 +135,73 @@ type cacheEntry struct {
 
 func loadFingerprintCache(fs *services.FileService) *fingerprintCache {
 	fc := &fingerprintCache{
-		path:  filepath.Join(fs.BuildDir(), "fingerprint-cache.json"),
-		files: make(map[string]cacheEntry),
+		path:       filepath.Join(cacheDir(fs), "fingerprint-cache.json"),
+		legacyPath: filepath.Join(fs.BuildDir(), "fingerprint-cache.json"),
+		files:      make(map[string]cacheEntry),
 	}
-	if data, err := os.ReadFile(fc.path); err == nil {
-		var stored struct {
-			Files map[string]cacheEntry `json:"files"`
-		}
-		if json.Unmarshal(data, &stored) == nil && stored.Files != nil {
-			fc.files = stored.Files
-		}
+	// The shared cache first; the per-project file only when the
+	// shared one is missing or unreadable — a one-time migration
+	// from the old location (S8).
+	if !fc.loadFrom(fc.path) {
+		fc.loadFrom(fc.legacyPath)
 	}
 	return fc
 }
 
+// loadFrom reads one cache file into fc.files. False when the file
+// is missing, unreadable, or corrupt — the caller falls back or
+// re-hashes.
+func (fc *fingerprintCache) loadFrom(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var stored struct {
+		Files map[string]cacheEntry `json:"files"`
+	}
+	if json.Unmarshal(data, &stored) != nil || stored.Files == nil {
+		return false
+	}
+	fc.files = stored.Files
+	return true
+}
+
 // save writes the cache back, best-effort: a failure is ignored
-// (the next build simply re-hashes). The build dir already exists
-// (BuildDir creates it), so no MkdirAll is needed here.
+// (the next build simply re-hashes). Atomic (tmp + rename): two
+// builds of different projects share this file, so a torn write
+// from a concurrent save must never corrupt it — a corrupt file
+// just falls back to re-hashing. When the shared location is not
+// writable (a read-only install), the legacy per-project file is
+// the fallback, so the cache still works project-locally.
 func (fc *fingerprintCache) save() {
 	if fc == nil {
 		return
 	}
+	fc.mu.Lock()
+	files := fc.files
+	fc.mu.Unlock()
 	data, err := json.Marshal(struct {
 		Files map[string]cacheEntry `json:"files"`
-	}{Files: fc.files})
+	}{Files: files})
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(fc.path, data, 0644)
+	if fc.saveTo(fc.path, data) {
+		return
+	}
+	fc.saveTo(fc.legacyPath, data)
+}
+
+// saveTo writes data to path via tmp + rename. False on any error.
+func (fc *fingerprintCache) saveTo(path string, data []byte) bool {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return false
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return false
+	}
+	return os.Rename(tmp, path) == nil
 }
 
 // hashFile is HashFile with the cache in front: a size+mtime match
