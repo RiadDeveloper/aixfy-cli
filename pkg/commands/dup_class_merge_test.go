@@ -2,7 +2,7 @@ package commands
 
 import (
 	"archive/zip"
-	"crypto/sha256"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -324,7 +324,7 @@ func TestMergeJarEntriesWarnsWhenDependencyDuplicatesOwnKotlinModule(t *testing.
 	ownJar := filepath.Join(dir, "sources.jar")
 	addedPaths := map[string]bool{"META-INF/main.kotlin_module": true}
 	origins := map[string]mergedClassOrigin{
-		"META-INF/main.kotlin_module": {jar: ownJar, sha: sha256.Sum256([]byte("own module bytes"))},
+		"META-INF/main.kotlin_module": {jar: ownJar, crc: crc32.ChecksumIEEE([]byte("own module bytes")), size: uint64(len("own module bytes"))},
 	}
 	out := captureStdout(t, func() {
 		mergeDupTestJar(t, bc, zw, jarB, addedPaths, origins, cfg)
@@ -339,5 +339,121 @@ func TestMergeJarEntriesWarnsWhenDependencyDuplicatesOwnKotlinModule(t *testing.
 		if !strings.Contains(out, want) {
 			t.Fatalf("duplicate-module warning must name the module and both jars; got:\n%s", out)
 		}
+	}
+}
+
+// S13: the Store (willShrink) path raw-copies entries instead of
+// inflating them. The duplicate warning must still fire on
+// different bytes — compared from the central directory, with no
+// decompression — and the merged jar must read back byte-identical
+// content. The source entries here are Deflate (as real dependency
+// jars are), so the raw copy also proves a deflated copy round-trips
+// through CreateRaw.
+func TestMergeJarEntriesStorePathRawCopiesAndStillWarnsOnDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	jarA := filepath.Join(dir, "dup-a.jar")
+	jarB := filepath.Join(dir, "dup-b.jar")
+	writeDupTestJar(t, jarA, map[string][]byte{
+		"com/example/dup/Dup.class":   []byte("class A body"),
+		"com/example/dup/OnlyA.class": []byte("only A"),
+	})
+	writeDupTestJar(t, jarB, map[string][]byte{
+		"com/example/dup/Dup.class":   []byte("class B body"),
+		"com/example/dup/OnlyB.class": []byte("only B"),
+	})
+	cfg := config.NewDefaultConfig()
+	cfg.MinSDK = 26
+	bc := &BuildCommand{lgr: services.NewLogger()}
+	mergedPath := filepath.Join(dir, "merged.jar")
+	mf, err := os.Create(mergedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(mf)
+	addedPaths := make(map[string]bool)
+	origins := make(map[string]mergedClassOrigin)
+	mergeStore := func(jarPath string) {
+		t.Helper()
+		zr, err := zip.OpenReader(jarPath)
+		if err != nil {
+			t.Fatalf("open %s: %v", jarPath, err)
+		}
+		defer zr.Close()
+		if err := bc.mergeJarEntries(zw, zr, jarPath, addedPaths, origins, cfg, nil, zip.Store, true); err != nil {
+			t.Fatalf("mergeJarEntries(%s): %v", jarPath, err)
+		}
+	}
+	mergeStore(jarA)
+	out := captureStdout(t, func() { mergeStore(jarB) })
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"com/example/dup/Dup.class", "dup-a.jar", "dup-b.jar"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("duplicate-class warning must name the class and both jars on the Store path; got:\n%s", out)
+		}
+	}
+	merged := readDupTestJar(t, mergedPath)
+	if got := string(merged["com/example/dup/Dup.class"]); got != "class A body" {
+		t.Fatalf("merged Dup.class = %q, want the first jar's copy %q", got, "class A body")
+	}
+	for _, want := range []string{"com/example/dup/OnlyA.class", "com/example/dup/OnlyB.class"} {
+		if _, ok := merged[want]; !ok {
+			t.Fatalf("merged jar is missing unique class %s", want)
+		}
+	}
+}
+
+// S13: identical bytes stay silent on the Store path too — the
+// (CRC32, size) signature matches, so no warning fires.
+func TestMergeJarEntriesStorePathSilentOnDuplicateClassIdenticalContent(t *testing.T) {
+	dir := t.TempDir()
+	jarA := filepath.Join(dir, "dup-a.jar")
+	jarB := filepath.Join(dir, "dup-b.jar")
+	writeDupTestJar(t, jarA, map[string][]byte{
+		"com/example/dup/Dup.class": []byte("same body"),
+	})
+	writeDupTestJar(t, jarB, map[string][]byte{
+		"com/example/dup/Dup.class": []byte("same body"),
+	})
+	cfg := config.NewDefaultConfig()
+	cfg.MinSDK = 26
+	bc := &BuildCommand{lgr: services.NewLogger()}
+	mergedPath := filepath.Join(dir, "merged.jar")
+	mf, err := os.Create(mergedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(mf)
+	addedPaths := make(map[string]bool)
+	origins := make(map[string]mergedClassOrigin)
+	mergeStore := func(jarPath string) {
+		t.Helper()
+		zr, err := zip.OpenReader(jarPath)
+		if err != nil {
+			t.Fatalf("open %s: %v", jarPath, err)
+		}
+		defer zr.Close()
+		if err := bc.mergeJarEntries(zw, zr, jarPath, addedPaths, origins, cfg, nil, zip.Store, true); err != nil {
+			t.Fatalf("mergeJarEntries(%s): %v", jarPath, err)
+		}
+	}
+	mergeStore(jarA)
+	out := captureStdout(t, func() { mergeStore(jarB) })
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Duplicate class") {
+		t.Fatalf("identical duplicate bytes must stay silent on the Store path; got:\n%s", out)
+	}
+	merged := readDupTestJar(t, mergedPath)
+	if got := string(merged["com/example/dup/Dup.class"]); got != "same body" {
+		t.Fatalf("merged Dup.class = %q, want %q", got, "same body")
 	}
 }

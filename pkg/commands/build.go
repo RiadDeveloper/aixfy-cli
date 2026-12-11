@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -3633,7 +3632,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			// A4-L3: record the extension's own module as the
 			// first-wins origin (see the addedClassOrigins
 			// comment above).
-			addedClassOrigins[file.Name] = mergedClassOrigin{jar: sourcesJarPath, sha: sha256.Sum256(data)}
+			addedClassOrigins[file.Name] = mergedClassOrigin{jar: sourcesJarPath, crc: crc32.ChecksumIEEE(data), size: uint64(len(data))}
 		}
 		if _, err := w.Write(data); err != nil {
 			return "", err
@@ -3973,11 +3972,22 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 }
 
 // mergedClassOrigin records which dependency jar first supplied a
-// merged class and the SHA-256 of the copy that shipped. See
-// mergeToAndroidRuntimeJar, step 2.
+// merged class (or Kotlin module / builtins file) and the (CRC32,
+// uncompressed size) signature of the copy that shipped. A later
+// jar shipping the same entry with a different signature is a real
+// hazard — the wrong implementation ships from a green build — so
+// mergeJarEntries warns loudly naming both jars. The signature
+// used to be the SHA-256 of the class bytes, which forced every
+// merged class to be inflated and hashed (S13). (CRC32, size)
+// identifies identical bytes with overwhelming probability — the
+// same signal the classpath dedup already accepts (classSig) — and
+// both values ride in the central directory, so the duplicate
+// check needs no decompression at all, in either compression path.
+// See mergeToAndroidRuntimeJar, step 2.
 type mergedClassOrigin struct {
-	jar string
-	sha [32]byte
+	jar  string
+	crc  uint32
+	size uint64
 }
 
 // mergeJarEntries copies the mergeable entries of one dependency jar
@@ -4061,23 +4071,51 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 			// in step 1, so a dependency's differing module
 			// dropped in its favour warns too.
 			if first, ok := addedClassOrigins[file.Name]; ok {
-				if rc, err := file.Open(); err == nil {
-					if data, err := io.ReadAll(rc); err == nil && sha256.Sum256(data) != first.sha {
-						if strings.HasSuffix(file.Name, ".class") {
-							bc.lgr.Warn(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; if the dropped copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
-						} else if strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_builtins") {
-							bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin builtins file %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped copy's built-in descriptors will not be visible to kotlin-reflect at runtime", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
-						} else {
-							bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin module %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped module's top-level declarations will not be found through the module by a Kotlin compiler or IDE reading this jar (the classes themselves still ship and stay callable as plain classes)", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
-						}
+				// S13: compare the (CRC32, size) signature from
+				// the central directory — no decompression. A
+				// different signature means different bytes (see
+				// mergedClassOrigin for why this signal is
+				// enough); an equal one stays silent.
+				if file.CRC32 != first.crc || file.UncompressedSize64 != first.size {
+					if strings.HasSuffix(file.Name, ".class") {
+						bc.lgr.Warn(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; if the dropped copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
+					} else if strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_builtins") {
+						bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin builtins file %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped copy's built-in descriptors will not be visible to kotlin-reflect at runtime", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
+					} else {
+						bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin module %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped module's top-level declarations will not be found through the module by a Kotlin compiler or IDE reading this jar (the classes themselves still ship and stay callable as plain classes)", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
 					}
-					rc.Close()
 				}
 			}
 			continue
 		}
 		if cfg.FilterMitClasses && providedClasses[file.Name] {
 			bc.lgr.Dbg(fmt.Sprintf("Filtering out class already provided by AI2: %s", file.Name))
+			continue
+		}
+		// S13 raw-copy path: when the merged jar is stored
+		// (compressMethod == zip.Store, i.e. a shrinker will run
+		// and rewrite it whole), the entry's compression never
+		// ships — so copy its compressed bytes verbatim
+		// (OpenRaw → CreateRaw) instead of inflating, hashing
+		// and re-storing them. The merge's measured cost was
+		// dominated by that per-class inflation (XtendTest: 2,728
+		// dep classes, guava alone 2,018). Only Deflate/Store
+		// entries copy raw: an exotic method or an encrypted
+		// entry falls through to the inflate path below, which
+		// fails loudly on it exactly as before (a raw copy would
+		// smuggle bytes R8's ZipInputStream cannot read past the
+		// merge). The MethodHandle filter below never applies on
+		// this path — it requires !willShrink, and Store implies
+		// willShrink — so no class on this path ever needs its
+		// bytes. The output entry keeps the source's method: a
+		// deflated copy stays deflated in the merged jar (an
+		// intermediate the shrinker rewrites whole), which is
+		// why the merged jar's bytes change shape here while the
+		// shipped .aix pins stay byte-identical.
+		if compressMethod == zip.Store && (file.Method == zip.Store || file.Method == zip.Deflate) && file.Flags&0x1 == 0 {
+			if err := bc.mergeJarEntryRaw(zw, file, jarPath, addedPaths, addedClassOrigins, strings.HasSuffix(file.Name, ".class") || isKotlinModule || isKotlinBuiltins); err != nil {
+				return err
+			}
 			continue
 		}
 		rc, err := file.Open()
@@ -4138,7 +4176,7 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		// winner instead of warning against a copy that is not
 		// in the jar.
 		if strings.HasSuffix(file.Name, ".class") || isKotlinModule || isKotlinBuiltins {
-			addedClassOrigins[file.Name] = mergedClassOrigin{jar: jarPath, sha: sha256.Sum256(data)}
+			addedClassOrigins[file.Name] = mergedClassOrigin{jar: jarPath, crc: crc32.ChecksumIEEE(data), size: uint64(len(data))}
 		}
 
 		hdr := &zip.FileHeader{
@@ -4167,6 +4205,48 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		if _, err := w.Write(data); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// mergeJarEntryRaw copies one first-wins dependency entry into the
+// merged jar without inflating it (S13): the compressed bytes go
+// verbatim from the source jar to the output jar (OpenRaw →
+// CreateRaw, the same pattern restoreKotlinModuleEntries uses),
+// with the CRC + sizes taken from the source's central directory.
+// The output entry keeps the source's method and carries no data
+// descriptor (a fresh header: flags stay clear, so no reader ever
+// looks for one). recordOrigin mirrors the inflate path: only
+// .class / .kotlin_module / .kotlin_builtins entries get an
+// origin, so a later duplicate of any other admitted entry stays
+// silent — but the extension gate admits only those three kinds,
+// so in practice every entry here is recorded.
+func (bc *BuildCommand) mergeJarEntryRaw(zw *zip.Writer, file *zip.File, jarPath string, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, recordOrigin bool) error {
+	rc, err := file.OpenRaw()
+	if err != nil {
+		return err
+	}
+	// No Close: OpenRaw returns an io.Reader, not a ReadCloser
+	// (the underlying reader closes with the archive).
+	hdr := &zip.FileHeader{
+		Name:               file.Name,
+		Method:             file.Method,
+		CRC32:              file.CRC32,
+		CompressedSize64:   file.CompressedSize64,
+		UncompressedSize64: file.UncompressedSize64,
+	}
+	// Fixed timestamp, not file.Modified (see mergeJarEntries).
+	hdr.SetModTime(utils.ReproducibleTime())
+	w, err := zw.CreateRaw(hdr)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(w, rc); err != nil {
+		return err
+	}
+	addedPaths[file.Name] = true
+	if recordOrigin {
+		addedClassOrigins[file.Name] = mergedClassOrigin{jar: jarPath, crc: file.CRC32, size: file.UncompressedSize64}
 	}
 	return nil
 }
