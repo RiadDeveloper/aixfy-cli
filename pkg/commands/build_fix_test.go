@@ -1872,3 +1872,58 @@ func TestExtensionDependenciesMemoizedPerBuild(t *testing.T) {
 		t.Fatalf("after clear = %v, want it to see %s", deps4, extra.Coordinate)
 	}
 }
+
+// TestJarScanCacheRoundTrip (S7): the persistent jar listing cache
+// survives a save/load cycle with classes and signatures intact,
+// prunes entries whose jar changed, and starts empty on a corrupt
+// file instead of failing the build.
+func TestJarScanCacheRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	fs.AIXFYHomeDir = dir
+	jarPath := makeTestClassJar(t, "com/example/Foo.class", "com/example/Bar.class")
+	info, err := os.Stat(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := map[string]jarClassScan{
+		jarPath: {
+			size:    info.Size(),
+			mtime:   info.ModTime().UnixNano(),
+			classes: []string{"com/example/Foo.class", "com/example/Bar.class"},
+			sigs: map[string]classSig{
+				"com/example/Foo.class": {crc: 0x12345678, size: 100},
+				"com/example/Bar.class": {crc: 0x9abcdef0, size: 200},
+			},
+		},
+	}
+	saveJarScanCache(fs, cache)
+	loaded := loadJarScanCache(fs)
+	got, ok := loaded[jarPath]
+	if !ok {
+		t.Fatalf("round trip lost the entry for %s", jarPath)
+	}
+	if len(got.classes) != 2 || got.classes[0] != "com/example/Foo.class" || got.classes[1] != "com/example/Bar.class" {
+		t.Fatalf("round trip classes = %v, want [Foo Bar]", got.classes)
+	}
+	if sig, ok := got.sigs["com/example/Foo.class"]; !ok || sig.crc != 0x12345678 || sig.size != 100 {
+		t.Fatalf("round trip Foo sig = %+v, want {crc 0x12345678 size 100}", sig)
+	}
+	// A changed jar (different size) is pruned on load.
+	if err := os.WriteFile(jarPath, []byte("not a jar anymore, different size"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := loadJarScanCache(fs); len(loaded) != 0 {
+		t.Fatalf("changed jar still cached: %v", loaded)
+	}
+	// A corrupt file starts empty, never errors.
+	if err := os.WriteFile(jarScanCacheFile(fs), []byte("{not json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := loadJarScanCache(fs); len(loaded) != 0 {
+		t.Fatalf("corrupt cache file loaded %d entries, want 0", len(loaded))
+	}
+}

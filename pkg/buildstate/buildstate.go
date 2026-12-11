@@ -135,7 +135,7 @@ type cacheEntry struct {
 
 func loadFingerprintCache(fs *services.FileService) *fingerprintCache {
 	fc := &fingerprintCache{
-		path:       filepath.Join(cacheDir(fs), "fingerprint-cache.json"),
+		path:       filepath.Join(SharedCacheDir(fs), "fingerprint-cache.json"),
 		legacyPath: filepath.Join(fs.BuildDir(), "fingerprint-cache.json"),
 		files:      make(map[string]cacheEntry),
 	}
@@ -1156,9 +1156,9 @@ func loadCacheBox(path string) map[string]string {
 	return out
 }
 
-// cacheDir returns the shared dependency-cache directory: cache/
+// SharedCacheDir returns the shared dependency-cache directory: cache/
 // next to the binary (portable install) or <home>/cache.
-func cacheDir(fs *services.FileService) string {
+func SharedCacheDir(fs *services.FileService) string {
 	if p, ok := fs.ResolveLibPath("cache"); ok {
 		return p
 	}
@@ -1210,7 +1210,7 @@ func hashCachedArtifacts(h io.Writer, fs *services.FileService, fc *fingerprintC
 	if len(coords) > 0 {
 		shared := map[string]string{}
 		for _, name := range []string{utils.ProvidedDepsBoxName, utils.BuildLibsBoxName} {
-			for coord, path := range loadCacheBox(filepath.Join(cacheDir(fs), name+".json")) {
+			for coord, path := range loadCacheBox(filepath.Join(SharedCacheDir(fs), name+".json")) {
 				shared[coord] = path
 			}
 		}
@@ -1228,7 +1228,7 @@ func hashCachedArtifacts(h io.Writer, fs *services.FileService, fc *fingerprintC
 	// dev tool can change the output, and the cost of
 	// over-invalidation here is one rebuild. Entries already added
 	// above (same path) are deduped by add().
-	for coord, path := range loadCacheBox(filepath.Join(cacheDir(fs), utils.BuildLibsBoxName+".json")) {
+	for coord, path := range loadCacheBox(filepath.Join(SharedCacheDir(fs), utils.BuildLibsBoxName+".json")) {
 		add(coord, path)
 	}
 	sort.Strings(files)

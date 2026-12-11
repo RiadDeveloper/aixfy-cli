@@ -84,7 +84,7 @@ func TestFingerprintCacheReusesHashes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComputeFingerprint: %v", err)
 	}
-	cachePath := filepath.Join(cacheDir(fs), "fingerprint-cache.json")
+	cachePath := filepath.Join(SharedCacheDir(fs), "fingerprint-cache.json")
 	if st, err := os.Stat(cachePath); err != nil || st.Size() == 0 {
 		t.Fatalf("shared fingerprint cache file missing or empty after compute: %v", err)
 	}
@@ -603,7 +603,7 @@ func TestFingerprintCoversDeannotateAndBuildLibs(t *testing.T) {
 	if err := os.WriteFile(engineJar, []byte("engine-v1"), 0644); err != nil {
 		t.Fatalf("write engine jar: %v", err)
 	}
-	boxDir := cacheDir(fs)
+	boxDir := SharedCacheDir(fs)
 	if err := os.MkdirAll(boxDir, 0755); err != nil {
 		t.Fatalf("mkdir cache: %v", err)
 	}

@@ -194,8 +194,15 @@ type BuildCommand struct {
 	// jarClassCache is the per-build jar class-listing cache (see
 	// jarClasses): the dedup trio lists every classpath jar three
 	// times per D8/shrinker step, and the listing alone dominates
-	// the scan once hashing goes lazy.
+	// the scan once hashing goes lazy. S7: the cache is loaded
+	// from disk at the top of Run and saved back when it changed
+	// (see jarscan_cache.go), so a build re-lists only jars that
+	// are new or changed since the last build.
 	jarClassCache map[string]jarClassScan
+	// jarScanCacheDirty is set when jarScan stores a fresh
+	// listing: Run saves the persistent cache only then, so a
+	// repeat build with no new jars pays no save at all.
+	jarScanCacheDirty bool
 	// javaMajorVersion caches the `java -version` probe (see
 	// getJavaMajorVersionE): the probe spawns a whole JVM, and a
 	// Kotlin build asks for the major twice (kotlinc, desugarer)
@@ -947,6 +954,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
 	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, nil, false
 	bc.extDepsMemo = nil
+	// S7: the jar class-listing cache persists across builds
+	// (jarscan_cache.go) — load it now, and save it back on exit
+	// only if this build scanned anything new. A repeat build
+	// with no new jars pays no save at all.
+	bc.jarClassCache = loadJarScanCache(bc.fs)
+	bc.jarScanCacheDirty = false
+	defer func() {
+		if bc.jarScanCacheDirty {
+			saveJarScanCache(bc.fs, bc.jarClassCache)
+		}
+	}()
 
 	// Tell the resolver the JDK version up front (release file
 	// only, no probe — a probe here would spawn a JVM on the
@@ -8026,6 +8044,9 @@ func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 		scan.size = info.Size()
 		scan.mtime = info.ModTime().UnixNano()
 		bc.jarClassCache[path] = scan
+		// S7: a fresh listing means the persistent cache has
+		// something new to save when Run exits.
+		bc.jarScanCacheDirty = true
 	}
 	return scan, nil
 }
@@ -8034,12 +8055,16 @@ func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 // build (validated by file size + mtime): the dedup trio opens
 // every classpath jar three times per D8/shrinker step, and once
 // hashing went lazy the central-directory listing alone is most of
-// the remaining scan cost (~1.5s on a starter build). A jar whose
-// content changes with preserved size+mtime is missed — the same
-// documented residual hole as the fingerprint cache (see
-// fingerprintCache) — and a wrongly-cached listing only ever
-// changes which duplicate classes the shrinker/D8 sees, which it
-// still fails loudly on if they are real duplicates.
+// the remaining scan cost (~0.30s for the whole 83-jar union on
+// XtendTest, measured 2026-12-11 — the "~1.5s" this comment used
+// to claim is stale, from before hashing went lazy). S7: the cache
+// persists across builds (see jarscan_cache.go), so a repeat build
+// re-lists only new or changed jars. A jar whose content changes
+// with preserved size+mtime is missed — the same documented
+// residual hole as the fingerprint cache (see fingerprintCache) —
+// and a wrongly-cached listing only ever changes which duplicate
+// classes the shrinker/D8 sees, which it still fails loudly on if
+// they are real duplicates.
 func (bc *BuildCommand) jarClasses(path string) ([]string, error) {
 	scan, err := bc.jarScan(path)
 	if err != nil {
