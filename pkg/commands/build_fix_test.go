@@ -1249,6 +1249,37 @@ func TestGetJavaMajorVersionCached(t *testing.T) {
 	}
 }
 
+// TestGetJavaMajorVersionUsesFingerprintMemo (S10): Run already
+// ran `java -version` once for the fingerprint, so
+// getJavaMajorVersionE must answer from the memo instead of
+// spawning a second JVM. The fake JDK's behavior is broken after
+// the memo is seeded — a re-probe would fail here.
+func TestGetJavaMajorVersionUsesFingerprintMemo(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	javaHome := fakeEAJava(t, "17.0.9")
+	fs.SetJavaHome(javaHome)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	memo := &buildstate.FingerprintMemo{}
+	if out, ok := memo.JavaVersion(bc.javaExe()); !ok || !strings.Contains(out, "17.0.9") {
+		t.Fatalf("memo.JavaVersion = %q, %v — want the fake 17.0.9 output", out, ok)
+	}
+	bc.fpMemo = memo
+	// Break the fake JDK behind the memo: a second spawn would
+	// fail outright here.
+	behavior := filepath.Join(javaHome, "bin", exeNameFor("java")) + ".behavior"
+	if err := os.WriteFile(behavior, []byte("exit=1\n"), 0644); err != nil {
+		t.Fatalf("break fake java behavior: %v", err)
+	}
+	got, err := bc.getJavaMajorVersionE()
+	if err != nil || got != 17 {
+		t.Fatalf("getJavaMajorVersionE with a memoized probe = %d, %v — want 17, nil", got, err)
+	}
+}
+
 // TestFastJVMArgsAndroid: -XX:TieredStopAtLevel=1 must reach the
 // JVM on the phone too — the jvm-runner passes `-XX:` options
 // through as JNI options (is_jvm_option in

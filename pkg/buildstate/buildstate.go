@@ -530,13 +530,16 @@ type javaVersionEntry struct {
 	ok  bool
 }
 
-// javaVersion returns the `java -version` output for exe, running
+// JavaVersion returns the `java -version` output for exe, running
 // the probe at most once per exe path for this memo's lifetime.
 // The probe goes through ProcessRunner's capture form, not
 // exec.Command directly: on Android `java` is the jvm-runner,
 // and the runner's argv handling lives behind that funnel.
 // Capped at a minute, like the unmemoized call site.
-func (m *FingerprintMemo) javaVersion(javaExe string) (string, bool) {
+// Exported (S10): the build's getJavaMajorVersionE shares this
+// probe instead of spawning a second JVM per build for the same
+// version string.
+func (m *FingerprintMemo) JavaVersion(javaExe string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.javaVersions == nil {
@@ -1013,7 +1016,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// one it runs every call, as before.
 	if javaExe := fs.JavaExe(); javaExe != "" {
 		if opts.Memo != nil {
-			if out, ok := opts.Memo.javaVersion(javaExe); ok {
+			if out, ok := opts.Memo.JavaVersion(javaExe); ok {
 				write("jdk", []byte(out))
 			}
 		} else {

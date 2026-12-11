@@ -191,6 +191,14 @@ type BuildCommand struct {
 	// per build is enough; a failed probe is never cached.
 	javaMajorVersion   int
 	javaMajorVersionOK bool
+	// fpMemo is this build's fingerprint memo (see Run): the
+	// `java -version` probe and remote license fetch run once
+	// per build across both ComputeFingerprint calls. S10:
+	// getJavaMajorVersionE shares the memo's probe instead of
+	// spawning a second JVM for the same version string. Nil
+	// outside Run (tests, other commands) — the getter falls
+	// back to its direct probe then.
+	fpMemo *buildstate.FingerprintMemo
 	// compileClasspathCache memoizes the compile classpath for
 	// one Run (see buildCompileClasspath): the pre-compile
 	// checks and compile() each resolved it from the boxes
@@ -1344,6 +1352,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// and a remote license fetch then run once per build instead
 	// of twice — on the phone the probe alone is a cold JVM start.
 	fpMemo := &buildstate.FingerprintMemo{}
+	bc.fpMemo = fpMemo
 	fpOpts := buildstate.FingerprintOptions{
 		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
 		ZipOptimize: zipOptimize, Blocks: blocks,
@@ -7716,6 +7725,20 @@ func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
 	if bc.javaMajorVersionOK {
 		return bc.javaMajorVersion, nil
 	}
+	// S10: share the fingerprint memo's probe — Run already ran
+	// `java -version` once for the fingerprint, so a second
+	// spawn here is pure waste. A memo miss (no memo yet, or a
+	// cached probe failure) falls through to the direct probe
+	// below, which fails loudly as before.
+	if bc.fpMemo != nil {
+		if out, ok := bc.fpMemo.JavaVersion(bc.javaExe()); ok {
+			if major, err := parseJavaMajorVersion(out, bc.javaExe()); err == nil {
+				bc.javaMajorVersion = major
+				bc.javaMajorVersionOK = true
+				return major, nil
+			}
+		}
+	}
 	// The probe goes through ProcessRunner, not exec.Command
 	// directly: on Android `java` is the jvm-runner, and the
 	// runner's argv translation (plus its -version handling)
@@ -7730,15 +7753,28 @@ func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to run %s -version: %w", bc.javaExe(), err)
 	}
-	output := outStr
+	major, err := parseJavaMajorVersion(outStr, bc.javaExe())
+	if err != nil {
+		return 0, err
+	}
+	bc.javaMajorVersion = major
+	bc.javaMajorVersionOK = true
+	return major, nil
+}
+
+// parseJavaMajorVersion extracts the major version from `java
+// -version` output ("17.0.9" -> 17, "1.8.0_392" -> 8,
+// "22-ea" -> 22). Shared by getJavaMajorVersionE's direct probe
+// and its fingerprint-memo path (S10).
+func parseJavaMajorVersion(output, javaExe string) (int, error) {
 	idx := strings.Index(output, "version \"")
 	if idx == -1 {
-		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", bc.javaExe(), output)
+		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", javaExe, output)
 	}
 	start := idx + len("version \"")
 	end := strings.Index(output[start:], "\"")
 	if end == -1 {
-		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", bc.javaExe(), output)
+		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", javaExe, output)
 	}
 	verStr := output[start : start+end]
 	var major int
@@ -7758,10 +7794,8 @@ func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
 		}
 	}
 	if major == 0 {
-		return 0, fmt.Errorf("could not parse Java version %q from %s -version", verStr, bc.javaExe())
+		return 0, fmt.Errorf("could not parse Java version %q from %s -version", verStr, javaExe)
 	}
-	bc.javaMajorVersion = major
-	bc.javaMajorVersionOK = true
 	return major, nil
 }
 
