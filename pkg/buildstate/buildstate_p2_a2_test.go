@@ -63,6 +63,10 @@ func TestP2_A2_FingerprintCoversRuntimeJars(t *testing.T) {
 // skipped as "up to date" on a stale .aix.
 func TestP2_A2_FingerprintCoversRuntimeJarsNewLayout(t *testing.T) {
 	fs, cfg := fingerprintTestFS(t)
+	// Kotlin on (S9): the compiler jar is a fingerprint input
+	// only when Kotlin can run — the fixture enables it here so
+	// the edit below must move the fingerprint.
+	cfg.Kotlin.Enabled = true
 	files := map[string]string{
 		"platform/android-36/android.jar":                      "android-v1",
 		"runtime/AndroidRuntime.jar":                           "runtime-v1",

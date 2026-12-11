@@ -410,8 +410,15 @@ func TestFingerprintCoversCpp(t *testing.T) {
 // date while the new tool's output differs. The jars are faked
 // under the project dir, which the compilers/ + optimizers/ dirs
 // mark as a tool tree, so ResolveFilePath finds them there.
+// The fixture enables the gated tools (S9): desugar on (min_sdk 7
+// < 24, so rt.jar + the desugarer jar are hashed) and Xtend on,
+// so every jar in the map is actually a fingerprint input here —
+// the skip side of the gates is covered by
+// TestFingerprintSkipsUnusedToolJars.
 func TestFingerprintCoversToolJars(t *testing.T) {
 	fs, cfg := fingerprintTestFS(t)
+	cfg.Desugar = true
+	cfg.Xtend = true
 	toolJars := map[string]string{
 		"tools/asm-9.11.1.jar": "asm-v1",
 		"tools/jetifier.jar":   "jetifier-v1",
@@ -452,7 +459,101 @@ func TestFingerprintCoversToolJars(t *testing.T) {
 	}
 }
 
-// FIMP-3: the fingerprint must cover the precompiled Deannotate class
+// TestFingerprintSkipsUnusedToolJars (S9): a tool jar its tool
+// never runs must NOT invalidate the fingerprint — a rebuilt
+// Gradle launcher, rt.jar, Kotlin compiler or Xtend compiler jar
+// changes nothing for a Java-only, desugar-off, --maven project,
+// so editing one must leave the fingerprint untouched, while
+// editing a jar that always runs (the processor) still moves it.
+func TestFingerprintSkipsUnusedToolJars(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	cfg.Resolver = "maven"
+	gatedJars := map[string]string{
+		filepath.Join("tools", services.GradleLauncherJar):                          "gradle-v1",
+		"tools/rt.jar":                                                             "rt-v1",
+		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar":                     "kotlinc-v1",
+		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar":                 "xtend-v1",
+	}
+	alwaysJar := filepath.Join("tools", "aixfy-processor.jar")
+	all := map[string]string{alwaysJar: "processor-v1"}
+	for rel, content := range gatedJars {
+		all[rel] = content
+	}
+	for rel, content := range all {
+		p := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatalf("mkdir for %s: %v", rel, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	for rel, content := range gatedJars {
+		p := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+		if err := os.WriteFile(p, []byte(content+"-edited"), 0644); err != nil {
+			t.Fatalf("rewrite %s: %v", rel, err)
+		}
+		edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+		if err != nil {
+			t.Fatalf("ComputeFingerprint after editing %s: %v", rel, err)
+		}
+		if edited != base {
+			t.Fatalf("editing unused tool jar %s changed the fingerprint", rel)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatalf("restore %s: %v", rel, err)
+		}
+	}
+	p := filepath.Join(fs.Cwd, alwaysJar)
+	if err := os.WriteFile(p, []byte("processor-v2"), 0644); err != nil {
+		t.Fatalf("rewrite processor jar: %v", err)
+	}
+	edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after editing processor jar: %v", err)
+	}
+	if edited == base {
+		t.Fatalf("editing the processor jar did not change the fingerprint")
+	}
+}
+
+// TestFingerprintSkipsUnusedToolJarsKotlinSource (S9): the Kotlin
+// compiler jar IS a fingerprint input for a project with .kt
+// sources even when no `kotlin:` key enables it — compile()
+// compiles .kt files whenever they exist (R2-B4).
+func TestFingerprintSkipsUnusedToolJarsKotlinSource(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	ktPath := filepath.Join(fs.SrcDir(), "Bar.kt")
+	if err := os.WriteFile(ktPath, []byte("class Bar"), 0644); err != nil {
+		t.Fatalf("write Bar.kt: %v", err)
+	}
+	jarRel := "compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar"
+	p := filepath.Join(fs.Cwd, filepath.FromSlash(jarRel))
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(p, []byte("kotlinc-v1"), 0644); err != nil {
+		t.Fatalf("write jar: %v", err)
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	if err := os.WriteFile(p, []byte("kotlinc-v2"), 0644); err != nil {
+		t.Fatalf("rewrite jar: %v", err)
+	}
+	edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after edit: %v", err)
+	}
+	if edited == base {
+		t.Fatalf("editing the Kotlin compiler jar did not change the fingerprint for a project with .kt sources")
+	}
+}
 // (tools/deannotate/Deannotate.class) and the build-libs (dev-tools)
 // box — a rebuilt class or a re-downloaded Xtend fallback engine jar
 // used to leave the fingerprint untouched, so an incremental build

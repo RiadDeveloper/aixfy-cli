@@ -8,10 +8,12 @@ package buildstate
 import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"aixfy/pkg/sourcewalk"
 	"aixfy/pkg/utils"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -558,6 +560,58 @@ func (m *FingerprintMemo) remoteLicense(url string) ([]byte, error) {
 //
 // The result is a hex SHA-256 string. Missing optional inputs (no assets
 // dir, no local deps, no sync file yet) are skipped, not errors.
+// desugarMayRun reports whether the bundled desugarer can run in
+// this build: both of its call sites (extension sources, build.go,
+// and repacked AARs, aarrename.go) require cfg.Desugar and min_sdk
+// < 24 — at API 24+ lambdas and default methods are native and D8
+// desugars at dex time. A nil config hashes conservatively (the
+// old behaviour).
+func desugarMayRun(cfg *config.Config) bool {
+	if cfg == nil {
+		return true
+	}
+	return cfg.Desugar && cfg.MinSDK < 24
+}
+
+// kotlinMayRun reports whether the AixfyC compiler jar can affect
+// this build: kotlinc runs only when .kt sources exist (compile()
+// gates on len(ktFiles) > 0, even with no `kotlin:` key — R2-B4),
+// so the jar matters when the config enables Kotlin or the source
+// tree holds a .kt file. The probe uses the same sourcewalk the
+// build's source listing uses, so the two can never disagree
+// about which files exist. A nil config, a missing src dir, or a
+// walk error hashes conservatively.
+func kotlinMayRun(cfg *config.Config, fs *services.FileService) bool {
+	if cfg == nil {
+		return true
+	}
+	if cfg.Kotlin.Enabled {
+		return true
+	}
+	return srcHasExtension(fs, ".kt")
+}
+
+var errSourceFound = errors.New("source file found")
+
+// srcHasExtension reports whether the source tree holds a file
+// with the given extension (case-insensitive, like listSourceFiles).
+// A walk error returns true: hash conservatively — the build fails
+// loudly on an unreadable tree anyway.
+func srcHasExtension(fs *services.FileService, ext string) bool {
+	found := false
+	err := sourcewalk.WalkSources(fs.SrcDir(), func(logicalPath string) error {
+		if strings.EqualFold(filepath.Ext(logicalPath), ext) {
+			found = true
+			return errSourceFound
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errSourceFound) {
+		return true
+	}
+	return found
+}
+
 func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts FingerprintOptions) (string, error) {
 	h := sha256.New()
 	write := func(label string, data []byte) {
@@ -747,12 +801,42 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// d8.jar is NOT in this list: it lives under optimizers/r8/
 	// in the new layout (tools/ in the old one) and is hashed
 	// separately below.
-	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "aixfy-relocator.jar", "jetifier.jar", "asm-9.11.1.jar", "rt.jar", services.GradleLauncherJar} {
+	// Three jars are gated, not hashed unconditionally — each is
+	// ~30–140 MB of cold hashing, and each can only change the
+	// output when its tool runs (S9): the desugarer jar + rt.jar
+	// only when the desugarer can run, the Gradle launcher only
+	// when the Gradle resolver runs, the Kotlin/Xtend compiler
+	// jars only when that language can compile (see below). A
+	// gate change is a fingerprint-shape change: the first build
+	// after this upgrade rebuilds once, then skips normally.
+	hashToolJar := func(jar string) {
 		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
 			if _, sha, err := fc.hashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)
 			}
 		}
+	}
+	for _, jar := range []string{"aixfy-processor.jar", "aixfy-relocator.jar", "jetifier.jar", "asm-9.11.1.jar"} {
+		hashToolJar(jar)
+	}
+	// The desugarer jar and its bootclasspath rt.jar reach the
+	// output only through the desugarer (see desugarMayRun). Note
+	// the gate is the desugar condition, NOT the JDK layout: on
+	// JDK 17 desugarBootclasspath still falls back to the bundled
+	// rt.jar whenever the desugarer runs (jmods is only the
+	// default it overrides), so "JDK 17 has jmods" alone would
+	// wrongly skip a jar the build actually uses.
+	if desugarMayRun(cfg) {
+		hashToolJar("aixfy-desugar.jar")
+		hashToolJar("rt.jar")
+	}
+	// The Gradle launcher executes only when the Gradle resolver
+	// runs. A --maven build — and Android, whose default resolver
+	// is maven — never touches the 140 MB jar, so hashing it
+	// there is pure cold-build cost. An empty resolver hashes
+	// conservatively: the desktop default is gradle.
+	if cfg == nil || cfg.Resolver == "gradle" || cfg.Resolver == "" {
+		hashToolJar(services.GradleLauncherJar)
 	}
 	// The precompiled tool classes (tools/deannotate/,
 	// tools/strip-debug/, tools/obfuscate-strings/, built by
@@ -809,23 +893,34 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// translates it to the old top-level kotlin-compiler/ name.
 	// A bare "kotlin-compiler" lookup used to be here, which
 	// resolved to nothing on a new-layout install.
-	for _, name := range []string{"kotlin-compiler-" + services.KotlinEngineVersion + ".jar", "kotlin-compiler.jar"} {
-		if path, err := fs.ResolveFilePath("compilers", "kotlin-compiler", name); err == nil {
-			if _, sha, err := fc.hashFile(path); err == nil {
-				fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
+	// Gated (S9): AixfyC runs only when .kt sources are compiled
+	// (see kotlinMayRun) — a Java/Xtend project never executes
+	// the 70 MB jar, so a rebuilt one must not invalidate its
+	// fingerprint.
+	if kotlinMayRun(cfg, fs) {
+		for _, name := range []string{"kotlin-compiler-" + services.KotlinEngineVersion + ".jar", "kotlin-compiler.jar"} {
+			if path, err := fs.ResolveFilePath("compilers", "kotlin-compiler", name); err == nil {
+				if _, sha, err := fc.hashFile(path); err == nil {
+					fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
+				}
+				break
 			}
-			break
 		}
 	}
 	// The Xtend compiler (AixfyXtend driver jar) is a tool jar too:
 	// the same reasoning as the Kotlin compiler above. Same
 	// versioned-then-unversioned lookup as AixfyXtendJar.
-	for _, name := range []string{"aixfy-xtend-compiler-" + services.XtendVersion + ".jar", "aixfy-xtend-compiler.jar"} {
-		if path, err := fs.ResolveFilePath("compilers", "xtend-compiler", name); err == nil {
-			if _, sha, err := fc.hashFile(path); err == nil {
-				fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
+	// Gated (S9): the driver runs only when `xtend: true` — the
+	// build fails loudly on .xtend files without it, so a
+	// non-Xtend project never executes the 29 MB jar.
+	if cfg == nil || cfg.Xtend {
+		for _, name := range []string{"aixfy-xtend-compiler-" + services.XtendVersion + ".jar", "aixfy-xtend-compiler.jar"} {
+			if path, err := fs.ResolveFilePath("compilers", "xtend-compiler", name); err == nil {
+				if _, sha, err := fc.hashFile(path); err == nil {
+					fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
+				}
+				break
 			}
-			break
 		}
 	}
 	// ProGuard is a tool jar too (PgJars runs every jar under
@@ -847,6 +942,11 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// version is the project's pinned Kotlin version, defaulting
 	// to the engine default — the same version getKotlinLibDir
 	// resolves.
+	// Deliberately NOT gated on Kotlin like AixfyC above (S9):
+	// the dir is only 1.8 MB, and its kotlin-stdlib.jar feeds the
+	// merge fallback for Java projects whose dependencies
+	// reference kotlin/* (mergeKotlinRuntime, A8R4-01) — a gate
+	// on .kt sources would miss exactly that shape.
 	ktVer := utils.DefaultKtVersion
 	if cfg != nil && cfg.Kotlin.CompilerVersion != "" {
 		ktVer = cfg.Kotlin.CompilerVersion
