@@ -5121,6 +5121,17 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
+	// T8: drop the --classpath jars nothing in the merged jar can
+	// reach (see r8_classpath_trim.go). R8 indexes every jar it is
+	// given, and the full MIT runtime closure is most of a
+	// cache-miss run; the reachable subset gives it the same
+	// hierarchy picture for every type the program touches. The
+	// trimmed list is what r8.args records and what the T1 cache
+	// key below covers, so a trim change misses once and can never
+	// serve a stale hit. Any doubt inside the trim returns the
+	// full list unchanged.
+	libraryJars = bc.trimR8Classpath(artJarPath, androidJar, libraryJars, rules)
+
 	// Write rules to a temporary rules file
 	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "r8-rules.pro")
 	rulesBytes := []byte(strings.Join(rules, "\n"))
