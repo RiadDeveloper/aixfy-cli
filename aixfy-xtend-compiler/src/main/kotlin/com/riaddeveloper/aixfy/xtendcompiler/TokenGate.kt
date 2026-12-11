@@ -72,6 +72,16 @@ object TokenGate {
 
     private enum class Source { FD, ENV, PROP }
 
+    /** Validates a token string without consuming any channel or touching the system property. Used by the Xtend daemon to check the per-request token its client mints for each compile (one token per compile, like the cold path's one token per spawn). This jar has no in-JVM token consumer, so a validated token is never put into the system property — it is checked here and forgotten. */
+    fun isValidToken(text: String): Boolean {
+        return try {
+            validate(text)
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
     /** Validates the per-spawn token, or throws. Call first thing. */
     fun requireValidToken() {
         // Try each channel in order; a candidate that fails

@@ -1920,6 +1920,33 @@ func XtendRuntimeLibCoords() []string {
 	return []string{XtendLibCoord, XbaseLibCoord}
 }
 
+// XtendRuntimeJars returns the two runtime libraries generated
+// Xtend code may need (see XtendRuntimeLibCoords) as plain paths,
+// for callers with no project to resolve through — the Xtend
+// daemon's warmup compile (`xtend-daemon start`). They ship
+// bundled in compilers/xtend-runtime/ (Maven layout, since the
+// 2026-12-11 bundle round), so that tree is tried first; the
+// sync box is the fallback for installs without it.
+func (ls *LibService) XtendRuntimeJars() ([]string, error) {
+	bundled := map[string][]string{
+		XtendLibCoord: {"compilers", "xtend-runtime", "org", "eclipse", "xtend", "org.eclipse.xtend.lib", "2.38.0", "org.eclipse.xtend.lib-2.38.0.jar"},
+		XbaseLibCoord: {"compilers", "xtend-runtime", "org", "eclipse", "xtext", "org.eclipse.xtext.xbase.lib", "2.38.0", "org.eclipse.xtext.xbase.lib-2.38.0.jar"},
+	}
+	var jars []string
+	for _, coord := range XtendRuntimeLibCoords() {
+		if path, err := ls.fs.ResolveFilePath(bundled[coord]...); err == nil {
+			jars = append(jars, path)
+			continue
+		}
+		art, err := ls.findArtifact(ls.BuildLibsBox, coord)
+		if err != nil {
+			return nil, fmt.Errorf("Xtend runtime library %s not found (no bundled compilers/xtend-runtime jar, and %v)", coord, err)
+		}
+		jars = append(jars, art.ArtifactFile)
+	}
+	return jars, nil
+}
+
 func (ls *LibService) buildClasspathIndex(all []resolver.Artifact) map[string]*resolver.Artifact {
 	idx := make(map[string]*resolver.Artifact)
 	for i := range all {

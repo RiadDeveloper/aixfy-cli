@@ -21,6 +21,13 @@ import org.eclipse.xtext.validation.Issue
 object AixfyXtendDriver {
     private const val ENGINE = "2.38.0"
 
+    // log4j's BasicConfigurator adds a ConsoleAppender to the root
+    // logger on EVERY call: in the daemon this JVM serves many
+    // compiles, so an unguarded call here would duplicate every
+    // log line once per compile served. Configure once per JVM —
+    // the cold path calls run() once per JVM, so it is unaffected.
+    @Volatile private var loggingConfigured = false
+
     private class CountingCompiler : XtendBatchCompiler() {
         var errors = 0
             private set
@@ -32,7 +39,14 @@ object AixfyXtendDriver {
     }
 
     fun run(a: XtendCompilerArgs): Int {
-        BasicConfigurator.configure()
+        if (!loggingConfigured) {
+            synchronized(this) {
+                if (!loggingConfigured) {
+                    BasicConfigurator.configure()
+                    loggingConfigured = true
+                }
+            }
+        }
         AixfyXtendLogger.verbose = a.verbose
         AixfyXtendLogger.dbg("AixfyXtend 1.0.0 starting (engine $ENGINE)")
         // Explicit setter calls, not Kotlin property syntax: the

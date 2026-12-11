@@ -16,6 +16,9 @@
 # Keep the entry point so `java -jar` keeps working
 -keep public class com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt { public static void main(java.lang.String[]); }
 
+# Keep the daemon entry point so `java -cp <jar> ...AixfyXtendDaemonKt --state-file ...` keeps working
+-keep public class com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendDaemonKt { public static void main(java.lang.String[]); }
+
 # Engine callbacks into the driver (XtendBatchCompiler calls
 # reportIssues; Guice constructs the subclass)
 -keepclassmembers class com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendDriver$CountingCompiler { <init>(); public void reportIssues(java.lang.Iterable); }

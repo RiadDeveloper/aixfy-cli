@@ -962,6 +962,144 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	}
 	kotlinDaemonCmd.AddCommand(kotlinDaemonStartCmd, kotlinDaemonStopCmd, kotlinDaemonStatusCmd)
 
+	// Xtend daemon commands — the warm-JVM Xtend compiler
+	// (see xtend_daemon.go). Same shape as kotlin-daemon: the
+	// daemon starts itself on the first Xtend build, exits by
+	// itself after 600s idle, and never breaks a build when it
+	// is unavailable. These three subcommands are the manual
+	// controls: start it and warm it up (the app calls this at
+	// launch, so the first build compiles warm), stop it now
+	// (the app calls this when it exits), or check whether it
+	// is alive.
+	var xtendDaemonCmd = &cobra.Command{
+		Use:   "xtend-daemon",
+		Short: "Manage the warm Xtend compiler daemon.",
+		Long:  "The Xtend daemon keeps one JVM hot across builds so Xtend compiles in ~1s instead of ~4.5s cold. It starts itself on the first Xtend build, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold compile).",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			_ = cmd.Help()
+		},
+	}
+	var xtendDaemonStartCmd = &cobra.Command{
+		Use:   "start",
+		Short: "Start the warm Xtend compiler daemon and warm it up.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			jar, err := lib.AixfyXtendJar()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			bc := NewBuildCommand(fs, lgr, lib)
+			major, err := bc.getJavaMajorVersionE()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newXtendDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+			// The warmup compiles a trivial class with one
+			// string-template method: it still needs the two
+			// Xtend runtime libraries on its classpath, like a
+			// real build. A resolution failure here is not
+			// fatal to starting — the warmup then reports the
+			// compiler's own error.
+			var runtimeJars []string
+			if jars, err := lib.XtendRuntimeJars(); err == nil {
+				runtimeJars = jars
+			}
+			started, _, err := client.start(runtimeJars, "")
+			if err != nil {
+				if started {
+					lgr.Err(fmt.Sprintf("Xtend daemon started, but the warmup failed: %v — the daemon is running cold; the first Xtend build will warm it up instead.", err))
+				} else {
+					lgr.Err(err.Error())
+				}
+				os.Exit(1)
+			}
+			if started {
+				lgr.Info("Xtend daemon started and warmed up — the first Xtend build now compiles warm.")
+			} else {
+				lgr.Info("Xtend daemon already running and warm.")
+			}
+		},
+	}
+	var xtendDaemonStopCmd = &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the warm Xtend compiler daemon.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newXtendDaemonClient(fs, nil, nil, false, "", 0, "")
+			if err := client.stop(); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lgr.Info("Xtend daemon stopped.")
+		},
+	}
+	var xtendDaemonStatusCmd = &cobra.Command{
+		Use:   "status",
+		Short: "Show whether the warm Xtend compiler daemon is running.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			// Best-effort fingerprint inputs: when the compiler
+			// jar or java cannot be resolved, status still
+			// reports the daemon's liveness and says the
+			// fingerprint is unknown instead of failing.
+			client := newXtendDaemonClient(fs, nil, nil, false, "", 0, "")
+			if lib, err := services.NewLibService(fs, lgr); err == nil {
+				if jar, err := lib.AixfyXtendJar(); err == nil {
+					bc := NewBuildCommand(fs, lgr, lib)
+					if major, err := bc.getJavaMajorVersionE(); err == nil {
+						client = newXtendDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+					}
+				}
+			}
+			st, listening, fpKnown, fpMatches, err := client.status()
+			if err != nil {
+				lgr.Info("Xtend daemon: not running.")
+				os.Exit(0)
+			}
+			started := time.Unix(st.StartedUnix, 0).Format("2006-01-02 15:04:05")
+			if !listening {
+				lgr.Info(fmt.Sprintf("Xtend daemon: recorded on port %d (pid %d, started %s) but not answering — it is stale; the next Xtend build restarts it.", st.Port, st.PID, started))
+				os.Exit(0)
+			}
+			fpNote := "unknown (could not check the compiler jar)"
+			if fpKnown {
+				if fpMatches {
+					fpNote = "matches the current compiler jar"
+				} else {
+					fpNote = "does NOT match the current compiler jar — the next Xtend build restarts the daemon"
+				}
+			}
+			lgr.Info(fmt.Sprintf("Xtend daemon: listening on 127.0.0.1:%d (pid %d, started %s). Compiler fingerprint: %s.", st.Port, st.PID, started, fpNote))
+		},
+	}
+	xtendDaemonCmd.AddCommand(xtendDaemonStartCmd, xtendDaemonStopCmd, xtendDaemonStatusCmd)
+
 	// Create Command
 	var packageOpt string
 	var languageOpt string
@@ -2000,12 +2138,13 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	doctorCmd.GroupID = "tooling"
 	jetifyCmd.GroupID = "tooling"
 	kotlinDaemonCmd.GroupID = "tooling"
+	xtendDaemonCmd.GroupID = "tooling"
 	migrateCmd.GroupID = "tooling"
 	copyCmd.GroupID = "tooling"
 	upgradeCmd.GroupID = "system"
 	uninstallCmd.GroupID = "system"
 	versionCmd.GroupID = "system"
-	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd)
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd, xtendDaemonCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

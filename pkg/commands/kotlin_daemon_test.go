@@ -119,9 +119,9 @@ func hungDaemon(t *testing.T) (net.Listener, *atomic.Int32) {
 // quickly, loudly (the error), and with exactly one request
 // (no retry of the same daemon).
 func TestKotlinDaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
-	oldWarm := kotlinDaemonCompileTimeoutWarm
-	kotlinDaemonCompileTimeoutWarm = 300 * time.Millisecond
-	t.Cleanup(func() { kotlinDaemonCompileTimeoutWarm = oldWarm })
+	oldWarm := daemonCompileTimeoutWarm
+	daemonCompileTimeoutWarm = 300 * time.Millisecond
+	t.Cleanup(func() { daemonCompileTimeoutWarm = oldWarm })
 
 	c, _ := testDaemonClient(t)
 	fp, err := c.fingerprint()
@@ -246,7 +246,7 @@ func TestKotlinDaemonFingerprintChangesWithJar(t *testing.T) {
 	if err := os.WriteFile(jar2, []byte("different fake jar bytes"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	c.aixfycJar = jar2
+	c.jarPath = jar2
 	fp2, err := c.fingerprint()
 	if err != nil {
 		t.Fatal(err)

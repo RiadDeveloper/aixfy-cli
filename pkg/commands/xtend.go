@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/jarsecurity"
@@ -227,18 +228,14 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 	return output, nil
 }
 
-// runAixfyXtendCompiler runs OUR Xtend compiler driver (AixfyXtend,
-// compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) over a project's
-// src/ directory: driverJar is the single fat jar (AixfyXtendJar),
-// projectCp the classpath the generated code compiles against, srcDirs
-// the source roots, genDir where the generated Java goes, tempDir a
-// writable temp directory for the compiler's temp classes dir (see
-// xtendTempDir — never the JVM default). The driver is invoked by
-// main class + args file, like AixfyC, and exits 1 whenever ERROR
-// issues were reported — even when the engine's compile() returns
-// true. The fallback path (runXtendCompiler over the sync-box jars)
-// stays for installs without the bundled jar.
-func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []string, genDir string, tempDir string, javaExe string, argsFile string, logFn func(string)) ([]string, error) {
+// aixfyXtendDriverArgs builds the AixfyXtend driver arguments
+// (the content of the xtendc.args file) from the project
+// classpath, source roots, output dir and temp dir. One builder,
+// shared by the cold spawn (runAixfyXtendCompiler) and the
+// daemon attempt (tryXtendDaemonCompile writes the same file
+// before trying the daemon), so both paths compile from
+// byte-identical inputs.
+func aixfyXtendDriverArgs(projectCp []string, srcDirs []string, genDir string, tempDir string) []string {
 	driverArgs := []string{
 		"--cp", strings.Join(projectCp, getCpSeparator()),
 		// UTF-8, always: string templates use « » for interpolation,
@@ -259,6 +256,77 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 	for _, srcDir := range srcDirs {
 		driverArgs = append(driverArgs, getShortPath(srcDir))
 	}
+	return driverArgs
+}
+
+// tryXtendDaemonCompile attempts one Xtend compile through the
+// warm daemon (see xtend_daemon.go). It returns:
+//
+//	(false, nil): the daemon is disabled or unavailable —
+//	  compile cold, exactly like before the daemon. A daemon
+//	  that timed out warns loudly first (see below) so the user
+//	  knows the daemon path did not serve this build — the
+//	  build still completes through the cold compile.
+//	(true, nil): the daemon compiled cleanly.
+//	(true, err): the daemon answered and the compile failed —
+//	  do NOT retry cold; the compiler's own errors were already
+//	  streamed to the log.
+func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string) (bool, error) {
+	if !xtendDaemonEnabled(bc.noDaemon) {
+		return false, nil
+	}
+	javaMajor, err := bc.getJavaMajorVersionE()
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("Xtend daemon unavailable: could not determine Java version: %v", err))
+		return false, nil
+	}
+	t0 := time.Now()
+	client := newXtendDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, driverJar)
+	// Announce a daemon start BEFORE the wait (see
+	// daemonNeedsStart): the first build of the day starts the
+	// daemon JVM (~20s) and until now nothing said so — only the
+	// generic 15s heartbeat. A warm daemon answers the dial, so
+	// this stays silent on the fast path.
+	announcedStart := client.daemonNeedsStart()
+	if announcedStart {
+		bc.lgr.Info("Starting the Xtend compiler daemon — first compile takes a while, later builds reuse it")
+	}
+	served, started, err := client.compile(argsFile)
+	if !served {
+		if err != nil {
+			// The daemon timed out (wedged — its handler
+			// never answered) and was killed; the cold
+			// compile below still runs, so this is a
+			// warning, not a failure — but it must be loud:
+			// before this fix the same stall showed only
+			// the 15s "Still working" heartbeat, forever.
+			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct compile", err))
+		}
+		return false, nil
+	}
+	if started && !announcedStart {
+		// The daemon was (re)started after the pre-check — a
+		// fingerprint change, or a daemon that died
+		// mid-request — so the warm-up note still belongs here.
+		bc.lgr.Info("Xtend daemon started — warming up (first compile is slower, later builds reuse it)")
+	}
+	bc.profile("xtend (daemon)", t0)
+	return true, err
+}
+
+// runAixfyXtendCompiler runs OUR Xtend compiler driver (AixfyXtend,
+// compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) over a project's
+// src/ directory: driverJar is the single fat jar (AixfyXtendJar),
+// projectCp the classpath the generated code compiles against, srcDirs
+// the source roots, genDir where the generated Java goes, tempDir a
+// writable temp directory for the compiler's temp classes dir (see
+// xtendTempDir — never the JVM default). The driver is invoked by
+// main class + args file, like AixfyC, and exits 1 whenever ERROR
+// issues were reported — even when the engine's compile() returns
+// true. The fallback path (runXtendCompiler over the sync-box jars)
+// stays for installs without the bundled jar.
+func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []string, genDir string, tempDir string, javaExe string, argsFile string, logFn func(string)) ([]string, error) {
+	driverArgs := aixfyXtendDriverArgs(projectCp, srcDirs, genDir, tempDir)
 	if err := writeArgsFile(argsFile, driverArgs); err != nil {
 		return nil, fmt.Errorf("failed to write Xtend driver args file %s: %w", argsFile, err)
 	}
@@ -380,9 +448,26 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 
 	var output []string
 	if driverJar, err := bc.lib.AixfyXtendJar(); err == nil && driverJar != "" {
-		output, err = runAixfyXtendCompiler(driverJar, compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir, bc.javaExe(), filepath.Join(bc.fs.BuildFilesDir(), "xtendc.args"), bc.logLine)
-		if err != nil {
-			return nil, err
+		// Warm daemon first: a running daemon compiles in-process
+		// in ~1s; when it is unavailable this falls through to
+		// the cold spawn below, so a daemon failure never breaks a
+		// build. A daemon compile failure (served=true) returns
+		// here and is never retried cold. The args file is written
+		// once here and shared by both paths, so the daemon and
+		// the cold spawn compile from byte-identical inputs.
+		argsFile := filepath.Join(bc.fs.BuildFilesDir(), "xtendc.args")
+		if err := writeArgsFile(argsFile, aixfyXtendDriverArgs(compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir)); err != nil {
+			return nil, fmt.Errorf("failed to write Xtend driver args file %s: %w", argsFile, err)
+		}
+		if served, err := bc.tryXtendDaemonCompile(driverJar, argsFile); served {
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			output, err = runAixfyXtendCompiler(driverJar, compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir, bc.javaExe(), argsFile, bc.logLine)
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		compilerJars, err := bc.lib.XtendCompilerJars()
