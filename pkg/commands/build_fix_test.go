@@ -13,6 +13,7 @@ import (
 
 	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 )
 
@@ -1789,5 +1790,85 @@ func TestListSourceFilesSymlinkedFilePrefersRealPath(t *testing.T) {
 	}
 	if len(javaFiles) != 1 || filepath.Base(javaFiles[0]) != "SymLink.java" {
 		t.Fatalf("control: java = %v, want exactly [SymLink.java]", javaFiles)
+	}
+}
+
+// TestExtensionDependenciesMemoizedPerBuild (S15): the sync check,
+// the merge, the desugar classpath, the library jars and the
+// ProGuard rules each re-resolved the same extension closure from
+// the boxes. The second call with the same flags must serve the
+// memoized answer even after the box changes; a different flag
+// combo recomputes; clearing the memo recomputes too.
+func TestExtensionDependenciesMemoizedPerBuild(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: MemoTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	if lib.ExtensionDepsBox == nil {
+		t.Fatal("ExtensionDepsBox is nil in a project dir")
+	}
+	demo := resolver.Artifact{Coordinate: "com.example:demo:1.0", Scope: resolver.ScopeCompile, Packaging: "jar"}
+	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{demo.Coordinate: demo}); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Dependencies = []string{"com.example:demo:1.0"}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger(), lib: lib}
+	deps1, err := bc.extensionDependencies(cfg, false, true, true)
+	if err != nil {
+		t.Fatalf("extensionDependencies: %v", err)
+	}
+	if len(deps1) != 1 || deps1[0].Coordinate != demo.Coordinate {
+		t.Fatalf("first call = %v, want [%s]", deps1, demo.Coordinate)
+	}
+	// A box change after the first call must not leak into the
+	// memoized answer for the same flags.
+	extra := resolver.Artifact{Coordinate: "com.example:extra:1.0", Scope: resolver.ScopeCompile, Packaging: "jar"}
+	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{extra.Coordinate: extra}); err != nil {
+		t.Fatalf("PutAll extra: %v", err)
+	}
+	deps2, err := bc.extensionDependencies(cfg, false, true, true)
+	if err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	if len(deps2) != 1 {
+		t.Fatalf("second call with same flags = %d deps, want 1 (memoized)", len(deps2))
+	}
+	// A different flag combo recomputes and sees the new artifact.
+	deps3, err := bc.extensionDependencies(cfg, false, false, true)
+	if err != nil {
+		t.Fatalf("other flags: %v", err)
+	}
+	found := false
+	for _, d := range deps3 {
+		if d.Coordinate == extra.Coordinate {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("other flag combo = %v, want it to see %s", deps3, extra.Coordinate)
+	}
+	// Clearing the memo recomputes the first combo too.
+	bc.extDepsMemo = nil
+	deps4, err := bc.extensionDependencies(cfg, false, true, true)
+	if err != nil {
+		t.Fatalf("after clear: %v", err)
+	}
+	found = false
+	for _, d := range deps4 {
+		if d.Coordinate == extra.Coordinate {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("after clear = %v, want it to see %s", deps4, extra.Coordinate)
 	}
 }

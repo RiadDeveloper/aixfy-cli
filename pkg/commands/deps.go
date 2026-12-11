@@ -2296,8 +2296,13 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 	// missing-package error. Local .jar/.aar entries are already
 	// skipped inside remoteConfigRoots.
 	if dc.lib.ExtensionDepsBox != nil {
+		// The box keys are parsed once into a triple set (S15):
+		// boxHasCoord used to re-scan and re-parse every key for
+		// every config root, O(roots x keys) with a coordinate
+		// parse per key per root.
+		triples := dc.boxCoordTriples(dc.lib.ExtensionDepsBox)
 		for _, coord := range remoteConfigRoots(cfg) {
-			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
+			if !dc.boxHasCoordWithTriples(dc.lib.ExtensionDepsBox, coord, triples) {
 				return true // missing from cache!
 			}
 		}
@@ -2329,7 +2334,26 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 // (g:a:v:aar) parse with version "aar", so they deliberately do NOT
 // match here: the next sync re-resolves and migrates them.
 // Without this, doProjectDepsNeedSync re-synced on every run.
-func (dc *DepsCommand) boxHasCoord(box *resolver.CacheBox, coord string) bool {
+// boxCoordTriples parses every box key once into a set of
+// "group:artifact:version" triples (S15): doProjectDepsNeedSync
+// checks ~10 config roots against the box, and parsing every key
+// per root was O(roots x keys). Legacy mangled keys (g:a:v:aar)
+// parse with version "aar", so they deliberately do NOT match
+// here — same rule as boxHasCoord.
+func (dc *DepsCommand) boxCoordTriples(box *resolver.CacheBox) map[string]struct{} {
+	triples := make(map[string]struct{}, len(box.Keys()))
+	for _, k := range box.Keys() {
+		if kp, err := resolver.ParseArtifactCoordinate(k); err == nil {
+			triples[kp.GroupID+":"+kp.ArtifactID+":"+kp.Version] = struct{}{}
+		}
+	}
+	return triples
+}
+
+// boxHasCoordWithTriples is boxHasCoord against a prebuilt triple
+// set (S15): the set is built once per doProjectDepsNeedSync call
+// instead of once per config root.
+func (dc *DepsCommand) boxHasCoordWithTriples(box *resolver.CacheBox, coord string, triples map[string]struct{}) bool {
 	coord = strings.TrimSpace(coord)
 	if art, err := box.Get(coord); err == nil && art != nil {
 		return true
@@ -2339,15 +2363,15 @@ func (dc *DepsCommand) boxHasCoord(box *resolver.CacheBox, coord string) bool {
 		if art, err := box.Get(canonical); err == nil && art != nil {
 			return true
 		}
-		for _, k := range box.Keys() {
-			if kp, err := resolver.ParseArtifactCoordinate(k); err == nil {
-				if kp.GroupID == parsed.GroupID && kp.ArtifactID == parsed.ArtifactID && kp.Version == parsed.Version {
-					return true
-				}
-			}
+		if _, ok := triples[canonical]; ok {
+			return true
 		}
 	}
 	return false
+}
+
+func (dc *DepsCommand) boxHasCoord(box *resolver.CacheBox, coord string) bool {
+	return dc.boxHasCoordWithTriples(box, coord, dc.boxCoordTriples(box))
 }
 
 func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, extension []resolver.Artifact) error {

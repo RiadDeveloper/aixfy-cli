@@ -520,3 +520,40 @@ func TestCollectEditorJarsWarnsOnClassesJarError(t *testing.T) {
 		// no assertion beyond surviving the call
 	}
 }
+
+// S15 — boxHasCoordWithTriples must agree with boxHasCoord on
+// every shape: exact key, Gradle-stored AAR key, and the legacy
+// mangled key that must NOT match.
+func TestBoxHasCoordWithTriplesMatchesBoxHasCoord(t *testing.T) {
+	dir := t.TempDir()
+	box, err := resolver.OpenCacheBox(dir, "deps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.PutAll(map[string]resolver.Artifact{
+		"androidx.appcompat:appcompat:aar:1.7.0": {Coordinate: "androidx.appcompat:appcompat:aar:1.7.0", Packaging: "aar"},
+		"com.example:demo:1.0":                   {Coordinate: "com.example:demo:1.0", Packaging: "jar"},
+		"androidx.appcompat:appcompat:1.7.0:aar": {Coordinate: "androidx.appcompat:appcompat:1.7.0:aar", Packaging: "1.7.0"},
+	}); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	dc := &DepsCommand{lgr: services.NewLogger()}
+	triples := dc.boxCoordTriples(box)
+	cases := []struct {
+		coord string
+		want  bool
+	}{
+		{"androidx.appcompat:appcompat:1.7.0", true},
+		{"androidx.appcompat:appcompat:aar:1.7.0", true},
+		{"com.example:demo:1.0", true},
+		{"com.example:missing:1.0", false},
+	}
+	for _, tc := range cases {
+		if got := dc.boxHasCoord(box, tc.coord); got != tc.want {
+			t.Fatalf("boxHasCoord(%q) = %v, want %v", tc.coord, got, tc.want)
+		}
+		if got := dc.boxHasCoordWithTriples(box, tc.coord, triples); got != tc.want {
+			t.Fatalf("boxHasCoordWithTriples(%q) = %v, want %v", tc.coord, got, tc.want)
+		}
+	}
+}

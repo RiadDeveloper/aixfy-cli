@@ -61,7 +61,20 @@ type BuildCommand struct {
 	// 2,728 classes. The jars do not change during a build, so
 	// one scan per list per build is enough.
 	kotlinRefMemo map[string]kotlinRefResult
-	blocks        bool
+	// extDepsMemo caches LibService.ExtensionDependencies per
+	// build (S15): the sync check, the merge, the desugar
+	// classpath, the library jars and the ProGuard rules each
+	// re-resolved the same closure from the boxes (a box walk
+	// plus a reachability recompute, ~106 artifacts on AdMob),
+	// and the boxes do not change between those calls — the
+	// sync already ran, and the on-demand stdlib fetch clears
+	// the memo before anything re-resolves. Keyed by the three
+	// include flags; the config is fixed for one Run. Callers
+	// get a fresh shallow copy, so a caller appending to its
+	// list can never corrupt the memoized one. An error is
+	// cached too, like the classpath cache above.
+	extDepsMemo map[extDepsKey]extDepsResult
+	blocks      bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -933,6 +946,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// build's resolution to this one.
 	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
 	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, nil, false
+	bc.extDepsMemo = nil
 
 	// Tell the resolver the JDK version up front (release file
 	// only, no probe — a probe here would spawn a JVM on the
@@ -1218,7 +1232,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	needDevSync := bc.devDepsNeedSync(cfg)
 	var extDeps []resolver.Artifact
 	var needProjectSync bool
-	extDeps, err = bc.lib.ExtensionDependencies(cfg, false, true, true)
+	extDeps, err = bc.extensionDependencies(cfg, false, true, true)
 	if err != nil {
 		bc.lgr.Warn(fmt.Sprintf("Could not list extension dependencies (%v); assuming a sync is needed.", err))
 		needProjectSync = true
@@ -3657,7 +3671,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	}
 
 	// 2. Merge dependencies
-	deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
+	deps, err := bc.extensionDependencies(cfg, false, false, true)
 	if err != nil {
 		return "", err
 	}
@@ -4404,6 +4418,11 @@ func (bc *BuildCommand) fetchKotlinStdlib(ktVer string, cfg *config.Config) erro
 	if _, err := dc.syncArtifacts(res, bc.lib.BuildLibsBox, coords, nil, true, false); err != nil {
 		return err
 	}
+	// The fetch changed a box, so the memoized extension
+	// closure is stale: clear it before anything re-resolves
+	// (same hook as the compile-classpath cache in
+	// buildCompileClasspath).
+	bc.extDepsMemo = nil
 	return nil
 }
 
@@ -4546,7 +4565,7 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 	if err != nil {
 		return fmt.Errorf("failed to list provided dependencies for the desugar classpath: %w", err)
 	}
-	extDeps, err := bc.lib.ExtensionDependencies(cfg, false, true, true)
+	extDeps, err := bc.extensionDependencies(cfg, false, true, true)
 	if err != nil {
 		return fmt.Errorf("failed to list extension dependencies for the desugar classpath: %w", err)
 	}
@@ -4649,7 +4668,7 @@ func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]
 		bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, fmt.Errorf("failed to list provided dependencies for the %s library classpath: %w", what, err), true
 		return nil, bc.libraryJarsCacheErr
 	}
-	if closure, err := bc.lib.ExtensionDependencies(cfg, false, false, true); err == nil {
+	if closure, err := bc.extensionDependencies(cfg, false, false, true); err == nil {
 		provided = dropSupersededProvidedStdlib(closure, provided, bc.warnOnce)
 	}
 	jars, err := bc.expandLibraryJars(provided, what)
@@ -5223,6 +5242,45 @@ func mergedJarsContainKotlin(jarPaths []string) bool {
 		}
 	}
 	return false
+}
+
+// extDepsKey is the memo key for one ExtensionDependencies
+// resolution (S15): the three include flags. The config is
+// fixed for one Run, so it needs no part in the key.
+type extDepsKey struct {
+	includeAi2ProvidedDeps     bool
+	includeProjectProvidedDeps bool
+	includeLocal               bool
+}
+
+// extDepsResult is one memoized ExtensionDependencies answer (S15).
+type extDepsResult struct {
+	deps []resolver.Artifact
+	err  error
+}
+
+// extensionDependencies is LibService.ExtensionDependencies
+// memoized per build (S15): the sync check, the merge, the
+// desugar classpath, the library jars and the ProGuard rules
+// each re-resolved the same closure from the boxes, and the
+// boxes do not change between those calls — the sync already
+// ran, and the on-demand stdlib fetch clears the memo before
+// anything re-resolves (see fetchKotlinStdlib). Callers get a
+// fresh shallow copy of the memoized list, so a caller
+// appending to its list can never corrupt the memo. An error
+// is cached too: the inputs are identical, so a recompute
+// would fail the same way.
+func (bc *BuildCommand) extensionDependencies(cfg *config.Config, includeAi2ProvidedDeps, includeProjectProvidedDeps, includeLocal bool) ([]resolver.Artifact, error) {
+	key := extDepsKey{includeAi2ProvidedDeps: includeAi2ProvidedDeps, includeProjectProvidedDeps: includeProjectProvidedDeps, includeLocal: includeLocal}
+	if bc.extDepsMemo == nil {
+		bc.extDepsMemo = make(map[extDepsKey]extDepsResult)
+	}
+	if r, ok := bc.extDepsMemo[key]; ok {
+		return append([]resolver.Artifact(nil), r.deps...), r.err
+	}
+	deps, err := bc.lib.ExtensionDependencies(cfg, includeAi2ProvidedDeps, includeProjectProvidedDeps, includeLocal)
+	bc.extDepsMemo[key] = extDepsResult{deps: deps, err: err}
+	return append([]resolver.Artifact(nil), deps...), err
 }
 
 // kotlinRefResult is one memoized mergedJarsRefKotlin answer (S14).
@@ -8739,7 +8797,7 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 	// were merged) for the matches-nothing warning at the end.
 	var collectedRules []collectedProguardRules
 	if cfg.CollectRules {
-		deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
+		deps, err := bc.extensionDependencies(cfg, false, false, true)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list extension dependencies for collected ProGuard rules: %w", err)
 		}
