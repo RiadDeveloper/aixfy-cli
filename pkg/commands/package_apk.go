@@ -3,6 +3,8 @@ package commands
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"fmt"
 	"hash/crc32"
@@ -82,6 +84,21 @@ const packageApkGradleJar = "aixfy-gradle-9.9.3.jar"
 // packageApkBundleName is the release bundle zip shipped as an
 // asset (the CLI input the app extracts).
 const packageApkBundleName = "aixfy-android-bundle.zip"
+
+// packageApkIdentityAsset is the content-identity asset stamped
+// into the APK next to the bundle: one key=sha256hex line per
+// payload setup extracts (bundle, template, bootstrap,
+// aapt2libs). The shell (TermuxSetup/BundleIdentity) decides
+// extraction freshness from these hashes, never versionCode —
+// versionCode is frozen at 2 across v1.0.0 replace releases, so
+// versionCode markers left the extracted trees stale forever.
+const packageApkIdentityAsset = "cli/aixfy-content.identity"
+
+// packageApkBundleManifest is the bundle zip entry holding the
+// bundle's signed manifest (every bundle file with its SHA-256).
+// Hashing it identifies the whole bundle content without
+// hashing the ~400 MB zip.
+const packageApkBundleManifest = "aixfy-android-bundle.manifest.json"
 
 var (
 	packageApkOutputFlag       string
@@ -498,6 +515,107 @@ func packageApkBundleHasEntry(bundlePath, name string) (bool, error) {
 	return false, nil
 }
 
+// packageApkBundleIdentity identifies the bundle CONTENT: the
+// SHA-256 of its signed manifest entry, which itself hashes
+// every file in the bundle (release.sh generates it from the
+// bundle stage), so any changed jar, binary or JDK file changes
+// the identity and an unchanged bundle keeps it. A bundle with
+// no manifest entry (hand-packed) falls back to hashing the
+// whole zip — slower, still exact.
+func packageApkBundleIdentity(bundlePath string) (string, error) {
+	r, err := zip.OpenReader(bundlePath)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name != packageApkBundleManifest {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", fmt.Errorf("cannot read %s in the CLI bundle %s: %v", packageApkBundleManifest, bundlePath, err)
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, rc)
+		rc.Close()
+		if copyErr != nil {
+			return "", fmt.Errorf("cannot read %s in the CLI bundle %s: %v", packageApkBundleManifest, bundlePath, copyErr)
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	return packageApkFileIdentity(bundlePath)
+}
+
+// packageApkFileIdentity is the SHA-256 of one file, streamed.
+func packageApkFileIdentity(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("cannot hash %s: %v", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// packageApkAssetsIdentity hashes a set of assets as name\0bytes\0
+// in name order, so the identity covers both the file set and
+// every file's content (a renamed or added template file counts).
+func packageApkAssetsIdentity(assets []packageApkAsset) (string, error) {
+	sorted := append([]packageApkAsset(nil), assets...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].name < sorted[j].name })
+	h := sha256.New()
+	for _, asset := range sorted {
+		h.Write([]byte(asset.name))
+		h.Write([]byte{0})
+		if asset.data != nil {
+			h.Write(asset.data)
+		} else {
+			f, err := os.Open(asset.path)
+			if err != nil {
+				return "", fmt.Errorf("cannot hash asset %s (%s): %v", asset.name, asset.path, err)
+			}
+			_, copyErr := io.Copy(h, f)
+			f.Close()
+			if copyErr != nil {
+				return "", fmt.Errorf("cannot hash asset %s (%s): %v", asset.name, asset.path, copyErr)
+			}
+		}
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// packageApkContentIdentity renders the identity asset text:
+// one key=sha256hex line per extracted payload, in the order
+// the shell's BundleIdentity expects them. Deterministic for
+// identical inputs — a replace release whose payloads did not
+// change produces the identical asset, and the phone skips
+// every re-extraction.
+func packageApkContentIdentity(bundlePath, bootstrapZip string, templateAssets, aapt2LibAssets []packageApkAsset) (string, error) {
+	bundle, err := packageApkBundleIdentity(bundlePath)
+	if err != nil {
+		return "", fmt.Errorf("cannot identify the CLI bundle %s: %v", bundlePath, err)
+	}
+	template, err := packageApkAssetsIdentity(templateAssets)
+	if err != nil {
+		return "", err
+	}
+	bootstrap, err := packageApkFileIdentity(bootstrapZip)
+	if err != nil {
+		return "", fmt.Errorf("cannot identify the Termux bootstrap %s: %v", bootstrapZip, err)
+	}
+	aapt2libs, err := packageApkAssetsIdentity(aapt2LibAssets)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("bundle=%s\ntemplate=%s\nbootstrap=%s\naapt2libs=%s\n",
+		bundle, template, bootstrap, aapt2libs), nil
+}
+
 // collectPackageApkTemplateAssets walks the template tree for the
 // files the app needs on-device to rebuild itself (shell sources +
 // res, Termux files, packaging notes). They land in the APK under
@@ -647,7 +765,7 @@ func signPackageApk(tools *apkTools, keystorePath, alias, storePass, keyPass, in
 	return nil
 }
 
-// verifyPackageApk checks the finished APK four ways, and fails
+// verifyPackageApk checks the finished APK five ways, and fails
 // loudly on the first failure — an APK that fails any of these
 // is not reported as a success:
 //   - apksigner verify (the signature is valid),
@@ -656,8 +774,11 @@ func signPackageApk(tools *apkTools, keystorePath, alias, storePass, keyPass, in
 //   - aapt2 dump badging (package, versionCode and SDK versions
 //     are what the manifest + version.txt said, and the
 //     launchable activity is present),
-//   - the dex defines every component class the manifest declares.
-func verifyPackageApk(tools *apkTools, manifest *packageApkManifest, versionCode int, apkPath, workDir string, javaEnv []string) error {
+//   - the dex defines every component class the manifest declares,
+//   - the content-identity asset is present and byte-identical
+//     to the identity computed from the packed payloads (setup
+//     freshness on the phone depends on it).
+func verifyPackageApk(tools *apkTools, manifest *packageApkManifest, versionCode int, apkPath, workDir string, javaEnv []string, contentIdentity string) error {
 	if tools.apksignerJar != "" {
 		args := apkJavaArgs(tools, workDir, "-jar", tools.apksignerJar, "verify", "--verbose", apkPath)
 		out, err := runToolOutput(tools.java, args, javaEnv)
@@ -704,7 +825,40 @@ func verifyPackageApk(tools *apkTools, manifest *packageApkManifest, versionCode
 			return fmt.Errorf("the dex in %s holds no %s class — the shell class did not make it into the APK", apkPath, class)
 		}
 	}
+	if err := verifyPackageApkIdentity(apkPath, contentIdentity); err != nil {
+		return err
+	}
 	return nil
+}
+
+// verifyPackageApkIdentity reads the content-identity asset back
+// out of the finished APK and compares it byte for byte with
+// the identity computed from the payloads that were packed.
+func verifyPackageApkIdentity(apkPath, contentIdentity string) error {
+	r, err := zip.OpenReader(apkPath)
+	if err != nil {
+		return fmt.Errorf("cannot open %s to verify the content identity: %v", apkPath, err)
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name != "assets/"+packageApkIdentityAsset {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("cannot read the content identity in %s: %v", apkPath, err)
+		}
+		data, readErr := io.ReadAll(rc)
+		rc.Close()
+		if readErr != nil {
+			return fmt.Errorf("cannot read the content identity in %s: %v", apkPath, readErr)
+		}
+		if string(data) != contentIdentity {
+			return fmt.Errorf("the content identity in %s does not match the packed payloads:\nAPK:\n%scomputed:\n%s", apkPath, data, contentIdentity)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s holds no assets/%s — setup on the phone would fall back to versionCode markers and leave extracted trees stale", apkPath, packageApkIdentityAsset)
 }
 
 // verifyPackageApkDexComplete checks that every .class file
@@ -1187,6 +1341,9 @@ func buildPackageApkGoBinary(soPath string) error {
 type packageApkAsset struct {
 	name string
 	path string
+	// data, when non-nil, is the asset content itself (the
+	// generated content-identity asset has no file on disk).
+	data []byte
 }
 
 // assemblePackageApk writes the unsigned APK: every entry of the
@@ -1266,11 +1423,7 @@ func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string,
 			return fail(err)
 		}
 	}
-	writeStored := func(name, srcPath string) error {
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return fmt.Errorf("cannot read %s: %v", srcPath, err)
-		}
+	writeStoredBytes := func(name string, data []byte) error {
 		hdr := &zip.FileHeader{
 			Name:               name,
 			Method:             zip.Store,
@@ -1286,6 +1439,13 @@ func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string,
 		_, err = w.Write(data)
 		return err
 	}
+	writeStored := func(name, srcPath string) error {
+		data, err := os.ReadFile(srcPath)
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v", srcPath, err)
+		}
+		return writeStoredBytes(name, data)
+	}
 	if err := writeStored("lib/arm64-v8a/libaixfy.so", soPath); err != nil {
 		return fail(fmt.Errorf("cannot add the CLI native library: %v", err))
 	}
@@ -1296,7 +1456,13 @@ func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string,
 		return fail(fmt.Errorf("cannot add the aapt2 native library: %v", err))
 	}
 	for _, asset := range assets {
-		if err := writeStored("assets/"+asset.name, asset.path); err != nil {
+		var err error
+		if asset.data != nil {
+			err = writeStoredBytes("assets/"+asset.name, asset.data)
+		} else {
+			err = writeStored("assets/"+asset.name, asset.path)
+		}
+		if err != nil {
 			return fail(fmt.Errorf("cannot add asset %s: %v", asset.name, err))
 		}
 	}
@@ -1553,6 +1719,19 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	}
 	assets = append(assets, templateAssets...)
+	// The content identity: setup freshness on the phone is
+	// decided by these hashes, not versionCode (frozen across
+	// replace releases). Computed from the exact payloads being
+	// packed, so it can never describe a different bundle.
+	contentIdentity, err := packageApkContentIdentity(bundlePath,
+		template.bootstrapZip, templateAssets, aapt2LibAssets)
+	if err != nil {
+		return "", err
+	}
+	assets = append(assets, packageApkAsset{
+		name: packageApkIdentityAsset,
+		data: []byte(contentIdentity),
+	})
 	if err := assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path, assets, unsignedApk); err != nil {
 		return "", err
 	}
@@ -1602,7 +1781,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	// 6. Verify the finished APK — and only then report
 	// success. A verification failure here means the file in
 	// out/ is not shippable, so it is removed again.
-	if err := verifyPackageApk(tools, template.manifest, template.versionCode, outPath, workDir, javaEnv); err != nil {
+	if err := verifyPackageApk(tools, template.manifest, template.versionCode, outPath, workDir, javaEnv, contentIdentity); err != nil {
 		_ = os.Remove(outPath)
 		return "", err
 	}
@@ -1613,7 +1792,10 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		signed = "debug-signed"
 	}
 	fmt.Printf("  package %s, versionCode %d, versionName %s, %s, zipaligned\n", template.manifest.pkg, template.versionCode, template.versionName, signed)
-	fmt.Println("Verified: apksigner signature OK, zipalign OK, badging OK, every manifest class is in the dex.")
+	fmt.Println("Verified: apksigner signature OK, zipalign OK, badging OK, every manifest class is in the dex, content identity matches the packed payloads.")
+	for _, line := range strings.Split(strings.TrimSpace(contentIdentity), "\n") {
+		fmt.Printf("  content identity %s\n", line)
+	}
 	fmt.Println("Not verified: installing and launching on a phone — install it and check the app opens and the CLI runs.")
 	return outPath, nil
 }

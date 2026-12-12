@@ -975,6 +975,131 @@ final class DaemonPrewarm {
     }
 
     /**
+     * Stops every daemon before setup replaces the extracted CLI
+     * bundle (a replace release with changed content): the old
+     * daemon JVMs hold the old jars, and lazy class loading from
+     * a half-replaced tree would mix old and new code. Called by
+     * TermuxSetup on its setup thread, BEFORE the tree is
+     * deleted. Best-effort and bounded (all five stops in
+     * parallel, {@link #BUNDLE_STOP_TIMEOUT_MS} each): a wedged
+     * daemon never blocks setup forever, and a survivor is still
+     * safe -- its fingerprint names the old jars, so no build
+     * from the new tree will ever use it, and it idle-exits.
+     *
+     * <p>Deliberately NOT the queued stop path: that path checks
+     * {@link TermuxSetup#isReady} (false exactly when the bundle
+     * is stale) and runs the CLI through CliBridge, whose
+     * ensureBundleReady would wait on the setup lock this call
+     * already holds. The CLI binary itself lives in
+     * nativeLibraryDir (always the new one); only the tool tree
+     * is old, and {@code <tool>-daemon stop} needs just the
+     * daemon state file under temp/.</p>
+     *
+     * <p>A running build keeps its daemons (never stop a daemon
+     * out from under a compile); setup normally runs before any
+     * build starts, so this is only a guard.</p>
+     */
+    static void stopAllForBundleReplacement(Context ctx) {
+        synchronized (LOCK) {
+            rememberContextLocked(ctx);
+            // Queued starts/plans belong to the old tree: drop
+            // them and cut running starts short, like a stop.
+            epoch++;
+            Iterator<Task> it = QUEUE.iterator();
+            while (it.hasNext()) {
+                Task task = it.next();
+                if (task.kind != Kind.STOP_ALL) {
+                    it.remove();
+                    if (task.kind == Kind.START) {
+                        pendingStarts.remove(task.startKey());
+                    }
+                }
+            }
+            planPendingPath = null;
+            for (Process proc : runningStartProcesses) {
+                proc.destroy();
+            }
+            warmAtMs.clear();
+            javacWarmPath = null;
+            javacWarmAtMs = 0;
+            recentPlans.clear();
+        }
+        if (buildRunning()) {
+            Log.i(TAG, "Build running; leaving daemons for bundle replacement");
+            return;
+        }
+        Log.i(TAG, "Stopping compiler daemons for bundle replacement");
+        List<Thread> stoppers = new ArrayList<>();
+        for (Daemon daemon : ALL_DAEMONS) {
+            Thread stopper = new Thread(
+                    () -> runRawDaemonStop(ctx, daemon),
+                    "aixfy-daemon-bundle-stop-" + daemon.command);
+            stopper.setDaemon(true);
+            stopper.setPriority(Thread.NORM_PRIORITY);
+            stoppers.add(stopper);
+            stopper.start();
+        }
+        for (Thread stopper : stoppers) {
+            joinQuietly(stopper, BUNDLE_STOP_TIMEOUT_MS + 5000);
+        }
+    }
+
+    /** Hard cap on one daemon stop before a bundle replacement. */
+    private static final long BUNDLE_STOP_TIMEOUT_MS = 10 * 1000L;
+
+    /** One raw {@code <tool>-daemon stop}; see stopAllForBundleReplacement. */
+    private static void runRawDaemonStop(Context ctx, Daemon daemon) {
+        Process proc = null;
+        try {
+            File binary = CliBridge.cliBinary(ctx);
+            if (binary == null || !binary.canExecute()) {
+                return;
+            }
+            ProcessBuilder pb = new ProcessBuilder(
+                    binary.getAbsolutePath(), daemon.command, "stop");
+            pb.directory(ctx.getFilesDir());
+            pb.redirectErrorStream(true);
+            Map<String, String> env = pb.environment();
+            env.putAll(TermuxSetup.env(ctx));
+            env.put("HOME", ctx.getFilesDir().getAbsolutePath());
+            env.put("AIXFY_TERMUX_ENV", "1");
+            proc = pb.start();
+            try {
+                proc.getOutputStream().close();
+            } catch (Throwable ignored) {
+            }
+            List<String> lastLines = new ArrayList<>();
+            Thread drain = drainThread(proc.getInputStream(), lastLines);
+            drain.start();
+            long deadline = System.currentTimeMillis() + BUNDLE_STOP_TIMEOUT_MS;
+            while (true) {
+                try {
+                    int code = proc.exitValue();
+                    Log.i(TAG, "aixfy " + daemon.command + " stop (bundle) "
+                            + (code == 0 ? "done" : "exited " + code)
+                            + lastLineSuffix(lastLines));
+                    break;
+                } catch (IllegalThreadStateException stillRunning) {
+                    if (System.currentTimeMillis() >= deadline) {
+                        Log.w(TAG, "aixfy " + daemon.command
+                                + " stop (bundle) timed out; killing it");
+                        proc.destroy();
+                        break;
+                    }
+                    Thread.sleep(100);
+                }
+            }
+            joinQuietly(drain, 2000);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not stop " + daemon.command
+                    + " for bundle replacement", t);
+            if (proc != null) {
+                proc.destroy();
+            }
+        }
+    }
+
+    /**
      * Runs one CLI command to completion on a worker thread:
      * both output streams drained (a full pipe must never wedge
      * the CLI), a hard timeout, everything logged and swallowed.

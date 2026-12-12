@@ -176,13 +176,15 @@ func TestLogLineFoldsJavacBootstrapWarning(t *testing.T) {
 	}
 }
 
-// logLine folds the Xtend validator's MissingResourceException noise:
-// the Xtext validator logs the exception (plus a stack trace) for its
-// own "_UI_DiagnosticRoot_diagnostic" string on every Xtend build,
-// because the Xtend compiler jar lacks the EMF plugin.properties
-// file — while the build itself succeeds and real Xtend errors still
-// fail it. The noise becomes one plain note (once per build); the
-// stack frames after it are swallowed; anything else still prints.
+// logLine folds the Xtend validator's MissingResourceException noise
+// as a backstop: the shipped jar carries the EMF plugin.properties
+// union at the root and both EMF package paths, so a current install
+// never emits it — but a stale or hand-swapped jar still can, logging
+// the exception (plus a stack trace) for its own
+// "_UI_DiagnosticRoot_diagnostic" string while the build itself
+// succeeds and real Xtend errors still fail it. The noise becomes
+// one plain note (once per build); the stack frames after it are
+// swallowed; anything else still prints.
 func TestLogLineFoldsXtendMissingResourceNoise(t *testing.T) {
 	bc := newLogLineBuildCommand()
 

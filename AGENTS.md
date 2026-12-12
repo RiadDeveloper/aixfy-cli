@@ -133,10 +133,22 @@ on XtendTest. `aixfy sync` and the C7 self-heal skip the Xtend
 compiler fetch whenever the bundled jar exists (see
 `TestDevDepsNeedSyncXtendBundledJar`); the two small runtime libs
 (xtend.lib, xbase.lib) still resolve as project dependencies.
-The engine logs noisy `MissingResourceException:
-'_UI_DiagnosticRoot_diagnostic'` ERROR lines during validate() —
-pre-existing engine noise, appears in both paths, rc=0, output
-identical; not a defect. Verification pins: XtendTest `--maven`
+The engine used to log noisy `MissingResourceException:
+'_UI_DiagnosticRoot_diagnostic'` ERROR lines during validate()
+because the shadow merge kept only one bundle's root
+`plugin.properties`. The rebuild script now merges all 19 as a
+key union (302 keys) at the jar root AND copies it to the two
+EMF package paths `DelegatingResourceLocator` looks up
+package-relatively (`org/eclipse/emf/ecore/plugin/`,
+`org/eclipse/emf/common/`) — the root copy alone depended on
+its jar-root URL trim, which the Android JVM bridge apparently
+breaks; the smoke gate asserts all three copies plus a clean
+good-file log and a loud broken-file error. If the note ever
+reappears on the phone, suspect a stale extracted bundle first:
+setup freshness is content-identity based since 2026-12-13
+(item D), not versionCode (frozen at 2 across replace
+releases — that froze the phone tree at whatever was first
+extracted). Verification pins: XtendTest `--maven`
 9,064 B / SHA `568cd1b32fc6e4398…` (driver, fallback, and baseline
 all byte-identical); YamlTools 206,729 B / `91059a93…`, HtmlReport
 23,071 B / `dfda126e…` (byte-identical to the shipped .aix files).

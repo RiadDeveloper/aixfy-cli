@@ -354,10 +354,28 @@ if "META-INF/aixfyxtend.kotlin_module" not in seen:
         seen["META-INF/aixfyxtend.kotlin_module"] = open(mod_path, "rb").read()
 # The merged plugin.properties (key union above) wins over any
 # same-named entry, including a driver copy if one ever appears.
+# The same union ALSO lands at the two EMF package paths (item D,
+# 2026-12-13): DelegatingResourceLocator.getBaseURL() first tries
+# a PACKAGE-relative Class.getResource("plugin.properties") on the
+# locator class -- EcorePlugin.Implementation in
+# org.eclipse.emf.ecore.plugin (the _UI_DiagnosticRoot_diagnostic
+# owner) and CommonPlugin.Implementation in org.eclipse.emf.common
+# -- and only
+# when that misses falls back to trimming the class URL segment by
+# segment back to the jar root. The root copy alone therefore
+# depends on that URL trim surviving the Android JVM bridge; on
+# the phone it apparently did not (the validator note returned
+# while sandbox builds were clean), or the phone tree was stale.
+# A package copy is found on the first lookup, baseURL becomes
+# the package directory, and the bundle load never needs the
+# trim. Only these two justified copies are added -- no other
+# locator package gets one.
 if plugin_order:
     body = ("\n".join(plugin_props[k] for k in plugin_order) + "\n").encode("utf-8")
     seen["plugin.properties"] = body
-    print(f"plugin.properties: {len(plugin_order)} keys merged from {len(plugin_files)} jars")
+    seen["org/eclipse/emf/ecore/plugin/plugin.properties"] = body
+    seen["org/eclipse/emf/common/plugin.properties"] = body
+    print(f"plugin.properties: {len(plugin_order)} keys merged from {len(plugin_files)} jars, copied to the two EMF package paths")
 manifest = ("Manifest-Version: 1.0\r\n"
             "Main-Class: com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt\r\n"
             "AixfyXtend-Version: 1.0.0\r\n"
@@ -458,7 +476,36 @@ if grep -q "_UI_DiagnosticRoot_diagnostic" "$SMOKE_DIR/good.log"; then
   echo "SMOKE FAIL: diagnostic text still missing from the rebuilt jar (plugin.properties union regressed)"
   exit 1
 fi
+if grep -q "MissingResourceException" "$SMOKE_DIR/good.log"; then
+  echo "SMOKE FAIL: MissingResourceException in the good-file compile log"
+  cat "$SMOKE_DIR/good.log"
+  exit 1
+fi
 echo "diagnostic text present (no MissingResourceException) OK"
+# Item D gate: the union must also sit at the two EMF package
+# paths DelegatingResourceLocator looks up package-relatively
+# (see the merge above), byte-identical to the root copy and
+# carrying the diagnostic key — a missing copy means the phone
+# is back to depending on the jar-root URL trim.
+python3 - "$OUT_JAR" <<'PYEOF'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+root = z.read("plugin.properties")
+if b"_UI_DiagnosticRoot_diagnostic" not in root:
+    print("SMOKE FAIL: root plugin.properties lacks _UI_DiagnosticRoot_diagnostic")
+    sys.exit(1)
+for path in ("org/eclipse/emf/ecore/plugin/plugin.properties",
+             "org/eclipse/emf/common/plugin.properties"):
+    try:
+        data = z.read(path)
+    except KeyError:
+        print(f"SMOKE FAIL: {path} missing from the rebuilt jar")
+        sys.exit(1)
+    if data != root:
+        print(f"SMOKE FAIL: {path} differs from the root plugin.properties union")
+        sys.exit(1)
+print("EMF package-path plugin.properties copies OK")
+PYEOF
 [ -f "$SMOKE_DIR/out/com/example/Smoke.java" ] \
   || { echo "SMOKE FAIL: no generated Java for good file"; exit 1; }
 grep -q "Hello" "$SMOKE_DIR/out/com/example/Smoke.java" \
@@ -473,10 +520,14 @@ class Bad {
   }
 }
 XEOF
-if java -jar "$OUT_JAR" --cp "$SMOKE_CP" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 3<<<"$SMOKE_TOKEN" 2>/dev/null; then
+if java -jar "$OUT_JAR" --cp "$SMOKE_CP" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 3<<<"$SMOKE_TOKEN" > "$SMOKE_DIR/bad.log" 2>&1; then
   echo "SMOKE FAIL: broken file exited 0"
   exit 1
 fi
+# A real error must still be reported loudly, naming the broken
+# call — the properties fix must not turn validation silent.
+grep -q "undefinedMethodCall" "$SMOKE_DIR/bad.log" \
+  || { echo "SMOKE FAIL: broken-file error did not name undefinedMethodCall"; cat "$SMOKE_DIR/bad.log"; exit 1; }
 echo "broken-file exit-1 OK"
 # No-token refusal: the --version run without a token must fail loudly.
 if java -jar "$OUT_JAR" --version > "$WORK/no-token.log" 2>&1; then

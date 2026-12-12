@@ -63,6 +63,14 @@ import java.util.zip.ZipInputStream;
  *       {@code aixfy package-apk} and extracted by
  *       {@link #installCliBundle} into the files directory
  *       ({@code AIXFY_HOME}) so the CLI finds its tools and JDK.</li>
+ *   <li>{@code cli/aixfy-content.identity} -- one
+ *       {@code key=sha256hex} line per extracted payload (bundle,
+ *       template, bootstrap, aapt2libs), stamped by
+ *       {@code aixfy package-apk}. Freshness is decided by this
+ *       content identity, NOT versionCode: versionCode is frozen
+ *       at 2 across v1.0.0 replace releases, so versionCode
+ *       markers matched forever and the extracted trees stayed
+ *       stale across updates (see {@link BundleIdentity}).</li>
  * </ul>
  *
  * <p>What setup does NOT do any more: exec anything from the prefix.
@@ -103,6 +111,8 @@ public final class TermuxSetup {
     private static final String TEMPLATE_ASSET_PREFIX = "apk-template";
     private static final String TEMPLATE_VERSION_FILE = ".template-version";
     private static final String BUNDLE_ASSET = "cli/aixfy-android-bundle.zip";
+    /** Content identity stamped by package-apk (see BundleIdentity). */
+    private static final String IDENTITY_ASSET = "cli/aixfy-content.identity";
     /** Asset subtree holding aapt2's shared-library closure. */
     private static final String AAPT2_LIBS_ASSET_PREFIX = "termux/aapt2-libs";
     /** Where the aapt2 closure lives on-device, under the prefix. */
@@ -117,18 +127,26 @@ public final class TermuxSetup {
 
     /**
      * Setup completion marker, under {@code <filesDir>/termux-setup/}:
-     * holds this APK's versionCode and is written ONLY when the
-     * whole no-exec setup (template, bundle, prefix, aapt2 libs)
-     * finishes. Same scheme as {@code .template-version} /
-     * {@code .bundle-version}. A failed setup used to be sticky and
-     * invisible -- setup returned early once the prefix existed and
-     * nothing ever retried it -- so the marker is checked on EVERY
-     * launch and a missing or stale marker re-runs setup. (The old
-     * {@code .first-run-ok} marker died with first-run.sh: prefix
-     * exec is blocked on Android 10+, so that run could never
-     * succeed; the legacy files are deleted on the next success.)
+     * holds the expected content-identity marker for every
+     * extracted payload (see {@link BundleIdentity}) and is written
+     * ONLY when the whole no-exec setup (template, bundle, prefix,
+     * aapt2 libs) finishes. Same scheme as
+     * {@code .template-version} / {@code .bundle-version}. A failed
+     * setup used to be sticky and invisible -- setup returned early
+     * once the prefix existed and nothing ever retried it -- so the
+     * marker is checked on EVERY launch and a missing or stale
+     * marker re-runs setup. (The old {@code .first-run-ok} marker
+     * died with first-run.sh: prefix exec is blocked on Android
+     * 10+, so that run could never succeed; the legacy files are
+     * deleted on the next success.)
      */
     private static final String SETUP_MARKER_FILE = ".setup-ok";
+    /**
+     * Bootstrap identity marker, next to the setup marker (NOT in
+     * the prefix -- the prefix swap would delete it): holds the
+     * expected bootstrap marker for the prefix currently in place.
+     */
+    private static final String BOOTSTRAP_MARKER_FILE = ".bootstrap-identity";
     /**
      * Setup failure cause, next to the marker: one line naming why
      * the last setup attempt failed, so the next diagnosis does not
@@ -146,16 +164,17 @@ public final class TermuxSetup {
      */
     private static final String[] BUNDLE_TOOL_ENTRIES = {
         "platform", "runtime", "compilers", "optimizers", "tools", "jdk",
+        "build-tools",
         "aixfy", ".aixfy-tools-manifest.json", ".aixfy-tools-manifest.json.sig",
         "aixfy-android-bundle.manifest.json", "aixfy-android-bundle.manifest.json.sig",
     };
 
     /**
      * Files that must exist for the extracted CLI bundle to be
-     * usable. The versionCode markers (.bundle-version, .setup-ok)
-     * used to be the only proof setup had finished -- but a marker
-     * says nothing about the files: on 2026-12-09 a phone showed
-     * both markers current for versionCode 2 while jdk/ was gone
+     * usable. The markers (.bundle-version, .setup-ok) used to be
+     * the only proof setup had finished -- but a marker says
+     * nothing about the files: on 2026-12-09 a phone showed both
+     * markers current for versionCode 2 while jdk/ was gone
      * (a re-extraction after the reinstall had deleted the old
      * tree and then failed), and every build died with "no bundled
      * OpenJDK found" while the app insisted setup was done. The
@@ -181,12 +200,109 @@ public final class TermuxSetup {
     }
 
     /**
-     * True when setup is done AND the bundle is actually on disk.
-     * This is the check the terminal and the CLI bridge use: the
-     * .setup-ok marker alone can lie (see BUNDLE_SENTINELS).
+     * True when setup is done for THIS APK's content AND the
+     * bundle is actually on disk. This is the check the terminal
+     * and the CLI bridge use: the .setup-ok marker alone can lie
+     * (see BUNDLE_SENTINELS), and a bundle extracted from a
+     * previous replace release must never read as ready -- its
+     * marker names the old bundle hash, so it does not match.
      */
     public static boolean isReady(Context ctx) {
-        return isSetupComplete(ctx) && isBundleComplete(ctx.getFilesDir());
+        return isSetupComplete(ctx) && isBundleCurrent(ctx)
+                && isBundleComplete(ctx.getFilesDir());
+    }
+
+    /** True when the extracted bundle's marker matches this APK. */
+    private static boolean isBundleCurrent(Context ctx) {
+        String expected = expectedMarker(ctx, BundleIdentity.KEY_BUNDLE);
+        if (expected == null) {
+            return false;
+        }
+        File marker = new File(ctx.getFilesDir(), BUNDLE_VERSION_FILE);
+        String saved = marker.isFile() ? readSmallFile(marker) : null;
+        return saved != null && saved.trim().equals(expected);
+    }
+
+    // ------------------------------------------------------------------
+    // Content identity (see BundleIdentity)
+    // ------------------------------------------------------------------
+
+    /** Cached identity asset parse; the asset cannot change per process. */
+    private static volatile Map<String, String> cachedIdentity;
+
+    /**
+     * This APK's content identity, parsed once per process. An
+     * APK packed before the identity asset existed yields an
+     * empty map, and every payload falls back to the legacy
+     * versionCode marker (see BundleIdentity.expectedMarker).
+     */
+    private static Map<String, String> contentIdentity(Context ctx) {
+        Map<String, String> identity = cachedIdentity;
+        if (identity != null) {
+            return identity;
+        }
+        String text = null;
+        InputStream in = null;
+        try {
+            in = ctx.getAssets().open(IDENTITY_ASSET);
+            byte[] buf = new byte[4096];
+            int total = 0;
+            int n;
+            while (total < buf.length
+                    && (n = in.read(buf, total, buf.length - total)) != -1) {
+                total += n;
+            }
+            text = new String(buf, 0, total, StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            // No identity asset: legacy versionCode markers.
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        identity = BundleIdentity.parse(text);
+        cachedIdentity = identity;
+        return identity;
+    }
+
+    /** Expected marker content for one payload in this APK. */
+    private static String expectedMarker(Context ctx, String key) {
+        return BundleIdentity.expectedMarker(contentIdentity(ctx), key,
+                appVersionCode(ctx));
+    }
+
+    /**
+     * Writes a marker file atomically-ish: tmp sibling, then
+     * rename over the marker, so a kill mid-write can never leave
+     * a torn marker that might read as current. Markers are
+     * written LAST, after the files they vouch for are proven.
+     */
+    private static void writeMarker(File marker, String content)
+            throws IOException {
+        File parent = marker.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+        File tmp = new File(parent, marker.getName() + ".tmp");
+        FileOutputStream os = new FileOutputStream(tmp);
+        try {
+            os.write(content.getBytes(StandardCharsets.UTF_8));
+        } finally {
+            os.close();
+        }
+        if (!tmp.renameTo(marker)) {
+            // Rename over an existing file can refuse on some
+            // filesystems; fall back to delete + rename. A marker
+            // missing in between only costs a re-extraction.
+            marker.delete();
+            if (!tmp.renameTo(marker)) {
+                tmp.delete();
+                throw new IOException("Could not write marker " + marker);
+            }
+        }
     }
 
     /** Free-space headroom kept above the bundle's own footprint. */
@@ -290,35 +406,43 @@ public final class TermuxSetup {
      * ({@code apk-template/}, packed by {@code aixfy package-apk})
      * into {@link #templateDir}, so {@code aixfy package-apk} can
      * rebuild the app on the phone. Skipped when the marker file
-     * already holds this APK's versionCode, so an app update
-     * re-extracts exactly once and later starts cost nothing. A
-     * half-finished extraction leaves no marker, so the next start
-     * retries it.
+     * already holds this APK's template content identity, so a
+     * replace release with a changed template re-extracts exactly
+     * once and later starts cost nothing. Extraction goes to a
+     * staging sibling and swaps in by rename (the template is
+     * small), so a half-finished extraction never leaves a
+     * half-written template marked current; the marker is written
+     * into the staging tree before the swap.
      */
     public static void installTemplate(Context ctx, ProgressListener listener)
             throws IOException {
         File dir = templateDir(ctx);
-        int version = appVersionCode(ctx);
+        String expected = expectedMarker(ctx, BundleIdentity.KEY_TEMPLATE);
         File marker = new File(dir, TEMPLATE_VERSION_FILE);
-        if (version > 0 && marker.isFile()) {
-            String saved = readSmallFile(marker);
-            if (saved != null && saved.trim().equals(String.valueOf(version))) {
-                return; // already the current template
-            }
+        String saved = marker.isFile() ? readSmallFile(marker) : null;
+        if (!BundleIdentity.needsExtract(saved, expected, dir.isDirectory())) {
+            return; // already the current template
         }
         if (listener != null) {
             listener.onProgress("Extracting app template...");
         }
-        deleteRecursively(dir);
-        extractAssetTree(ctx, TEMPLATE_ASSET_PREFIX, dir);
-        if (version > 0) {
-            FileOutputStream os = new FileOutputStream(marker);
-            try {
-                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
-            } finally {
-                os.close();
-            }
+        File staging = new File(ctx.getFilesDir(), "apk-template-staging");
+        File old = new File(ctx.getFilesDir(), "apk-template-old");
+        deleteRecursively(staging);
+        deleteRecursively(old);
+        extractAssetTree(ctx, TEMPLATE_ASSET_PREFIX, staging);
+        if (expected != null) {
+            writeMarker(new File(staging, TEMPLATE_VERSION_FILE), expected);
         }
+        if (dir.exists() && !dir.renameTo(old)) {
+            deleteRecursively(staging);
+            throw new IOException("Could not move aside old template: " + dir);
+        }
+        if (!staging.renameTo(dir)) {
+            old.renameTo(dir); // best effort: put the old template back
+            throw new IOException("Could not move staged template into place: " + dir);
+        }
+        deleteRecursively(old);
     }
 
     /**
@@ -333,15 +457,21 @@ public final class TermuxSetup {
      * fails with "no bundled OpenJDK found".
      *
      * <p>Skipped when the marker file already holds this APK's
-     * versionCode AND the bundle files are actually on disk
-     * (see {@link #isBundleComplete}): a current marker with
-     * missing files re-extracts instead of trusting the marker.
-     * On an app update the pure tool entries are deleted
-     * first and the bundle is re-extracted; {@code dependencies/},
-     * {@code cache/} and {@code temp/} are user data after first use
-     * and are NEVER deleted here. The marker is written LAST, so a
-     * half-finished extraction leaves no marker and the next start
-     * retries it.
+     * bundle content identity AND the bundle files are actually
+     * on disk (see {@link #isBundleComplete}): a current marker
+     * with missing files re-extracts instead of trusting the
+     * marker, and a bundle extracted from a previous replace
+     * release (same versionCode, different content) re-extracts
+     * because its marker names the old hash. On an update the
+     * pure tool entries are deleted first and the bundle is
+     * re-extracted; {@code dependencies/}, {@code cache/} and
+     * {@code temp/} are user data after first use and are NEVER
+     * deleted here. The markers are deleted BEFORE the old tree
+     * is touched and the new marker is written LAST, so a
+     * half-finished extraction is never marked ready and the
+     * next start retries it. Running compiler daemons (old JVMs
+     * holding the old jars) are stopped best-effort before the
+     * tree is replaced, bounded so setup can never hang on them.
      *
      * <p>A failed extraction used to leave the phone worse than
      * before: the old tree was deleted first, so a disk-full or
@@ -356,19 +486,18 @@ public final class TermuxSetup {
     public static void installCliBundle(Context ctx, ProgressListener listener)
             throws IOException {
         File filesDir = ctx.getFilesDir();
-        int version = appVersionCode(ctx);
+        String expected = expectedMarker(ctx, BundleIdentity.KEY_BUNDLE);
         File marker = new File(filesDir, BUNDLE_VERSION_FILE);
-        if (version > 0 && marker.isFile()) {
-            String saved = readSmallFile(marker);
-            if (saved != null && saved.trim().equals(String.valueOf(version))) {
-                if (isBundleComplete(filesDir)) {
-                    return; // already the current bundle, files prove it
-                }
-                if (listener != null) {
-                    listener.onProgress("Bundle marker is current but files "
-                            + "are missing — re-extracting the CLI bundle...");
-                }
-            }
+        String saved = marker.isFile() ? readSmallFile(marker) : null;
+        boolean complete = isBundleComplete(filesDir);
+        if (!BundleIdentity.needsExtract(saved, expected, complete)) {
+            return; // already the current bundle, files prove it
+        }
+        if (saved != null && expected != null
+                && saved.trim().equals(expected) && !complete
+                && listener != null) {
+            listener.onProgress("Bundle marker is current but files "
+                    + "are missing — re-extracting the CLI bundle...");
         }
         if (listener != null) {
             listener.onProgress("Extracting CLI bundle...");
@@ -415,6 +544,23 @@ public final class TermuxSetup {
                         + " MB free, have about " + mb(have)
                         + " MB. Free some storage and reopen the app to retry.");
             }
+            // The space check passed, so extraction will really
+            // happen: stop any compiler daemons still holding the
+            // old jars (best-effort, bounded -- a wedged daemon
+            // must never block setup, and its fingerprint will
+            // not match the new tree, so it can never serve a
+            // build from it). Skipped on a first install, when no
+            // daemon can exist yet.
+            if (complete || new File(filesDir, "aixfy").isFile()) {
+                DaemonPrewarm.stopAllForBundleReplacement(ctx);
+            }
+            // Unmark BEFORE touching the tree: from here until the
+            // new marker lands, nothing may read this tree as
+            // ready, however the extraction ends (kill, power,
+            // I/O error). The setup marker goes too -- setup as a
+            // whole is not complete for this content yet.
+            marker.delete();
+            new File(setupDir(ctx), SETUP_MARKER_FILE).delete();
             // Re-extracting over an old tree would leave stale files behind
             // (entries removed from a newer bundle), so the pure tool
             // entries go first. User data -- dependencies/, cache/, temp/
@@ -441,13 +587,8 @@ public final class TermuxSetup {
                     + "are missing (jdk/ not found) — the bundle is "
                     + "incomplete. Reopen the app to retry.");
         }
-        if (version > 0) {
-            FileOutputStream os = new FileOutputStream(marker);
-            try {
-                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
-            } finally {
-                os.close();
-            }
+        if (expected != null) {
+            writeMarker(marker, expected);
         }
     }
 
@@ -513,17 +654,21 @@ public final class TermuxSetup {
     }
 
     /**
-     * True when setup has completed successfully for this APK
-     * version: the marker file holds the current versionCode. A missing
-     * marker means setup never ran or never finished; a marker
-     * holding an older versionCode means the app was updated since the
-     * last successful run. Mirrors the {@code .template-version} /
-     * {@code .bundle-version} checks; unknown version (0) always
+     * True when setup has completed successfully for this APK's
+     * content: the marker file holds the expected identity marker
+     * for every extracted payload. A missing marker means setup
+     * never ran or never finished; a marker naming other hashes
+     * means the app was updated (or downgraded) to different
+     * content since the last successful run -- versionCode alone
+     * cannot tell, it is frozen across replace releases. Mirrors
+     * the {@code .template-version} / {@code .bundle-version}
+     * checks; no identity and unknown versionCode (0) always
      * re-runs, same as those markers.
      */
     public static boolean isSetupComplete(Context ctx) {
-        int version = appVersionCode(ctx);
-        if (version <= 0) {
+        String expected = BundleIdentity.expectedSetupMarker(
+                contentIdentity(ctx), appVersionCode(ctx));
+        if (expected == null) {
             return false;
         }
         File marker = new File(setupDir(ctx), SETUP_MARKER_FILE);
@@ -531,7 +676,7 @@ public final class TermuxSetup {
             return false;
         }
         String saved = readSmallFile(marker);
-        return saved != null && saved.trim().equals(String.valueOf(version));
+        return saved != null && saved.trim().equals(expected);
     }
 
     /**
@@ -621,21 +766,23 @@ public final class TermuxSetup {
      */
     public static synchronized void ensureBundleReady(Context ctx,
             ProgressListener listener) throws IOException {
-        if (isSetupComplete(ctx) && isBundleComplete(ctx.getFilesDir())) {
+        if (isReady(ctx)) {
             return;
         }
         setupIfNeeded(ctx, listener);
     }
 
     /**
-     * Installs the prefix if {@link #isInstalled} is false, then
-     * finishes setup WITHOUT exec'ing anything from the prefix.
-     * Safe to call on every app start: when the setup marker
-     * already holds this APK's versionCode it returns immediately.
-     * A missing or stale marker re-runs setup even when the prefix
-     * is already installed -- a failed setup used to be sticky
-     * (setup returned early on every later launch and the failure
-     * was never retried or shown), and it must not be again.
+     * Installs the prefix if {@link #isInstalled} is false or the
+     * installed bootstrap's content identity differs from this
+     * APK's, then finishes setup WITHOUT exec'ing anything from
+     * the prefix. Safe to call on every app start: when the setup
+     * marker already holds this APK's content identity it returns
+     * immediately. A missing or stale marker re-runs setup even
+     * when the prefix is already installed -- a failed setup used
+     * to be sticky (setup returned early on every later launch
+     * and the failure was never retried or shown), and it must
+     * not be again.
      *
      * <p>Install steps: extract the bootstrap zip to a staging directory
      * next to the prefix, restore the Unix modes from the zip entries,
@@ -659,8 +806,8 @@ public final class TermuxSetup {
      */
     public static synchronized void setupIfNeeded(Context ctx, ProgressListener listener)
             throws IOException {
-        // The template is version-marked, so this is a no-op after
-        // the first extraction for each app version.
+        // The template is identity-marked, so this is a no-op
+        // unless the template content changed.
         installTemplate(ctx, listener);
         // The CLI bundle must be in place before setup finishes
         // (it carries the bundled JDK the jvm-runner loads).
@@ -674,7 +821,13 @@ public final class TermuxSetup {
 
         File filesDir = ctx.getFilesDir();
         File prefix = prefixDir(ctx);
-        if (!isInstalled(ctx)) {
+        String expectedBootstrap = expectedMarker(ctx,
+                BundleIdentity.KEY_BOOTSTRAP);
+        File bootstrapMarker = new File(setupDir(ctx), BOOTSTRAP_MARKER_FILE);
+        String savedBootstrap = bootstrapMarker.isFile()
+                ? readSmallFile(bootstrapMarker) : null;
+        if (BundleIdentity.needsExtract(savedBootstrap, expectedBootstrap,
+                isInstalled(ctx))) {
             File staging = new File(filesDir, "usr-staging");
             File oldPrefix = new File(filesDir, "usr-old");
             deleteRecursively(staging);
@@ -708,17 +861,50 @@ public final class TermuxSetup {
             // Atomic-ish move: staging and prefix are siblings on the same
             // filesystem, so rename is atomic; a half-installed old prefix
             // is moved aside first and only deleted once the new one is in.
+            // prefix/home is user data (HOME for CLI children), so it is
+            // carried across a bootstrap replacement; tmp is not.
+            File preservedHome = new File(filesDir, "usr-home-preserved");
+            File oldHome = new File(prefix, "home");
+            // A preserved home left by a crashed earlier swap is
+            // the user's only copy when the prefix has none: keep
+            // it and restore it below instead of deleting it.
+            boolean homePreserved = preservedHome.isDirectory()
+                    && !oldHome.isDirectory();
+            if (!homePreserved) {
+                deleteRecursively(preservedHome);
+                homePreserved = oldHome.isDirectory()
+                        && oldHome.renameTo(preservedHome);
+            }
             if (prefix.exists()) {
                 if (!prefix.renameTo(oldPrefix)) {
+                    if (homePreserved) {
+                        preservedHome.renameTo(oldHome);
+                    }
                     throw new IOException("Could not move aside old prefix: " + prefix);
                 }
             }
             if (!staging.renameTo(prefix)) {
-                // Best effort: put the old prefix back.
-                oldPrefix.renameTo(prefix);
+                // Best effort: put the old prefix (and its home) back.
+                if (oldPrefix.renameTo(prefix) && homePreserved) {
+                    deleteRecursively(oldHome);
+                    preservedHome.renameTo(oldHome);
+                }
                 throw new IOException("Could not move staged prefix into place: " + prefix);
             }
+            if (homePreserved) {
+                deleteRecursively(new File(prefix, "home"));
+                if (!preservedHome.renameTo(new File(prefix, "home"))) {
+                    // Never lose the preserved home silently: leave
+                    // it where it is and fail, so the next launch
+                    // retries setup instead of marking this done.
+                    throw new IOException("Could not restore prefix home from "
+                            + preservedHome);
+                }
+            }
             deleteRecursively(oldPrefix);
+            if (expectedBootstrap != null) {
+                writeMarker(bootstrapMarker, expectedBootstrap);
+            }
         } else if (listener != null) {
             // Prefix is there but setup never finished (or the app
             // was updated since it did): retry it instead of
@@ -755,18 +941,14 @@ public final class TermuxSetup {
             recordSetupFailure(ctx, e.getMessage());
             throw e;
         }
-        // Success: only now write the marker (versionCode, same scheme
-        // as .template-version / .bundle-version) and clear any old
-        // failure record, so the next launch skips setup.
-        int version = appVersionCode(ctx);
-        if (version > 0) {
-            FileOutputStream os = new FileOutputStream(
-                    new File(setupDir, SETUP_MARKER_FILE));
-            try {
-                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
-            } finally {
-                os.close();
-            }
+        // Success: only now write the marker (content identity,
+        // same scheme as .template-version / .bundle-version) and
+        // clear any old failure record, so the next launch skips
+        // setup.
+        String expected = BundleIdentity.expectedSetupMarker(
+                contentIdentity(ctx), appVersionCode(ctx));
+        if (expected != null) {
+            writeMarker(new File(setupDir, SETUP_MARKER_FILE), expected);
         }
         clearSetupFailure(ctx);
         if (listener != null) {
@@ -780,23 +962,23 @@ public final class TermuxSetup {
      * ({@code <filesDir>/usr/lib/aapt2}), so the native-lib aapt2
      * can load. Pure file copies -- no exec, no symlinks: each
      * asset is already named by its SONAME, which is exactly what
-     * the loader looks up. Version-gated like the template and the
-     * bundle: skipped when the marker already holds this APK's
-     * versionCode, and on an app update the old dir is deleted
-     * first so stale libraries from an older closure cannot
-     * survive. An empty asset list fails loudly -- a closure with
-     * zero libs means the build did not pack one.
+     * the loader looks up. Identity-gated like the template and
+     * the bundle: skipped when the marker already holds this
+     * APK's aapt2libs content identity. Copies land in a staging
+     * sibling and swap in by rename (the closure is small), so a
+     * half-copied closure is never marked current and stale
+     * libraries from an older closure cannot survive. An empty
+     * asset list fails loudly -- a closure with zero libs means
+     * the build did not pack one.
      */
     public static void installAapt2Libs(Context ctx, ProgressListener listener)
             throws IOException {
         File dir = aapt2LibsDir(ctx);
-        int version = appVersionCode(ctx);
+        String expected = expectedMarker(ctx, BundleIdentity.KEY_AAPT2_LIBS);
         File marker = new File(dir, AAPT2_LIBS_VERSION_FILE);
-        if (version > 0 && marker.isFile()) {
-            String saved = readSmallFile(marker);
-            if (saved != null && saved.trim().equals(String.valueOf(version))) {
-                return; // already the current closure
-            }
+        String saved = marker.isFile() ? readSmallFile(marker) : null;
+        if (!BundleIdentity.needsExtract(saved, expected, dir.isDirectory())) {
+            return; // already the current closure
         }
         if (listener != null) {
             listener.onProgress("Installing aapt2 libraries...");
@@ -807,20 +989,27 @@ public final class TermuxSetup {
                     + "(no assets under " + AAPT2_LIBS_ASSET_PREFIX
                     + ") — reinstall the app.");
         }
-        deleteRecursively(dir);
-        dir.mkdirs();
+        File staging = new File(dir.getParentFile(), AAPT2_LIBS_DIR_NAME + "-staging");
+        File old = new File(dir.getParentFile(), AAPT2_LIBS_DIR_NAME + "-old");
+        deleteRecursively(staging);
+        deleteRecursively(old);
+        staging.mkdirs();
         for (String name : names) {
             copyAsset(ctx, AAPT2_LIBS_ASSET_PREFIX + "/" + name,
-                    new File(dir, name));
+                    new File(staging, name));
         }
-        if (version > 0) {
-            FileOutputStream os = new FileOutputStream(marker);
-            try {
-                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
-            } finally {
-                os.close();
-            }
+        if (expected != null) {
+            writeMarker(new File(staging, AAPT2_LIBS_VERSION_FILE), expected);
         }
+        if (dir.exists() && !dir.renameTo(old)) {
+            deleteRecursively(staging);
+            throw new IOException("Could not move aside old aapt2 libraries: " + dir);
+        }
+        if (!staging.renameTo(dir)) {
+            old.renameTo(dir); // best effort: put the old closure back
+            throw new IOException("Could not move staged aapt2 libraries into place: " + dir);
+        }
+        deleteRecursively(old);
     }
 
     /**

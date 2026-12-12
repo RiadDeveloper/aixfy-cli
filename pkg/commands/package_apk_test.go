@@ -823,6 +823,158 @@ func TestPackageApkSeam(t *testing.T) {
 	}
 }
 
+// TestPackageApkContentIdentity: the identity asset is stable
+// for identical payloads (a same-content replace release must
+// not re-extract on the phone) and changes exactly in the line
+// whose payload changed. The bundle line hashes the bundle's
+// signed manifest entry when present, and falls back to the
+// whole zip when a hand-packed bundle has none.
+func TestPackageApkContentIdentity(t *testing.T) {
+	dir := t.TempDir()
+	writeBundle := func(name, manifest, extra string) string {
+		p := filepath.Join(dir, name)
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		if manifest != "" {
+			w, err := zw.Create(packageApkBundleManifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprint(w, manifest)
+		}
+		w, err := zw.Create("tools/x.jar")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprint(w, extra)
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return p
+	}
+	bootstrap := filepath.Join(dir, "bootstrap.zip")
+	if err := os.WriteFile(bootstrap, []byte("bootstrap-v1"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	templateAssets := []packageApkAsset{
+		{name: "apk-template/shell/Main.java", data: []byte("class Main {}")},
+	}
+	aapt2Assets := []packageApkAsset{
+		{name: "termux/aapt2-libs/libc++.so", data: []byte("elf")},
+	}
+	bundle1 := writeBundle("bundle1.zip", `{"files":{"a":"1"}}`, "jar-v1")
+	id1, err := packageApkContentIdentity(bundle1, bootstrap, templateAssets, aapt2Assets)
+	if err != nil {
+		t.Fatalf("packageApkContentIdentity: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(id1), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("identity lines = %v, want 4", lines)
+	}
+	for i, key := range []string{"bundle", "template", "bootstrap", "aapt2libs"} {
+		parts := strings.SplitN(lines[i], "=", 2)
+		if len(parts) != 2 || parts[0] != key || len(parts[1]) != 64 {
+			t.Errorf("identity line %d = %q, want %s=<64 hex>", i, lines[i], key)
+		}
+	}
+	// Same payloads, different zip bytes around the same
+	// manifest: identical identity (the manifest is the bundle
+	// content contract).
+	bundleSame := writeBundle("bundle-same.zip", `{"files":{"a":"1"}}`, "jar-v1-repacked")
+	idSame, err := packageApkContentIdentity(bundleSame, bootstrap, templateAssets, aapt2Assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idSame != id1 {
+		t.Errorf("same-manifest bundle identity changed:\n%s\nvs\n%s", idSame, id1)
+	}
+	// Changed bundle manifest: only the bundle line changes.
+	bundle2 := writeBundle("bundle2.zip", `{"files":{"a":"2"}}`, "jar-v2")
+	id2, err := packageApkContentIdentity(bundle2, bootstrap, templateAssets, aapt2Assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines2 := strings.Split(strings.TrimSpace(id2), "\n")
+	if lines2[0] == lines[0] {
+		t.Error("changed bundle manifest kept the bundle identity")
+	}
+	for i := 1; i < 4; i++ {
+		if lines2[i] != lines[i] {
+			t.Errorf("bundle change also changed identity line %d: %q -> %q", i, lines[i], lines2[i])
+		}
+	}
+	// Changed template file: only the template line changes.
+	id3, err := packageApkContentIdentity(bundle1, bootstrap,
+		[]packageApkAsset{{name: "apk-template/shell/Main.java", data: []byte("class Main { int x; }")}},
+		aapt2Assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines3 := strings.Split(strings.TrimSpace(id3), "\n")
+	if lines3[1] == lines[1] || lines3[0] != lines[0] {
+		t.Errorf("template change identity = %v, want only template line changed from %v", lines3, lines)
+	}
+	// No manifest entry: whole-zip fallback still distinguishes
+	// content and is stable for the same file.
+	bare1 := writeBundle("bare1.zip", "", "jar-v1")
+	bare2 := writeBundle("bare2.zip", "", "jar-v2")
+	h1, err := packageApkBundleIdentity(bare1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1again, err := packageApkBundleIdentity(bare1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := packageApkBundleIdentity(bare2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h1 != h1again || h1 == h2 {
+		t.Errorf("manifest-less bundle identity: %s / %s / %s, want stable and distinct", h1, h1again, h2)
+	}
+	// The verify step accepts the identity it computed and
+	// rejects a missing or different one.
+	apkPath := filepath.Join(dir, "fake.apk")
+	f, err := os.Create(apkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("assets/" + packageApkIdentityAsset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(w, id1)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := verifyPackageApkIdentity(apkPath, id1); err != nil {
+		t.Errorf("verifyPackageApkIdentity(match): %v", err)
+	}
+	if err := verifyPackageApkIdentity(apkPath, id2); err == nil {
+		t.Error("verifyPackageApkIdentity accepted a different identity")
+	}
+	emptyApk := filepath.Join(dir, "empty.apk")
+	ef, err := os.Create(emptyApk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ezw := zip.NewWriter(ef)
+	if err := ezw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ef.Close()
+	if err := verifyPackageApkIdentity(emptyApk, id1); err == nil {
+		t.Error("verifyPackageApkIdentity accepted an APK with no identity asset")
+	}
+}
+
 // packageApkRepoRoot finds the repo root (the dir holding go.mod)
 // by walking up from the test's working directory.
 func packageApkRepoRoot(t *testing.T) string {

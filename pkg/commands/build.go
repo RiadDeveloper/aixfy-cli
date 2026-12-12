@@ -456,20 +456,23 @@ func (bc *BuildCommand) logLine(line string) {
 		bc.swallowMalformedInner--
 		return
 	}
-	// The Xtend validator logs a MissingResourceException for its
-	// own diagnostic text on every Xtend build: the Xtend compiler
-	// jar is missing the org/eclipse/emf/ecore/plugin.properties
-	// file the EMF Diagnostician needs for the
-	// "_UI_DiagnosticRoot_diagnostic" string, so every Xtext
-	// validation logs the exception (plus a stack trace) while the
-	// build itself succeeds — and real Xtend errors still fail the
-	// build through the validator's own issue reporting, not these
-	// lines. Fold the noise into one plain note (once per build)
-	// and swallow the stack frames that follow it.
+	// Backstop for the Xtend validator's MissingResourceException
+	// noise. The shipped jar carries the diagnostic text: the
+	// plugin.properties key union sits at the jar root AND at the
+	// two EMF package paths DelegatingResourceLocator looks up
+	// package-relatively (org/eclipse/emf/ecore/plugin/ and
+	// org/eclipse/emf/common/; scripts/rebuild-aixfyxtend-jar.sh
+	// gates all three copies), and setup re-extracts the bundle
+	// whenever its content identity changes, so a current install
+	// cannot produce this line. It can still arrive from a stale
+	// or hand-swapped jar, so fold it into one plain note (once
+	// per build) and swallow the stack frames that follow it —
+	// real Xtend errors still fail the build through the
+	// validator's own issue reporting, not these lines.
 	if strings.Contains(line, "_UI_DiagnosticRoot_diagnostic") {
 		if !bc.xtendMissingResource {
 			bc.xtendMissingResource = true
-			bc.lgr.Info("Xtend note: the Xtend validator could not find its own diagnostic text (a properties file is missing from the Xtend compiler jar) — harmless; real Xtend errors still fail the build")
+			bc.lgr.Info("Xtend note: the Xtend validator could not find its own diagnostic text — harmless; real Xtend errors still fail the build")
 		}
 		bc.swallowXtendTrace = 20
 		return
