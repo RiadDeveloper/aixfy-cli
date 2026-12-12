@@ -86,6 +86,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"aixfy/pkg/jarsecurity"
@@ -284,6 +285,17 @@ func (c *compilerDaemonClient) debugf(format string, args ...interface{}) {
 	if c.dbg != nil {
 		c.dbg(fmt.Sprintf(format, args...))
 	}
+}
+
+// daemonTmpCounter makes tmp-file names unique within this
+// process: build-time prefetch starts daemons from goroutines,
+// and two writers in one process (a prefetch and a compile's
+// fingerprint check for the same tool) must not share a tmp
+// path — one could rename the other's half-written file.
+var daemonTmpCounter atomic.Uint64
+
+func daemonTmpSuffix() string {
+	return strconv.Itoa(os.Getpid()) + "." + strconv.FormatUint(daemonTmpCounter.Add(1), 10)
 }
 
 // dir is where the daemon state file and log live: temp/
@@ -516,10 +528,12 @@ func (c *compilerDaemonClient) writeFingerprintCache(jars []compilerDaemonFinger
 	if err := os.MkdirAll(c.dir(), 0755); err != nil {
 		return
 	}
-	// Per-process tmp name: concurrent starters both write this
-	// cache before either takes the start lock, and a shared tmp
-	// name lets one rename the other's half-written file.
-	tmp := c.fingerprintCacheFile() + ".tmp." + strconv.Itoa(os.Getpid())
+	// Unique tmp name (daemonTmpSuffix): concurrent starters —
+	// other processes, or prefetch goroutines in this one —
+	// both write this cache before either takes the start
+	// lock, and a shared tmp name lets one rename the other's
+	// half-written file.
+	tmp := c.fingerprintCacheFile() + ".tmp." + daemonTmpSuffix()
 	if err := os.WriteFile(tmp, raw, 0644); err != nil {
 		return
 	}
@@ -541,82 +555,134 @@ func (c *compilerDaemonClient) readState() (*compilerDaemonState, error) {
 	return &st, nil
 }
 
-// compile attempts one compile through the warm daemon.
-// served=false means "daemon unavailable, compile cold";
-// served=true means the daemon answered — err is nil on a
-// successful compile, non-nil on a real compile failure (which
-// must not be retried cold). started reports whether this call
-// started the daemon (the caller logs the warm-up note).
-// Output lines go through logLine so the build's folding and
-// diagnostics apply exactly as on the cold path. The daemon
-// buffers a compile's output and returns it at the end, so lines
-// arrive in one burst — the task heartbeat covers the wait.
-func (c *compilerDaemonClient) compile(argsFile string) (served bool, started bool, err error) {
+// daemonCompileDecision is the cold-if-not-warm policy outcome
+// for one compile (see compile): use the daemon only when it is
+// already warm; otherwise compile cold now and let the daemon
+// start+warm in the background for a later phase or the next
+// build.
+type daemonCompileDecision int
+
+const (
+	// daemonUseWarm: a live, fingerprint-matching daemon has
+	// already served a compile (warm marker matches) — serve
+	// this compile through it.
+	daemonUseWarm daemonCompileDecision = iota
+	// daemonColdNotWarm: no warm daemon (not running, stale
+	// fingerprint, spawned but not yet warmed, or a warmup is
+	// in flight in another process) — compile cold now, start
+	// the daemon in the background. Queueing this compile
+	// behind that warmup, or paying the daemon's first-compile
+	// class loading inline, never beats the cold spawn it
+	// replaces (measured 2026-12-13, sandbox: Xtend cold
+	// 3.6-3.9s vs first-daemon 3.6s vs queued-behind-warmup
+	// 3.7s; Kotlin cold 15.4-15.9s vs first-daemon 15.7s vs
+	// queued 16.7s; javac/D8 first-daemon within noise of
+	// cold; on the phone the queued/racing variant cost
+	// 73.9s against a 12.1s cold compile). The background
+	// start makes the NEXT build warm instead.
+	daemonColdNotWarm
+	// daemonColdUnavailable: the daemon cannot even be
+	// fingerprinted (compiler jar or spawn env unknown) — a
+	// background start would fail the same way, so none is
+	// attempted.
+	daemonColdUnavailable
+)
+
+// decideCompile applies the cold-if-not-warm policy: it reports
+// the warm daemon to use, or why this compile goes cold. The
+// liveness dial is short: a warm daemon answers the listen
+// backlog at once even while busy, and a port that does not
+// answer in 300ms is not a daemon this compile should queue on.
+func (c *compilerDaemonClient) decideCompile() (daemonCompileDecision, *compilerDaemonState) {
 	fp, err := c.fingerprint()
 	if err != nil {
 		c.debugf("%s daemon unavailable: %v", c.tool.Name, err)
-		return false, false, nil
+		return daemonColdUnavailable, nil
 	}
+	st, err := c.readState()
+	if err != nil {
+		return daemonColdNotWarm, nil
+	}
+	if st.Fingerprint != fp {
+		c.debugf("%s daemon fingerprint changed (compiler jar, JDK or environment updated) — compiling cold, restarting it in the background", c.tool.Name)
+		return daemonColdNotWarm, nil
+	}
+	if !c.isWarm(st) {
+		// Spawned but never served a compile, or another
+		// process's warmup is still running in it (the marker
+		// lands only when that warmup finishes): this compile
+		// must not queue behind the warmup in the daemon's
+		// single-threaded accept loop.
+		return daemonColdNotWarm, nil
+	}
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), 300*time.Millisecond)
+	if err != nil {
+		c.debugf("%s daemon recorded on port %d is not answering (%v) — compiling cold, restarting it in the background", c.tool.Name, st.Port, err)
+		return daemonColdNotWarm, nil
+	}
+	conn.Close()
+	return daemonUseWarm, st
+}
 
-	// One retry after a (re)start: a missing/stale/unreachable
-	// daemon is restarted once, then the compile is attempted
-	// against the fresh one. Anything else falls back to cold.
-	// A daemon that TIMES OUT on the compile itself is never
-	// retried: it is wedged (its single-threaded handler never
-	// answers), and its listening socket still accepts TCP, so
-	// the liveness dial in ensureRunning would "prove" it alive
-	// and the retry would burn a second full deadline. Kill the
-	// stale daemon and fall back to cold at once, with the
-	// timeout error so the caller can say so loudly.
-	for attempt := 0; attempt < 2; attempt++ {
-		st, stateErr := c.readState()
-		if stateErr == nil && st.Fingerprint == fp {
-			// A compile served by a daemon this call just
-			// started gets the first-compile budget (the JVM
-			// is still loading the compiler); a warm daemon
-			// gets the shorter one.
-			timeout := daemonCompileTimeoutWarm
-			if started {
-				timeout = daemonCompileTimeoutFirst
-			}
-			code, output, reqErr := c.compileRequest(st.Port, argsFile, timeout)
-			if reqErr == nil {
-				c.feedOutput(output)
-				if code == 0 {
-					// A served compile warms the daemon: a later
-					// `start` must not pay for a second warmup
-					// compile (S2).
-					c.markWarm(st)
-					return true, started, nil
-				}
-				return true, started, fmt.Errorf("%s compile failed (exit %d) — see the compiler errors above", c.tool.Name, code)
-			}
-			var timeoutErr *daemonCompileTimeoutError
-			if errors.As(reqErr, &timeoutErr) {
-				c.killStaleDaemon(st)
-				return false, started, timeoutErr
-			}
-			c.debugf("%s daemon on port %d did not answer (%v) — restarting it", c.tool.Name, st.Port, reqErr)
-		} else if stateErr == nil {
-			// Fingerprint changed: ensureRunning stops the stale
-			// daemon under the start lock before spawning its
-			// replacement. Stopping it here, outside the lock,
-			// could send STOP to a port another process's fresh
-			// daemon had just taken over.
-			c.debugf("%s daemon fingerprint changed (compiler jar, JDK or environment updated) — restarting it", c.tool.Name)
+// compile attempts one compile through the warm daemon under
+// the cold-if-not-warm policy (decideCompile). served=false
+// means "compile cold" — either no warm daemon exists (the
+// background starter, when given, has been invoked so the next
+// phase/build finds a warm one) or the warm daemon failed to
+// answer (transport error / ERROR reply / timeout: the daemon
+// is killed on timeout, the starter is invoked, and the cold
+// compile still runs — a daemon failure never fails a build).
+// served=true means the daemon answered: err is nil on success
+// and non-nil on a real compile failure, which must NOT be
+// retried cold (it would only print the same errors twice) and
+// does not invoke the starter. startBackground may be nil.
+// Output lines go through logLine so the build's folding and
+// diagnostics apply exactly as on the cold path. The daemon
+// buffers a compile's output and returns it at the end, so
+// lines arrive in one burst — the task heartbeat covers the
+// wait.
+func (c *compilerDaemonClient) compile(argsFile string, startBackground func()) (served bool, err error) {
+	decision, st := c.decideCompile()
+	if decision != daemonUseWarm {
+		if decision == daemonColdNotWarm && startBackground != nil {
+			startBackground()
 		}
-		wasStarted, startErr := c.ensureRunning(fp)
-		if startErr != nil {
-			c.debugf("%s daemon could not be started (%v) — falling back to a cold compile", c.tool.Name, startErr)
-			return false, false, nil
-		}
-		started = started || wasStarted
+		return false, nil
 	}
-	// Both attempts ended without an answer (the daemon started
-	// but never served): fall back to cold rather than fail a
-	// build on daemon trouble.
-	c.debugf("%s daemon started but did not answer — falling back to a cold compile", c.tool.Name)
-	return false, false, nil
+	code, output, reqErr := c.compileRequest(st.Port, argsFile, daemonCompileTimeoutWarm)
+	if reqErr == nil {
+		c.feedOutput(output)
+		if code == 0 {
+			// A served compile warms the daemon: a later
+			// `start` must not pay for a second warmup
+			// compile (S2). (Already marked warm — this
+			// compile only ran because the marker matched —
+			// but re-marking is idempotent and covers a
+			// marker file lost since the decision.)
+			c.markWarm(st)
+			return true, nil
+		}
+		return true, fmt.Errorf("%s compile failed (exit %d) — see the compiler errors above", c.tool.Name, code)
+	}
+	var timeoutErr *daemonCompileTimeoutError
+	if errors.As(reqErr, &timeoutErr) {
+		// Wedged daemon: its listening socket still accepts
+		// TCP, so retrying it would only burn a second full
+		// deadline. Kill it, start a fresh one in the
+		// background for the next build, and fall back to
+		// cold at once, with the timeout error so the caller
+		// can say so loudly.
+		c.killStaleDaemon(st)
+		if startBackground != nil {
+			startBackground()
+		}
+		return false, timeoutErr
+	}
+	c.debugf("%s daemon on port %d did not answer (%v) — compiling cold, restarting it in the background", c.tool.Name, st.Port, reqErr)
+	if startBackground != nil {
+		startBackground()
+	}
+	return false, nil
 }
 
 // feedOutput sends the daemon's captured compiler output through
@@ -775,26 +841,6 @@ func (c *compilerDaemonClient) readDaemonReply(conn net.Conn) (code int, output 
 	return code, output, nil
 }
 
-// daemonNeedsStart reports whether a compile is about to start
-// (or restart) the daemon: no usable state file, or nothing
-// answering on the recorded port. The caller announces the start
-// BEFORE the wait — the first build of the day pays ~20s for the
-// daemon JVM, and the build used to say nothing about it until
-// the generic 15s heartbeat. A warm daemon answers the dial, so
-// this stays silent on the fast path.
-func (c *compilerDaemonClient) daemonNeedsStart() bool {
-	st, err := c.readState()
-	if err != nil {
-		return true
-	}
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), time.Second)
-	if err != nil {
-		return true
-	}
-	conn.Close()
-	return false
-}
-
 // compilerDaemonWarmState is the warm marker (warm.json): a daemon
 // instance is warm when a compile — a real build's, or start's
 // warmup — has loaded the compiler in it. The marker names the
@@ -844,7 +890,7 @@ func (c *compilerDaemonClient) markWarm(st *compilerDaemonState) {
 	if err := os.MkdirAll(c.dir(), 0755); err != nil {
 		return
 	}
-	tmp := c.warmFile() + ".tmp." + strconv.Itoa(os.Getpid())
+	tmp := c.warmFile() + ".tmp." + daemonTmpSuffix()
 	if err := os.WriteFile(tmp, raw, 0644); err != nil {
 		return
 	}

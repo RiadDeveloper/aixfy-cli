@@ -154,13 +154,17 @@ func javacDaemonEnvHash(env []string) string {
 
 // tryJavacDaemonCompile attempts one javac pass (pre-pass or
 // processor pass) through the warm daemon (see
-// tryKotlinDaemonCompile for the return contract, which is the
-// same here). label is the phase name ("javac pre-pass" /
-// "javac processor pass"): a served compile profiles as
-// "<label> (daemon)", so the "Where the time went" line shows
-// which path served the pass; the cold callers skip their own
-// profile step when the daemon served (see compileJavaFiles /
-// runProcessorPass).
+// tryKotlinDaemonCompile for the return contract), under the
+// cold-if-not-warm policy: only an already-warm daemon
+// serves; otherwise the pass runs cold now and the daemon —
+// spawned with this build's exact env, hashed from classpath
+// — warms in the background, so the processor pass (or the
+// next build) finds it warm. label is the phase name ("javac
+// pre-pass" / "javac processor pass"): a served compile
+// profiles as "<label> (daemon)", so the "Where the time
+// went" line shows which path served the pass; the cold
+// callers skip their own profile step when the daemon served
+// (see compileJavaFiles / runProcessorPass).
 func (bc *BuildCommand) tryJavacDaemonCompile(daemonToolsJar string, javaMajor int, classpath []string, argsFile string, label string) (bool, error) {
 	if !javacDaemonEnabled(bc.noDaemon) {
 		return false, nil
@@ -168,16 +172,9 @@ func (bc *BuildCommand) tryJavacDaemonCompile(daemonToolsJar string, javaMajor i
 	t0 := time.Now()
 	env := javacDaemonEnv(bc, classpath)
 	client := newJavacDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, env, javacDaemonEnvHash(env))
-	// Announce a daemon start BEFORE the wait (see
-	// daemonNeedsStart): the first build of the day starts the
-	// daemon JVM and until now nothing said so — only the
-	// generic 15s heartbeat. A warm daemon answers the dial, so
-	// this stays silent on the fast path.
-	announcedStart := client.daemonNeedsStart()
-	if announcedStart {
-		bc.lgr.Info("Starting the javac compiler daemon — first compile takes a while, later builds reuse it")
-	}
-	served, started, err := client.compile(argsFile)
+	served, err := client.compile(argsFile, bc.daemonBackgroundStarter(daemonToolJavac, func() (*compilerDaemonClient, []string, string, bool) {
+		return newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, daemonToolsJar, env, javacDaemonEnvHash(env)), nil, "", true
+	}))
 	if !served {
 		if err != nil {
 			// The daemon timed out (wedged — its handler
@@ -187,12 +184,6 @@ func (bc *BuildCommand) tryJavacDaemonCompile(daemonToolsJar string, javaMajor i
 			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct compile", err))
 		}
 		return false, nil
-	}
-	if started && !announcedStart {
-		// The daemon was (re)started after the pre-check — a
-		// fingerprint change, or a daemon that died
-		// mid-request — so the warm-up note still belongs here.
-		bc.lgr.Info("javac daemon started — warming up (first compile is slower, later builds reuse it)")
 	}
 	bc.profile(label+" (daemon)", t0)
 	return true, err

@@ -1,0 +1,452 @@
+// Build-time daemon prefetch + background daemon starts — the
+// other half of the cold-if-not-warm policy (see
+// compiler_daemon.go decideCompile).
+//
+// A build never queues a compile behind a daemon warmup and
+// never pays a daemon's first-compile class loading inline:
+// when the daemon is not already warm the compile runs cold,
+// exactly like the pre-daemon build, and the daemon
+// starts+warms in the background so a later phase or the next
+// build finds it warm.
+//
+// How the background start runs matters as much as that it
+// runs. Warming a daemon is the same CPU work as the cold
+// compile it duplicates, so warming everything in parallel
+// with the build just moves the cost into the first build's
+// wall clock on a CPU-starved machine (measured 2026-12-13,
+// 1.5-CPU sandbox, XtendTest first build with daemons stopped:
+// cold 9.4s; naive parallel prefetch of xtend+javac+d8+r8
+// warmups 21.7s — the Xtend phase alone went 4.5s to 13.7s
+// sharing cores with four warmup JVMs). The mechanisms are
+// therefore split by when the warmth pays:
+//
+//   - javac warms in-process on a serial background queue:
+//     it starts in compile() once its exact spawn env is
+//     known and warms overlapped with the language compile,
+//     so the processor pass finds it warm in this same build.
+//     Its warmup is small (start ~0.9s sandbox) and replaces
+//     the processor pass's cold spawn.
+//   - The language daemon (Xtend/Kotlin), R8 and D8 warm in a
+//     detached post-build warmer: a detached `aixfy
+//     <tool>-daemon start` child that waits for this build's
+//     lock to release before starting and warming the daemon.
+//     Their warmups are the expensive ones (Xtend start
+//     ~3.6s, Kotlin ~14.4s, R8 ~4.4s, D8 ~2.3s sandbox —
+//     D8's warmup alone costs more than a small project's
+//     cold dex run) and duplicate the cold compile/shrink/dex
+//     this build just ran, so running
+//     them during the build can only inflate its wall clock;
+//     after it, they warm during the author's edit pause and
+//     the next build is warm. The child survives the CLI
+//     exiting (detached, like the daemon JVMs), so the warm
+//     marker always lands — an in-process goroutine killed at
+//     CLI exit would leave the daemon warmed but unmarked,
+//     and the next build would compile cold again.
+//
+// Safety rules, all load-bearing:
+//   - Per-tool enablement is respected exactly as in the
+//     compile path: Android default-on, desktop only on the
+//     per-tool env opt-in, --no-daemon / AIXFY_NO_DAEMON wins.
+//     A disabled tool is never prefetched or background-started.
+//   - Only tools this build will use are started: the language
+//     daemon(s) the sources need, R8 only when the shrinker
+//     will run, D8 always (dex always runs), javac always
+//     (the processor pass always runs).
+//   - In-process background clients carry a nil logLine: the
+//     build's logLine folds output through mutable state (the
+//     diagnostics collector, held-line folding) that is not
+//     goroutine-safe. Their debug lines go through the
+//     mutex-guarded logger only, so a successful prefetch is
+//     silent in a normal build and can never fail it — every
+//     failure is a debug line, and the compile path's cold
+//     fallback covers a daemon that never came up. The
+//     detached warmer's output goes to /dev/null for the same
+//     reason.
+//   - One background start per tool per build (dedup map):
+//     prefetch and a compile's cold-if-not-warm starter for
+//     the same tool never race two starts from this process
+//     (the cross-process locks would dedup them anyway; this
+//     just avoids the wasted work).
+//   - All inputs (java major, jar paths, warmup classpaths)
+//     are resolved on the build goroutine before spawning:
+//     background goroutines only run client.start(), so they
+//     never touch BuildCommand's mutable caches or logger
+//     state. The detached warmer resolves its own inputs in
+//     the child, exactly like the app's prewarm starts.
+package commands
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"aixfy/pkg/config"
+)
+
+// Daemon tool keys for prefetch selection and the per-build
+// background-start dedup map.
+const (
+	daemonToolXtend  = "xtend"
+	daemonToolKotlin = "kotlin"
+	daemonToolJavac  = "javac"
+	daemonToolD8     = "d8"
+	daemonToolR8     = "r8"
+)
+
+// daemonStartAfterBuildLockEnv tells a `<tool>-daemon start`
+// child to wait until the named build lock file is released
+// before starting the daemon (see waitForBuildLockRelease).
+// Set only on the detached post-build warmer children this
+// file spawns; a manual or app-prewarm start never sets it
+// and starts immediately, as before.
+const daemonStartAfterBuildLockEnv = "AIXFY_DAEMON_START_AFTER_BUILD_LOCK"
+
+// daemonToolEnabled reports whether builds may use (and so may
+// prefetch/background-start) the named tool's daemon.
+func (bc *BuildCommand) daemonToolEnabled(tool string) bool {
+	switch tool {
+	case daemonToolXtend:
+		return xtendDaemonEnabled(bc.noDaemon)
+	case daemonToolKotlin:
+		return kotlinDaemonEnabled(bc.noDaemon)
+	case daemonToolJavac:
+		return javacDaemonEnabled(bc.noDaemon)
+	case daemonToolD8:
+		return d8DaemonEnabled(bc.noDaemon)
+	case daemonToolR8:
+		return r8DaemonEnabled(bc.noDaemon)
+	}
+	return false
+}
+
+// selectDaemonPrefetchTools picks the daemons a build should
+// have warm, in start order: the language daemon(s) the
+// sources need (both, for a mixed Xtend+Kotlin project),
+// javac (the processor pass always runs), D8 (dex always
+// runs), and R8 only when the shrinker will run. Disabled
+// tools are dropped. Pure, so the selection is unit-tested
+// without a build.
+func selectDaemonPrefetchTools(hasXtend, hasKotlin, runR8 bool, enabled func(string) bool) []string {
+	var tools []string
+	if hasXtend && enabled(daemonToolXtend) {
+		tools = append(tools, daemonToolXtend)
+	}
+	if hasKotlin && enabled(daemonToolKotlin) {
+		tools = append(tools, daemonToolKotlin)
+	}
+	if enabled(daemonToolJavac) {
+		tools = append(tools, daemonToolJavac)
+	}
+	if enabled(daemonToolD8) {
+		tools = append(tools, daemonToolD8)
+	}
+	if runR8 && enabled(daemonToolR8) {
+		tools = append(tools, daemonToolR8)
+	}
+	return tools
+}
+
+// claimDaemonStart records a background start for tool,
+// reporting false when this build already started one (the
+// dedup rule in the file comment).
+func (bc *BuildCommand) claimDaemonStart(tool string) bool {
+	bc.daemonStartsMu.Lock()
+	defer bc.daemonStartsMu.Unlock()
+	if bc.daemonStarts == nil {
+		bc.daemonStarts = make(map[string]bool)
+	}
+	if bc.daemonStarts[tool] {
+		return false
+	}
+	bc.daemonStarts[tool] = true
+	return true
+}
+
+// enqueueDaemonStart runs fn on the serial background-start
+// queue: one in-process daemon start at a time, so warmups
+// never pile onto the build's phases all at once (see the
+// file comment). The worker goroutine starts lazily and
+// lives for the process; the queue is buffered well past the
+// five tools a build can enqueue.
+func (bc *BuildCommand) enqueueDaemonStart(fn func()) {
+	bc.daemonStartsMu.Lock()
+	if bc.daemonStartQueue == nil {
+		bc.daemonStartQueue = make(chan func(), 8)
+		go func() {
+			for job := range bc.daemonStartQueue {
+				job()
+			}
+		}()
+	}
+	queue := bc.daemonStartQueue
+	bc.daemonStartsMu.Unlock()
+	queue <- fn
+}
+
+// startDaemonInBackground starts+warms one daemon on the
+// serial background queue, at most once per tool per build.
+// The client must carry a nil logLine (see the file comment);
+// classpath and kaptClasspath are the tool's warmup inputs,
+// already resolved by the caller. Never blocks the build
+// phase that enqueues it, never fails the build.
+func (bc *BuildCommand) startDaemonInBackground(tool string, client *compilerDaemonClient, classpath []string, kaptClasspath string) {
+	if !bc.claimDaemonStart(tool) {
+		return
+	}
+	bc.daemonStartsWG.Add(1)
+	bc.enqueueDaemonStart(func() {
+		defer bc.daemonStartsWG.Done()
+		started, warm, err := client.start(classpath, kaptClasspath)
+		if err != nil {
+			bc.lgr.Dbg(fmt.Sprintf("%s daemon background start did not warm it (%v) — builds compile cold until a later start succeeds", client.tool.Name, err))
+			return
+		}
+		bc.lgr.Dbg(fmt.Sprintf("%s daemon background start: started=%v warm=%v", client.tool.Name, started, warm))
+	})
+}
+
+// daemonBackgroundStarter builds the startBackground callback
+// for an in-process tool's compile (javac): invoked only when
+// the compile goes cold because the daemon is not warm, it
+// resolves the background client's inputs (lazily, on the
+// build goroutine, so a warm compile pays nothing) and queues
+// the start. build returns the client and its warmup inputs,
+// or ok=false when they cannot be resolved — then nothing
+// starts and the cold compile simply runs, as before daemons
+// existed.
+func (bc *BuildCommand) daemonBackgroundStarter(tool string, build func() (client *compilerDaemonClient, classpath []string, kaptClasspath string, ok bool)) func() {
+	return func() {
+		client, classpath, kaptClasspath, ok := build()
+		if !ok {
+			return
+		}
+		bc.startDaemonInBackground(tool, client, classpath, kaptClasspath)
+	}
+}
+
+// detachedDaemonStarter builds the startBackground callback
+// for a post-build-warmer tool's compile (Xtend/Kotlin/R8,
+// and D8 when its prefetch did not run): the compile goes
+// cold now, and a detached warmer warms the daemon after
+// this build for the next one.
+func (bc *BuildCommand) detachedDaemonStarter(tool string) func() {
+	return func() {
+		bc.startDetachedDaemonWarmer(tool)
+	}
+}
+
+// startDetachedDaemonWarmer spawns the detached post-build
+// warmer for tool, at most once per tool per build: a
+// detached `aixfy <tool>-daemon start` child that waits for
+// this build's lock to release, then starts+warms the daemon
+// (see the file comment for why the expensive warmups run
+// after the build, not during it). Best-effort: a spawn
+// failure is a debug line and the next build simply compiles
+// cold and tries again.
+func (bc *BuildCommand) startDetachedDaemonWarmer(tool string) {
+	if !bc.claimDaemonStart(tool) {
+		return
+	}
+	spawn := bc.daemonWarmerSpawner
+	if spawn == nil {
+		spawn = bc.spawnDetachedDaemonWarmer
+	}
+	if err := spawn(tool); err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("%s daemon post-build warmer did not spawn (%v) — the next build compiles cold and retries", tool, err))
+	}
+}
+
+// spawnDetachedDaemonWarmer is the real detached-warmer spawn
+// (tests inject daemonWarmerSpawner instead).
+func (bc *BuildCommand) spawnDetachedDaemonWarmer(tool string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	lockPath := filepath.Join(bc.fs.DotAIXFYDir(), buildLockFileName)
+	cmd := detachedWarmerCommand(tool, exe, lockPath, bc.fs.Cwd, os.Environ())
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Detached: never wait on it. Release lets the child be
+	// reaped by init instead of lingering as a zombie of a
+	// long-lived watch process.
+	return cmd.Process.Release()
+}
+
+// detachedWarmerCommand builds the warmer child command: this
+// same binary's `<tool>-daemon start`, in the project dir
+// (so its input resolution sees the project, like the app's
+// prewarm), output discarded, detached from this process,
+// told to wait for the build lock first.
+func detachedWarmerCommand(tool, exe, lockPath, cwd string, env []string) *exec.Cmd {
+	cmd := exec.Command(exe, tool+"-daemon", "start")
+	cmd.Dir = cwd
+	cmd.Env = append(append([]string(nil), env...), daemonStartAfterBuildLockEnv+"="+lockPath)
+	cmd.Stdout = nil // /dev/null
+	cmd.Stderr = nil
+	cmd.SysProcAttr = daemonSysProcAttr()
+	return cmd
+}
+
+// waitForBuildLockRelease blocks a `<tool>-daemon start`
+// child until the build lock named by
+// daemonStartAfterBuildLockEnv is released, so the detached
+// post-build warmer never competes with the build that
+// spawned it. No env var (manual/app start) means no wait.
+// The wait is bounded: a lock whose owner is dead, or one
+// still present after 15 minutes (a crashed build's stale
+// lock, or back-to-back builds), no longer blocks the warm —
+// the daemon start itself needs no build lock, and the
+// cross-process daemon locks dedup concurrent warmers.
+func waitForBuildLockRelease() {
+	lockPath := os.Getenv(daemonStartAfterBuildLockEnv)
+	if lockPath == "" {
+		return
+	}
+	deadline := time.Now().Add(15 * time.Minute)
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(lockPath)
+		if err != nil {
+			return // released (or never existed)
+		}
+		// Owner pid is the lock file's first line; a dead
+		// owner means the build crashed without releasing.
+		if pidStr, _, _ := strings.Cut(string(raw), "\n"); pidStr != "" {
+			if pid, err := strconv.Atoi(strings.TrimSpace(pidStr)); err == nil && pid > 0 && !daemonProcessAlive(pid) {
+				return
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// backgroundDaemonClient is a daemon client safe for a
+// background goroutine: nil logLine, debug through the
+// mutex-guarded logger.
+func (bc *BuildCommand) backgroundDaemonClient(tool compilerDaemonTool, javaMajor int, jarPath string) *compilerDaemonClient {
+	return newCompilerDaemonClient(tool, bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, jarPath)
+}
+
+// prefetchDaemons arranges background starts for the daemons
+// this build will need. Called from Run right after the
+// fingerprint-skip decision, so a skipped build spawns
+// nothing. The language daemon(s), R8 and D8 get detached
+// post-build warmers here (skipped when already warm — no
+// point spawning a child to no-op); javac starts in-process
+// later, timed to its phase (prefetchJavacDaemon in
+// compile()).
+// Best-effort throughout: any resolution failure is a debug
+// line and that tool simply compiles cold.
+func (bc *BuildCommand) prefetchDaemons(cfg *config.Config, pgBuild, r8Build bool) {
+	_, ktFiles, _, xtendFiles, err := listSourceFiles(bc.fs.SrcDir())
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("Daemon prefetch skipped: cannot list sources: %v", err))
+		return
+	}
+	hasXtend := len(xtendFiles) > 0 && cfg.Xtend
+	hasKotlin := len(ktFiles) > 0
+	// keepKotlin must reflect the sources, as in compile():
+	// .kt sources flip it on even without a kotlin: key, and
+	// that flip is what makes R8 run by default.
+	runR8, _ := resolveShrinkers(cfg, pgBuild, r8Build, bc.keepKotlin || hasKotlin, func(string) {})
+	tools := selectDaemonPrefetchTools(hasXtend, hasKotlin, runR8, bc.daemonToolEnabled)
+	// Only the post-build-warmer tools are arranged here.
+	var warmers []string
+	for _, tool := range tools {
+		if tool != daemonToolJavac {
+			warmers = append(warmers, tool)
+		}
+	}
+	if len(warmers) == 0 {
+		return
+	}
+	javaMajor, err := bc.getJavaMajorVersionE()
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("Daemon prefetch skipped: cannot determine Java version: %v", err))
+		return
+	}
+	for _, tool := range warmers {
+		if bc.daemonAlreadyWarm(tool, javaMajor) {
+			// Already warm: claim the tool so a later cold
+			// decision (daemon died mid-build) still gets
+			// its starter — no, do not claim: that starter
+			// is exactly the retry path. Just spawn nothing.
+			continue
+		}
+		bc.startDetachedDaemonWarmer(tool)
+	}
+}
+
+// daemonAlreadyWarm reports whether tool's daemon is live and
+// warm right now, so prefetch spawns no warmer child for it.
+// Any resolution failure reports false (the warmer child
+// resolves its own inputs and its start is idempotent).
+func (bc *BuildCommand) daemonAlreadyWarm(tool string, javaMajor int) bool {
+	var client *compilerDaemonClient
+	switch tool {
+	case daemonToolXtend:
+		jar, err := bc.lib.AixfyXtendJar()
+		if err != nil {
+			return false
+		}
+		client = bc.backgroundDaemonClient(xtendDaemonTool, javaMajor, jar)
+	case daemonToolKotlin:
+		jar, err := bc.lib.AixfycJar()
+		if err != nil {
+			return false
+		}
+		client = bc.backgroundDaemonClient(kotlinDaemonTool, javaMajor, jar)
+	case daemonToolR8, daemonToolD8:
+		toolsJar, err := bc.lib.DaemonToolsJar()
+		if err != nil {
+			return false
+		}
+		r8Jar, err := bc.lib.R8Jar()
+		if err != nil {
+			return false
+		}
+		daemonTool := r8DaemonTool
+		if tool == daemonToolD8 {
+			daemonTool = d8DaemonTool
+		}
+		client = bc.backgroundDaemonClient(daemonTool, javaMajor, toolsJar)
+		client.extraClasspath = []string{r8Jar}
+	default:
+		return false
+	}
+	decision, _ := client.decideCompile()
+	return decision == daemonUseWarm
+}
+
+// prefetchJavacDaemon starts the javac daemon in the
+// background with the exact spawn env the build's javac
+// passes will use: classpath is compile()'s resolved compile
+// classpath, the same list tryJavacDaemonCompile hashes into
+// the daemon fingerprint — so the prefetched daemon is the
+// daemon the passes find warm, never a partial-env one they
+// would restart. Called from compile() right after the
+// classpath is known, before the Xtend/Kotlin compile it
+// overlaps. Best-effort: failures are debug lines.
+func (bc *BuildCommand) prefetchJavacDaemon(classpath []string) {
+	if !javacDaemonEnabled(bc.noDaemon) {
+		return
+	}
+	toolsJar, err := bc.lib.DaemonToolsJar()
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("javac daemon prefetch skipped: %v", err))
+		return
+	}
+	javaMajor, err := bc.getJavaMajorVersionE()
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("javac daemon prefetch skipped: cannot determine Java version: %v", err))
+		return
+	}
+	env := javacDaemonEnv(bc, classpath)
+	client := newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, toolsJar, env, javacDaemonEnvHash(env))
+	bc.startDaemonInBackground(daemonToolJavac, client, nil, "")
+}

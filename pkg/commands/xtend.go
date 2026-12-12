@@ -284,17 +284,12 @@ func aixfyXtendDriverArgs(projectCp []string, srcDirs []string, genDir string, t
 }
 
 // tryXtendDaemonCompile attempts one Xtend compile through the
-// warm daemon (see xtend_daemon.go). It returns:
-//
-//	(false, nil): the daemon is disabled or unavailable —
-//	  compile cold, exactly like before the daemon. A daemon
-//	  that timed out warns loudly first (see below) so the user
-//	  knows the daemon path did not serve this build — the
-//	  build still completes through the cold compile.
-//	(true, nil): the daemon compiled cleanly.
-//	(true, err): the daemon answered and the compile failed —
-//	  do NOT retry cold; the compiler's own errors were already
-//	  streamed to the log.
+// warm daemon (see xtend_daemon.go), under the
+// cold-if-not-warm policy (see tryKotlinDaemonCompile for the
+// return contract, which is the same here): only an
+// already-warm daemon serves; otherwise the compile runs cold
+// now and the daemon warms in the background for the next
+// build.
 func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string) (bool, error) {
 	if !xtendDaemonEnabled(bc.noDaemon) {
 		return false, nil
@@ -306,16 +301,7 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 	}
 	t0 := time.Now()
 	client := newXtendDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, driverJar)
-	// Announce a daemon start BEFORE the wait (see
-	// daemonNeedsStart): the first build of the day starts the
-	// daemon JVM (~20s) and until now nothing said so — only the
-	// generic 15s heartbeat. A warm daemon answers the dial, so
-	// this stays silent on the fast path.
-	announcedStart := client.daemonNeedsStart()
-	if announcedStart {
-		bc.lgr.Info("Starting the Xtend compiler daemon — first compile takes a while, later builds reuse it")
-	}
-	served, started, err := client.compile(argsFile)
+	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolXtend))
 	if !served {
 		if err != nil {
 			// The daemon timed out (wedged — its handler
@@ -327,12 +313,6 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct compile", err))
 		}
 		return false, nil
-	}
-	if started && !announcedStart {
-		// The daemon was (re)started after the pre-check — a
-		// fingerprint change, or a daemon that died
-		// mid-request — so the warm-up note still belongs here.
-		bc.lgr.Info("Xtend daemon started — warming up (first compile is slower, later builds reuse it)")
 	}
 	bc.profile("xtend (daemon)", t0)
 	return true, err

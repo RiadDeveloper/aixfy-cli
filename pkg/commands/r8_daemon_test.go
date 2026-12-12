@@ -121,12 +121,14 @@ func TestR8DaemonCompileViaFakeDaemon(t *testing.T) {
 	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
 		t.Fatal(err)
 	}
-	served, started, err := c.compile("/tmp/fake-r8.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake-r8.args", nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
-	if !served || started {
-		t.Fatalf("compile = served=%v started=%v, want served=true started=false", served, started)
+	if !served {
+		t.Fatal("warm fake daemon should have served the compile")
 	}
 	joined := strings.Join(*lines, "\n")
 	if !strings.Contains(joined, "COMPILE") || !strings.Contains(joined, "ARGS /tmp/fake-r8.args") {
@@ -156,7 +158,9 @@ func TestR8DaemonCompileErrorFallsBackToCold(t *testing.T) {
 	// build failure. Point javaExe at a missing binary so the
 	// spawn fails fast instead of booting a JVM on fake jars.
 	c.javaExe = filepath.Join(t.TempDir(), "no-such-java")
-	served, _, err := c.compile("/tmp/fake-r8.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake-r8.args", nil)
 	if served {
 		t.Fatal("an ERROR reply must not count as served")
 	}
@@ -210,9 +214,6 @@ func TestR8DaemonStartWarmsFakeDaemon(t *testing.T) {
 	started, warm, err := c.start([]string{androidJar}, "")
 	if err != nil {
 		t.Fatalf("start: %v", err)
-	}
-	if started {
-		t.Error("start must not report a JVM start when the daemon was already running")
 	}
 	if !warm {
 		t.Fatal("start must warm a running-but-cold daemon")

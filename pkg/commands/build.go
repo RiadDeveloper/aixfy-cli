@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -93,6 +94,23 @@ type BuildCommand struct {
 	// Kotlin in a fresh JVM, exactly like before the daemon.
 	// Set from the --no-daemon flag.
 	noDaemon bool
+	// daemonStarts dedups background daemon starts (prefetch +
+	// cold-if-not-warm starters) to one per tool per build;
+	// daemonStartsMu guards it because the starters run on
+	// goroutines. Reset at the top of Run. See
+	// daemon_prefetch.go.
+	daemonStartsMu sync.Mutex
+	daemonStarts   map[string]bool
+	// daemonStartsWG tracks in-flight background starts (tests
+	// wait on it; a build never does — waiting would defeat
+	// the background start).
+	daemonStartsWG sync.WaitGroup
+	// daemonStartQueue is the serial in-process background
+	// start queue (daemon_prefetch.go); daemonWarmerSpawner
+	// spawns detached post-build warmers (nil means the real
+	// spawn; tests inject a fake).
+	daemonStartQueue    chan func()
+	daemonWarmerSpawner func(tool string) error
 	// syncOnlyDev / syncOnlyProject scope the build's own auto-sync
 	// (see Run): set only by `aixfy sync build`, which passes its
 	// --dev-deps/--project-deps through so the build step does not
@@ -958,6 +976,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// Per-Run caches (compile classpath, library jars) start
 	// empty: a reused BuildCommand must never serve a previous
 	// build's resolution to this one.
+	bc.daemonStartsMu.Lock()
+	bc.daemonStarts = nil
+	bc.daemonStartsMu.Unlock()
 	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
 	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, nil, false
 	bc.extDepsMemo = nil
@@ -1455,6 +1476,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			}
 		}
 	}
+
+	// The build will run (not fingerprint-skipped): arrange
+	// background daemon starts for the tools it needs, so no
+	// phase queues behind a warmup or pays a daemon
+	// first-compile inline (cold-if-not-warm — see
+	// daemon_prefetch.go for which tools warm in-process and
+	// which in a detached post-build warmer). After the skip
+	// decision on purpose: a skipped build spawns nothing and
+	// keeps its ~0.1s repeat time. The javac daemon starts
+	// later, in compile(), once its exact spawn env is known.
+	bc.prefetchDaemons(cfg, pgBuild, r8Build)
 
 	// Clear the staging dir (.AIXFY/build/raw/) before this build
 	// stages anything into it: every file under it is regenerated
@@ -2539,6 +2571,13 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		return err
 	}
 
+	// Start the javac daemon in the background now that its
+	// exact spawn env (hashed from this classpath) is known:
+	// it warms overlapped with the Xtend/Kotlin compile below
+	// instead of the first javac pass queueing behind its
+	// warmup (see daemon_prefetch.go).
+	bc.prefetchJavacDaemon(compileClasspath)
+
 	// Xtend runs on the compile classpath (the batch compiler needs
 	// android.jar, the runtime jars and the two Xtend runtime
 	// libraries on its project classpath), and its generated Java
@@ -3051,34 +3090,31 @@ func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, k
 	return bc.compileKtFilesWithKaptCli(cfg, classpath, ktVer, files)
 }
 
-// tryKotlinDaemonCompile attempts one Kotlin compile through the
-// warm daemon (see kotlin_daemon.go). It returns:
+// tryKotlinDaemonCompile attempts one Kotlin compile through
+// the warm daemon (see kotlin_daemon.go), under the
+// cold-if-not-warm policy: only an already-warm daemon serves
+// the compile; otherwise the compile runs cold now — never
+// queued behind a warmup, never paying the daemon's
+// first-compile inline — and the daemon starts+warms in the
+// background for the next build (see daemon_prefetch.go). It
+// returns:
 //
-//	(false, nil): the daemon is disabled or unavailable —
-//	  compile cold, exactly like before the daemon. A daemon
-//	  that timed out warns loudly first (see below) so the user
-//	  knows the daemon path did not serve this build — the
-//	  build still completes through the cold compile.
+//	(false, nil): the daemon is disabled, not warm, or
+//	  unavailable — compile cold, exactly like before the
+//	  daemon. A daemon that timed out warns loudly first so
+//	  the user knows the daemon path did not serve this
+//	  build — the build still completes cold.
 //	(true, nil): the daemon compiled cleanly.
 //	(true, err): the daemon answered and the compile failed —
-//	  do NOT retry cold; the compiler's own errors were already
-//	  streamed to the log.
+//	  do NOT retry cold; the compiler's own errors were
+//	  already streamed to the log.
 func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, argsFile string) (bool, error) {
 	if !kotlinDaemonEnabled(bc.noDaemon) {
 		return false, nil
 	}
 	t0 := time.Now()
 	client := newKotlinDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, aixfycJar)
-	// Announce a daemon start BEFORE the wait (see
-	// daemonNeedsStart): the first build of the day starts the
-	// daemon JVM (~20s) and until now nothing said so — only the
-	// generic 15s heartbeat. A warm daemon answers the dial, so
-	// this stays silent on the fast path.
-	announcedStart := client.daemonNeedsStart()
-	if announcedStart {
-		bc.lgr.Info("Starting the Kotlin compiler daemon — first compile takes a while, later builds reuse it")
-	}
-	served, started, err := client.compile(argsFile)
+	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolKotlin))
 	if !served {
 		if err != nil {
 			// The daemon timed out (wedged — its handler
@@ -3090,12 +3126,6 @@ func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, 
 			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct compile", err))
 		}
 		return false, nil
-	}
-	if started && !announcedStart {
-		// The daemon was (re)started after the pre-check — a
-		// fingerprint change, or a daemon that died
-		// mid-request — so the warm-up note still belongs here.
-		bc.lgr.Info("Kotlin daemon started — warming up (first compile is slower, later builds reuse it)")
 	}
 	bc.profile("kotlin (daemon)", t0)
 	return true, err

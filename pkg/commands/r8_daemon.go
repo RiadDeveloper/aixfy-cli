@@ -107,8 +107,11 @@ func r8DaemonLogPath(fs *services.FileService) string {
 
 // tryR8DaemonCompile attempts one shrink through the warm
 // daemon (see tryKotlinDaemonCompile for the return contract,
-// which is the same here). argsFile is the r8.args file execR8
-// wrote (the exact R8 arguments, one per line). A served shrink
+// which is the same here), under the cold-if-not-warm policy:
+// only an already-warm daemon serves; otherwise the shrink
+// runs cold now and the daemon warms in the background for
+// the next build. argsFile is the r8.args file execR8 wrote
+// (the exact R8 arguments, one per line). A served shrink
 // profiles as "r8 run (daemon)", so the "Where the time went"
 // line shows which path served it; the cold caller skips its
 // own profile step when the daemon served (see execR8).
@@ -118,16 +121,7 @@ func (bc *BuildCommand) tryR8DaemonCompile(daemonToolsJar string, r8Jar string, 
 	}
 	t0 := time.Now()
 	client := newR8DaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, r8Jar)
-	// Announce a daemon start BEFORE the wait (see
-	// daemonNeedsStart): the first build of the day starts the
-	// daemon JVM and until now nothing said so — only the
-	// generic 15s heartbeat. A warm daemon answers the dial, so
-	// this stays silent on the fast path.
-	announcedStart := client.daemonNeedsStart()
-	if announcedStart {
-		bc.lgr.Info("Starting the R8 compiler daemon — first shrink takes a while, later builds reuse it")
-	}
-	served, started, err := client.compile(argsFile)
+	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolR8))
 	if !served {
 		if err != nil {
 			// The daemon timed out (wedged — its handler
@@ -137,12 +131,6 @@ func (bc *BuildCommand) tryR8DaemonCompile(daemonToolsJar string, r8Jar string, 
 			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct R8 run", err))
 		}
 		return false, nil
-	}
-	if started && !announcedStart {
-		// The daemon was (re)started after the pre-check — a
-		// fingerprint change, or a daemon that died
-		// mid-request — so the warm-up note still belongs here.
-		bc.lgr.Info("R8 daemon started — warming up (first shrink is slower, later builds reuse it)")
 	}
 	bc.profile("r8 run (daemon)", t0)
 	return true, err

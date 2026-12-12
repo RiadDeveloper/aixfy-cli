@@ -846,6 +846,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Short: "Start the warm Kotlin compiler daemon and warm it up.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
+			// Detached post-build warmer children wait for the
+			// spawning build to finish first (no-op otherwise).
+			waitForBuildLockRelease()
 			lgr := services.NewLogger()
 			fs, err := services.NewFileService(getCwd(), lgr)
 			if err != nil {
@@ -883,7 +886,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			started, _, err := client.start(stdlib, procJar)
 			if err != nil {
 				if started {
-					lgr.Err(fmt.Sprintf("Kotlin daemon started, but the warmup failed: %v — the daemon is running cold; the first Kotlin build will warm it up instead.", err))
+					lgr.Err(fmt.Sprintf("Kotlin daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
 				} else {
 					lgr.Err(err.Error())
 				}
@@ -985,6 +988,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Short: "Start the warm Xtend compiler daemon and warm it up.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
+			// Detached post-build warmer children wait for the
+			// spawning build to finish first (no-op otherwise).
+			waitForBuildLockRelease()
 			lgr := services.NewLogger()
 			fs, err := services.NewFileService(getCwd(), lgr)
 			if err != nil {
@@ -1021,7 +1027,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			started, _, err := client.start(runtimeJars, "")
 			if err != nil {
 				if started {
-					lgr.Err(fmt.Sprintf("Xtend daemon started, but the warmup failed: %v — the daemon is running cold; the first Xtend build will warm it up instead.", err))
+					lgr.Err(fmt.Sprintf("Xtend daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
 				} else {
 					lgr.Err(err.Error())
 				}
@@ -1123,6 +1129,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Short: "Start the warm javac compiler daemon and warm it up.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
+			// Detached post-build warmer children wait for the
+			// spawning build to finish first (no-op otherwise).
+			waitForBuildLockRelease()
 			lgr := services.NewLogger()
 			fs, err := services.NewFileService(getCwd(), lgr)
 			if err != nil {
@@ -1157,7 +1166,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			started, _, err := client.start(nil, "")
 			if err != nil {
 				if started {
-					lgr.Err(fmt.Sprintf("javac daemon started, but the warmup failed: %v — the daemon is running cold; the first Java build will warm it up instead.", err))
+					lgr.Err(fmt.Sprintf("javac daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
 				} else {
 					lgr.Err(err.Error())
 				}
@@ -1260,6 +1269,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Short: "Start the warm D8 dexer daemon and warm it up.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
+			// Detached post-build warmer children wait for the
+			// spawning build to finish first (no-op otherwise).
+			waitForBuildLockRelease()
 			lgr := services.NewLogger()
 			fs, err := services.NewFileService(getCwd(), lgr)
 			if err != nil {
@@ -1291,7 +1303,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			started, _, err := client.start(nil, "")
 			if err != nil {
 				if started {
-					lgr.Err(fmt.Sprintf("D8 daemon started, but the warmup failed: %v — the daemon is running cold; the first dex run will warm it up instead.", err))
+					lgr.Err(fmt.Sprintf("D8 daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
 				} else {
 					lgr.Err(err.Error())
 				}
@@ -1395,6 +1407,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Short: "Start the warm R8 shrinker daemon and warm it up.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
+			// Detached post-build warmer children wait for the
+			// spawning build to finish first (no-op otherwise).
+			waitForBuildLockRelease()
 			lgr := services.NewLogger()
 			fs, err := services.NewFileService(getCwd(), lgr)
 			if err != nil {
@@ -1431,7 +1446,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			started, _, err := client.start([]string{androidJar}, "")
 			if err != nil {
 				if started {
-					lgr.Err(fmt.Sprintf("R8 daemon started, but the warmup failed: %v — the daemon is running cold; the first shrink will warm it up instead.", err))
+					lgr.Err(fmt.Sprintf("R8 daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
 				} else {
 					lgr.Err(err.Error())
 				}

@@ -142,7 +142,9 @@ func TestKotlinDaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
 	}
 
 	t0 := time.Now()
-	served, _, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	elapsed := time.Since(t0)
 	if served {
 		t.Error("a daemon that never answers must fall back to cold (served=false)")
@@ -282,15 +284,14 @@ func TestKotlinDaemonCompileViaFakeDaemon(t *testing.T) {
 	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
 		t.Fatal(err)
 	}
-	served, started, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
 	if !served {
 		t.Fatal("fake daemon should have served the compile")
-	}
-	if started {
-		t.Error("compile must not report a start when the daemon was already running")
 	}
 	if len(got) != 1 || got[0] != "info  Picked 1 source file(s)" {
 		t.Errorf("log lines = %v, want the daemon output fed through logLine", got)
@@ -307,9 +308,9 @@ func TestKotlinDaemonCompileErrorFallsBackToCold(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The fake daemon answers ERROR to every request. compile()
-	// retries once after a restart check — the fake is still
-	// listening, so no spawn is attempted — and then falls back
-	// to cold (served=false) instead of failing the build.
+	// falls back to cold (served=false) instead of failing the
+	// build, and invokes the background starter so the next
+	// build finds a fresh daemon.
 	ln, _ := fakeDaemon(t, "", "invalid token")
 	defer ln.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
@@ -320,7 +321,9 @@ func TestKotlinDaemonCompileErrorFallsBackToCold(t *testing.T) {
 	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
 		t.Fatal(err)
 	}
-	served, _, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -494,44 +497,6 @@ func TestDaemonSpawnArgsTieredCapAllTools(t *testing.T) {
 	}
 }
 
-// daemonNeedsStart is the pre-announcement for a daemon start:
-// no daemon at all, or a recorded one that does not answer, means
-// a start is coming — the build says so BEFORE the ~20s wait
-// instead of after it. A live daemon means silence on the fast path.
-func TestKotlinDaemonNeedsStart(t *testing.T) {
-	c, _ := testDaemonClient(t)
-	if !c.daemonNeedsStart() {
-		t.Error("no state file must mean a start is needed")
-	}
-
-	fp, err := c.fingerprint()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, _ := fakeDaemon(t, "info  Picked 1 source file(s)\n", "")
-	defer ln.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
-	if err := os.MkdirAll(c.dir(), 0755); err != nil {
-		t.Fatal(err)
-	}
-	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":%q,"startedUnix":1700000000}`, port, fp)
-	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if c.daemonNeedsStart() {
-		t.Error("a listening daemon must mean no start is needed")
-	}
-
-	// Same state, dead port: the daemon is gone, a start is coming.
-	dead := fmt.Sprintf(`{"version":1,"port":1,"pid":9999,"fingerprint":%q,"startedUnix":1700000000}`, fp)
-	if err := os.WriteFile(c.stateFile(), []byte(dead), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if !c.daemonNeedsStart() {
-		t.Error("a recorded daemon that does not answer must mean a start is needed")
-	}
-}
-
 // S2: start() warms a running-but-cold fake daemon with one warmup
 // COMPILE, records the warm marker, and a second start() is a
 // no-op (no second COMPILE).
@@ -563,9 +528,6 @@ func TestKotlinDaemonStartWarmsFakeDaemon(t *testing.T) {
 	started, warm, err := c.start(nil, "")
 	if err != nil {
 		t.Fatalf("start: %v", err)
-	}
-	if started {
-		t.Error("start must not report a JVM start when the daemon was already running")
 	}
 	if !warm {
 		t.Fatal("start must warm a running-but-cold daemon")
@@ -671,7 +633,9 @@ func TestKotlinDaemonCompileMarksWarm(t *testing.T) {
 	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
 		t.Fatal(err)
 	}
-	served, _, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}

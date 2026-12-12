@@ -246,15 +246,14 @@ func TestJavacDaemonCompileViaFakeDaemon(t *testing.T) {
 	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
 		t.Fatal(err)
 	}
-	served, started, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
 	if !served {
 		t.Fatal("fake daemon should have served the compile")
-	}
-	if started {
-		t.Error("compile must not report a start when the daemon was already running")
 	}
 	if len(got) != 1 || got[0] != "javac compiled 1 file(s)" {
 		t.Errorf("log lines = %v, want the daemon output fed through logLine", got)
@@ -271,9 +270,9 @@ func TestJavacDaemonCompileErrorFallsBackToCold(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The fake daemon answers ERROR to every request. compile()
-	// retries once after a restart check — the fake is still
-	// listening, so no spawn is attempted — and then falls back
-	// to cold (served=false) instead of failing the build.
+	// falls back to cold (served=false) instead of failing the
+	// build, and invokes the background starter so the next
+	// build finds a fresh daemon.
 	ln, _ := fakeDaemon(t, "", "invalid token")
 	defer ln.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
@@ -284,7 +283,9 @@ func TestJavacDaemonCompileErrorFallsBackToCold(t *testing.T) {
 	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
 		t.Fatal(err)
 	}
-	served, _, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -317,7 +318,9 @@ func TestJavacDaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
 	}
 
 	t0 := time.Now()
-	served, _, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	elapsed := time.Since(t0)
 	if served {
 		t.Error("a daemon that never answers must fall back to cold (served=false)")
@@ -460,9 +463,6 @@ func TestJavacDaemonStartWarmsFakeDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if started {
-		t.Error("start must not report a JVM start when the daemon was already running")
-	}
 	if !warm {
 		t.Fatal("start must warm a running-but-cold daemon")
 	}
@@ -526,7 +526,9 @@ func TestJavacDaemonCompileMarksWarm(t *testing.T) {
 	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
 		t.Fatal(err)
 	}
-	served, _, err := c.compile("/tmp/fake.args")
+	// Cold-if-not-warm: only a warm daemon serves.
+	c.markWarm(&compilerDaemonState{Fingerprint: fp})
+	served, err := c.compile("/tmp/fake.args", nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}

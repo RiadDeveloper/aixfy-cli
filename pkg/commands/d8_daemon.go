@@ -101,9 +101,12 @@ func d8DaemonLogPath(fs *services.FileService) string {
 
 // tryD8DaemonCompile attempts one dex run through the warm
 // daemon (see tryKotlinDaemonCompile for the return contract,
-// which is the same here). argsFile is the d8.args file the
-// caller wrote (the exact D8 arguments, one per line). A served
-// dex run profiles as "dex d8 run (daemon)", so the "Where the
+// which is the same here), under the cold-if-not-warm policy:
+// only an already-warm daemon serves; otherwise the dex run
+// goes cold now and the daemon warms in the background for
+// the next build. argsFile is the d8.args file the caller
+// wrote (the exact D8 arguments, one per line). A served dex
+// run profiles as "dex d8 run (daemon)", so the "Where the
 // time went" line shows which path served it; the cold caller
 // skips its own profile step when the daemon served (see
 // execD8).
@@ -113,16 +116,7 @@ func (bc *BuildCommand) tryD8DaemonCompile(daemonToolsJar string, d8Jar string, 
 	}
 	t0 := time.Now()
 	client := newD8DaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, d8Jar)
-	// Announce a daemon start BEFORE the wait (see
-	// daemonNeedsStart): the first build of the day starts the
-	// daemon JVM and until now nothing said so — only the
-	// generic 15s heartbeat. A warm daemon answers the dial, so
-	// this stays silent on the fast path.
-	announcedStart := client.daemonNeedsStart()
-	if announcedStart {
-		bc.lgr.Info("Starting the D8 compiler daemon — first dex run takes a while, later builds reuse it")
-	}
-	served, started, err := client.compile(argsFile)
+	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolD8))
 	if !served {
 		if err != nil {
 			// The daemon timed out (wedged — its handler
@@ -132,12 +126,6 @@ func (bc *BuildCommand) tryD8DaemonCompile(daemonToolsJar string, d8Jar string, 
 			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct dex run", err))
 		}
 		return false, nil
-	}
-	if started && !announcedStart {
-		// The daemon was (re)started after the pre-check — a
-		// fingerprint change, or a daemon that died
-		// mid-request — so the warm-up note still belongs here.
-		bc.lgr.Info("D8 daemon started — warming up (first dex run is slower, later builds reuse it)")
 	}
 	bc.profile("dex d8 run (daemon)", t0)
 	return true, err

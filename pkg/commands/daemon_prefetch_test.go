@@ -1,0 +1,446 @@
+package commands
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"aixfy/pkg/services"
+)
+
+// countingDaemon serves COMPILE requests with the given exit
+// code (or an ERROR reply when errMsg is set) and counts them,
+// so policy tests can prove a compile did — or did not — reach
+// the daemon.
+func countingDaemon(t *testing.T, exitCode int, errMsg string) (net.Listener, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	compiles := &atomic.Int32{}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			func() {
+				defer conn.Close()
+				buf := make([]byte, 65536)
+				n, _ := conn.Read(buf)
+				if strings.Contains(string(buf[:n]), "COMPILE") {
+					compiles.Add(1)
+				}
+				if errMsg != "" {
+					fmt.Fprintf(conn, "ERROR %s\n", errMsg)
+					return
+				}
+				fmt.Fprintf(conn, "EXIT %d 0\n", exitCode)
+			}()
+		}
+	}()
+	return ln, compiles
+}
+
+// writeDaemonState records a fake daemon in the client's state
+// file, warm or not.
+func writeDaemonState(t *testing.T, c *compilerDaemonClient, port int, fp string, warm bool) {
+	t.Helper()
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":%q,"startedUnix":1700000000,"nonce":"testnonce"}`, port, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if warm {
+		c.markWarm(&compilerDaemonState{Nonce: "testnonce", Fingerprint: fp})
+	}
+}
+
+// Cold-if-not-warm, warm leg: a live warm daemon serves the
+// compile and the background starter is never invoked.
+func TestDaemonCompileWarmServes(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, compiles := countingDaemon(t, 0, "")
+	defer ln.Close()
+	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, true)
+
+	starts := 0
+	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if !served {
+		t.Error("a warm daemon must serve the compile")
+	}
+	if starts != 0 {
+		t.Errorf("background starter invoked %d times, want 0 for a warm daemon", starts)
+	}
+	if got := compiles.Load(); got != 1 {
+		t.Errorf("daemon received %d COMPILE requests, want 1", got)
+	}
+}
+
+// Cold-if-not-warm, not-running leg: no daemon at all means
+// compile cold now and start one in the background — the
+// compile never waits for a daemon spawn + first compile.
+func TestDaemonCompileNotRunningGoesColdAndStartsBackground(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	starts := 0
+	t0 := time.Now()
+	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if served {
+		t.Error("no daemon running must compile cold (served=false)")
+	}
+	if starts != 1 {
+		t.Errorf("background starter invoked %d times, want 1", starts)
+	}
+	if elapsed := time.Since(t0); elapsed > 2*time.Second {
+		t.Errorf("cold decision took %v, want immediate (no daemon wait)", elapsed)
+	}
+}
+
+// Cold-if-not-warm, warmup-in-flight leg: a daemon that is up
+// but not yet warm (another process's warmup compile is
+// running in it — warmup.lock present, no warm marker) must
+// not receive this compile: queueing behind that warmup in
+// the single-threaded accept loop is exactly the phone stall
+// this policy removes. Compile cold, start in background
+// (the start attaches to the in-flight warmup).
+func TestDaemonCompileWarmupInFlightGoesCold(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, compiles := countingDaemon(t, 0, "")
+	defer ln.Close()
+	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, false)
+	if err := os.WriteFile(filepath.Join(c.dir(), "warmup.lock"), []byte("1234 token 1700000000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	starts := 0
+	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if served {
+		t.Error("a daemon still warming up must not serve this compile")
+	}
+	if starts != 1 {
+		t.Errorf("background starter invoked %d times, want 1", starts)
+	}
+	if got := compiles.Load(); got != 0 {
+		t.Errorf("daemon received %d COMPILE requests, want 0 (no queueing behind warmup)", got)
+	}
+}
+
+// Cold-if-not-warm, stale legs: a fingerprint-mismatched
+// daemon (jar/JDK/env changed) and a warm-but-dead daemon
+// both compile cold now with a background restart, instead of
+// the old restart-and-serve-first-compile inline.
+func TestDaemonCompileStaleOrDeadGoesCold(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, compiles := countingDaemon(t, 0, "")
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	// Fingerprint mismatch (warm marker is for the old daemon).
+	writeDaemonState(t, c, port, "stale-fingerprint", true)
+	starts := 0
+	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	if err != nil || served {
+		t.Errorf("stale fingerprint compile = served=%v err=%v, want cold", served, err)
+	}
+	if starts != 1 {
+		t.Errorf("background starter invoked %d times, want 1", starts)
+	}
+
+	// Warm marker matches but nothing answers on the port.
+	writeDaemonState(t, c, 1, fp, true)
+	starts = 0
+	served, err = c.compile("/tmp/fake.args", func() { starts++ })
+	if err != nil || served {
+		t.Errorf("dead daemon compile = served=%v err=%v, want cold", served, err)
+	}
+	if starts != 1 {
+		t.Errorf("background starter invoked %d times, want 1", starts)
+	}
+	if got := compiles.Load(); got != 0 {
+		t.Errorf("daemon received %d COMPILE requests, want 0", got)
+	}
+}
+
+// A real compile failure from a warm daemon is served=true
+// with the error, exactly one request, and no background
+// start: it must never be retried cold.
+func TestDaemonCompileFailureNeverRetriesCold(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, compiles := countingDaemon(t, 1, "")
+	defer ln.Close()
+	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, true)
+
+	starts := 0
+	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	if !served {
+		t.Error("a daemon compile failure must report served=true (no cold retry)")
+	}
+	if err == nil {
+		t.Error("a daemon compile failure must return the compile error")
+	}
+	if starts != 0 {
+		t.Errorf("background starter invoked %d times, want 0 on a real compile failure", starts)
+	}
+	if got := compiles.Load(); got != 1 {
+		t.Errorf("daemon received %d COMPILE requests, want exactly 1", got)
+	}
+}
+
+// An ERROR reply from a warm daemon is daemon trouble, not a
+// compile failure: fall back to cold and restart it in the
+// background.
+func TestDaemonCompileErrorReplyGoesColdAndRestarts(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, _ := countingDaemon(t, 0, "invalid token")
+	defer ln.Close()
+	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, true)
+
+	starts := 0
+	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if served {
+		t.Error("an ERROR reply must fall back to cold (served=false)")
+	}
+	if starts != 1 {
+		t.Errorf("background starter invoked %d times, want 1", starts)
+	}
+}
+
+// Prefetch tool selection: language daemon(s) only when the
+// sources need them, javac+D8 always, R8 only when the
+// shrinker runs, disabled tools never.
+func TestSelectDaemonPrefetchTools(t *testing.T) {
+	all := func(string) bool { return true }
+	none := func(string) bool { return false }
+	cases := []struct {
+		name                string
+		hasXtend, hasKotlin bool
+		runR8               bool
+		enabled             func(string) bool
+		want                []string
+	}{
+		{"java only, no shrink", false, false, false, all, []string{"javac", "d8"}},
+		{"xtend with r8", true, false, true, all, []string{"xtend", "javac", "d8", "r8"}},
+		{"kotlin with r8", false, true, true, all, []string{"kotlin", "javac", "d8", "r8"}},
+		{"mixed xtend+kotlin", true, true, true, all, []string{"xtend", "kotlin", "javac", "d8", "r8"}},
+		{"proguard shrinker: no r8 daemon", false, true, false, all, []string{"kotlin", "javac", "d8"}},
+		{"all disabled", true, true, true, none, nil},
+		{"only d8 enabled", true, false, true, func(tool string) bool { return tool == "d8" }, []string{"d8"}},
+	}
+	for _, tc := range cases {
+		got := selectDaemonPrefetchTools(tc.hasXtend, tc.hasKotlin, tc.runR8, tc.enabled)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("%s: selectDaemonPrefetchTools = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Enablement gates prefetch exactly as it gates compiles:
+// --no-daemon disables every tool, and on desktop a tool
+// prefetches only on its own env opt-in.
+func TestDaemonPrefetchEnablement(t *testing.T) {
+	for _, env := range []string{"AIXFY_XTEND_DAEMON", "AIXFY_KOTLIN_DAEMON", "AIXFY_JAVAC_DAEMON", "AIXFY_D8_DAEMON", "AIXFY_R8_DAEMON", "AIXFY_NO_DAEMON"} {
+		t.Setenv(env, "")
+	}
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewDiscardingLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := NewBuildCommand(fs, services.NewDiscardingLogger(), nil)
+
+	// Desktop default: nothing prefetches.
+	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); len(got) != 0 {
+		t.Errorf("desktop default prefetch = %v, want none", got)
+	}
+	// Per-tool opt-in: only that tool.
+	t.Setenv("AIXFY_XTEND_DAEMON", "1")
+	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); strings.Join(got, ",") != "xtend" {
+		t.Errorf("xtend opt-in prefetch = %v, want [xtend]", got)
+	}
+	// --no-daemon wins over the opt-in.
+	bc.noDaemon = true
+	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); len(got) != 0 {
+		t.Errorf("--no-daemon prefetch = %v, want none", got)
+	}
+	bc.noDaemon = false
+	// AIXFY_NO_DAEMON wins too.
+	t.Setenv("AIXFY_NO_DAEMON", "1")
+	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); len(got) != 0 {
+		t.Errorf("AIXFY_NO_DAEMON prefetch = %v, want none", got)
+	}
+}
+
+// One background start per tool per build: prefetch and a
+// compile's cold-if-not-warm starter for the same tool dedup
+// instead of racing two starts from this process, across both
+// mechanisms (in-process queue and detached warmer).
+func TestStartDaemonInBackgroundDedupsPerTool(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewDiscardingLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := NewBuildCommand(fs, services.NewDiscardingLogger(), nil)
+	c, _ := testDaemonClient(t)
+	c.javaExe = "nonexistent-java-binary-xyz" // background start fails fast, debug only
+	spawned := []string{}
+	bc.daemonWarmerSpawner = func(tool string) error {
+		spawned = append(spawned, tool)
+		return nil
+	}
+
+	bc.startDaemonInBackground(daemonToolJavac, c, nil, "")
+	bc.startDaemonInBackground(daemonToolJavac, c, nil, "")
+	bc.startDetachedDaemonWarmer(daemonToolKotlin)
+	bc.startDetachedDaemonWarmer(daemonToolKotlin)
+	// The other mechanism for an already-claimed tool dedups too.
+	bc.startDaemonInBackground(daemonToolKotlin, c, nil, "")
+
+	if strings.Join(spawned, ",") != "kotlin" {
+		t.Errorf("detached warmers spawned = %v, want exactly [kotlin]", spawned)
+	}
+	// Let the background goroutine finish before the temp
+	// dirs are removed.
+	bc.daemonStartsWG.Wait()
+	bc.daemonStartsMu.Lock()
+	defer bc.daemonStartsMu.Unlock()
+	if len(bc.daemonStarts) != 2 || !bc.daemonStarts[daemonToolJavac] || !bc.daemonStarts[daemonToolKotlin] {
+		t.Errorf("daemonStarts = %v, want exactly {javac, kotlin}", bc.daemonStarts)
+	}
+}
+
+// The serial background queue runs starts one at a time, in
+// enqueue order — warmups never pile onto the build all at
+// once.
+func TestDaemonStartQueueIsSerial(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewDiscardingLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := NewBuildCommand(fs, services.NewDiscardingLogger(), nil)
+	var running, maxRunning atomic.Int32
+	done := make(chan string, 3)
+	for _, name := range []string{"a", "b", "c"} {
+		name := name
+		bc.enqueueDaemonStart(func() {
+			cur := running.Add(1)
+			for {
+				old := maxRunning.Load()
+				if cur <= old || maxRunning.CompareAndSwap(old, cur) {
+					break
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+			running.Add(-1)
+			done <- name
+		})
+	}
+	var order []string
+	for range 3 {
+		order = append(order, <-done)
+	}
+	if strings.Join(order, ",") != "a,b,c" {
+		t.Errorf("queue order = %v, want [a b c]", order)
+	}
+	if got := maxRunning.Load(); got != 1 {
+		t.Errorf("max concurrent background starts = %d, want 1", got)
+	}
+}
+
+// The detached warmer child is this binary's daemon start
+// command, in the project dir, told to wait for the build
+// lock, output discarded.
+func TestDetachedWarmerCommand(t *testing.T) {
+	cmd := detachedWarmerCommand("kotlin", "/path/to/aixfy", "/proj/.AIXFY/build.lock", "/proj", []string{"PATH=/bin"})
+	if strings.Join(cmd.Args, " ") != "/path/to/aixfy kotlin-daemon start" {
+		t.Errorf("warmer args = %v, want [/path/to/aixfy kotlin-daemon start]", cmd.Args)
+	}
+	if cmd.Dir != "/proj" {
+		t.Errorf("warmer dir = %q, want /proj", cmd.Dir)
+	}
+	found := false
+	for _, e := range cmd.Env {
+		if e == daemonStartAfterBuildLockEnv+"=/proj/.AIXFY/build.lock" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("warmer env = %v, want %s set", cmd.Env, daemonStartAfterBuildLockEnv)
+	}
+	if cmd.Stdout != nil || cmd.Stderr != nil {
+		t.Error("warmer output must be discarded (nil stdout/stderr)")
+	}
+}
+
+// waitForBuildLockRelease: no env means no wait; a released
+// lock (file gone) or a dead owner means proceed; a live
+// owner blocks until the file disappears.
+func TestWaitForBuildLockRelease(t *testing.T) {
+	dir := t.TempDir()
+	lock := filepath.Join(dir, "build.lock")
+
+	t.Setenv(daemonStartAfterBuildLockEnv, "")
+	waitForBuildLockRelease() // must return at once
+
+	t.Setenv(daemonStartAfterBuildLockEnv, lock)
+	waitForBuildLockRelease() // no file: released
+
+	if err := os.WriteFile(lock, []byte("999999\n2026-12-13T00:00:00Z\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	waitForBuildLockRelease() // dead owner: proceed
+
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\n2026-12-13T00:00:00Z\n", os.Getpid())), 0644); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = os.Remove(lock)
+	}()
+	t0 := time.Now()
+	waitForBuildLockRelease()
+	if elapsed := time.Since(t0); elapsed < 250*time.Millisecond {
+		t.Errorf("wait returned after %v while the lock was still held", elapsed)
+	}
+}
