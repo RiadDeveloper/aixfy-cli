@@ -218,14 +218,25 @@ func TestR8DaemonStartWarmsFakeDaemon(t *testing.T) {
 	if !warm {
 		t.Fatal("start must warm a running-but-cold daemon")
 	}
-	if countCompiles() != 1 {
-		t.Fatalf("start must send exactly one warmup COMPILE, got %d", countCompiles())
+	// One warmup shrink + two strip-service preload passes
+	// (WarmupExtraArgs: ASM loads on the first, runs warm on the
+	// second — see r8DaemonWarmupStripArgs).
+	if countCompiles() != 3 {
+		t.Fatalf("start must send one warmup shrink + two strip preloads, got %d COMPILEs", countCompiles())
 	}
 	argsLine := ""
+	stripArgs := 0
 	for _, l := range *lines {
 		if strings.HasPrefix(l, "ARGS ") {
-			argsLine = l
+			if strings.HasSuffix(l, "strip-warmup.args") {
+				stripArgs++
+			} else if argsLine == "" {
+				argsLine = l
+			}
 		}
+	}
+	if stripArgs != 2 {
+		t.Errorf("start must send exactly two strip preload requests, got %d", stripArgs)
 	}
 	if !strings.Contains(argsLine, "warmup") || !strings.HasSuffix(argsLine, "r8.args") {
 		t.Errorf("warmup ARGS must point at the warmup args file, got %q", argsLine)
@@ -253,7 +264,7 @@ func TestR8DaemonStartWarmsFakeDaemon(t *testing.T) {
 	if started || !warm {
 		t.Errorf("second start = started=%v warm=%v, want started=false warm=true", started, warm)
 	}
-	if countCompiles() != 1 {
+	if countCompiles() != 3 {
 		t.Fatalf("second start must not send another COMPILE, got %d total", countCompiles())
 	}
 }

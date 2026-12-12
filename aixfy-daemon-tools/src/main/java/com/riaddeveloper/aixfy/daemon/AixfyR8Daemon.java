@@ -47,6 +47,12 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 
 public final class AixfyR8Daemon {
+    // First line of a strip args file (see runCompile and
+    // stripDaemonMarker in pkg/commands/strip_debug.go — the two
+    // must stay identical). An R8 args file never starts with it:
+    // its first argument is always --classfile.
+    static final String STRIP_MARKER = "AIXFY-STRIP-1";
+
     public static void main(String[] args) {
         // Token gate FIRST: this jar only runs under the aixfy CLI.
         try {
@@ -76,6 +82,21 @@ public final class AixfyR8Daemon {
         @Override
         protected String toolName() { return "R8"; }
 
+        // Strip requests (see runCompile) are light ASM passes,
+        // not shrinks: they must not burn the max-compiles budget
+        // that bounds R8's in-process memory growth, or a daemon
+        // serving two strips per shrink would retire after ~8
+        // builds instead of 25 shrinks.
+        @Override
+        protected boolean countAsCompile(String argsFile) {
+            try {
+                String[] args = ArgsFile.parse(new File(argsFile));
+                return args.length == 0 || !STRIP_MARKER.equals(args[0]);
+            } catch (Exception e) {
+                return true;
+            }
+        }
+
         /**
          * Runs one R8 shrink in-process. The args file holds the
          * exact R8 arguments the cold path passes on its command
@@ -96,6 +117,39 @@ public final class AixfyR8Daemon {
                 byte[] msg = ("error R8 daemon: cannot read args file " + argsFile + ": " + e.getMessage() + "\n").getBytes(StandardCharsets.UTF_8);
                 captured.write(msg, 0, msg.length);
                 return -1;
+            }
+            // Warm strip service: an args file whose first line is
+            // the strip marker is not a shrink — it is one ASM
+            // strip pass (kotlin.Metadata before shrinking, debug
+            // attributes after; see strip_debug.go) the build would
+            // otherwise cold-spawn a JVM for. The R8 daemon's
+            // classpath carries tools/asm-*.jar + tools/strip-debug/
+            // for exactly this (r8_daemon.go), so StripDebug.main
+            // runs here in-process, with the exact arguments the
+            // cold spawn passes (jar, optional "meta-only", ref-only
+            // jars — all absolute paths, since this JVM's working
+            // directory is wherever the daemon was started). Any
+            // failure is a daemon failure (-1): the caller falls
+            // back to the cold spawn, which reproduces a real strip
+            // failure loudly instead of this daemon masking it.
+            if (r8Args.length > 0 && STRIP_MARKER.equals(r8Args[0])) {
+                String[] stripArgs = java.util.Arrays.copyOfRange(r8Args, 1, r8Args.length);
+                return withCapturedOutput(captured, () -> {
+                    try {
+                        // Reflective: StripDebug is in the default
+                        // package (tools/strip-debug/), which a named
+                        // package cannot reference at compile time.
+                        Class<?> strip = Class.forName("StripDebug");
+                        strip.getMethod("main", String[].class)
+                            .invoke(null, (Object) stripArgs);
+                        return 0;
+                    } catch (Throwable t) {
+                        Throwable cause = t instanceof java.lang.reflect.InvocationTargetException
+                            && t.getCause() != null ? t.getCause() : t;
+                        System.err.println("error R8 daemon: strip failed: " + cause);
+                        return -1;
+                    }
+                });
             }
             return withCapturedOutput(captured, () -> {
                 try {

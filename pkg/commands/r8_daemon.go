@@ -32,8 +32,10 @@
 // dex run queue behind a shrink in the single-threaded handler
 // and vice versa. A separate process keeps each tool's
 // classpath exactly as its cold spawn (daemon-tools jar +
-// d8.jar), so warm-vs-cold can only differ by JVM reuse — which
-// the pin checks prove. R8 needs no per-request environment
+// d8.jar, plus the ASM jar + StripDebug classes the warm strip
+// service runs — see newR8DaemonClient), so warm-vs-cold can only
+// differ by JVM reuse — which the pin checks prove. R8 needs no
+// per-request environment
 // (the cold path passes env nil), so unlike the javac daemon
 // this one serves any project with no restart rule beyond the
 // jar fingerprint.
@@ -82,12 +84,33 @@ var r8DaemonTool = compilerDaemonTool{
 	TempDir: func(fs *services.FileService) (string, error) {
 		return r8TempDir(fs)
 	},
-	WarmupArgs: r8DaemonWarmupArgs,
+	WarmupArgs:      r8DaemonWarmupArgs,
+	WarmupExtraArgs: r8DaemonWarmupStripArgs,
 }
 
 func newR8DaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, daemonToolsJar string, r8Jar string) *r8DaemonClient {
 	c := newCompilerDaemonClient(r8DaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, daemonToolsJar)
 	c.extraClasspath = []string{r8Jar}
+	// The warm strip service (strip_debug.go): the ASM strip
+	// passes that bracket the shrink run inside this daemon when
+	// it is already warm, instead of cold-spawning a JVM each.
+	// That needs the ASM jar + the precompiled StripDebug classes
+	// on the daemon's classpath — and in its fingerprint, so a
+	// strip-tool update restarts the daemon instead of serving
+	// strips with stale bytecode. Resolution failure omits them:
+	// shrinks still serve, strip requests then fail in the daemon
+	// and fall back to the cold spawn, which reports a missing
+	// ASM jar / StripDebug class loudly exactly as before. Every
+	// client resolves the same way against the same tool root, so
+	// fingerprints stay comparable across start/build/strip.
+	if fs != nil && r8Jar != "" {
+		if asmJar, err := fs.ResolveFilePath("tools", "asm-9.11.1.jar"); err == nil {
+			c.extraClasspath = append(c.extraClasspath, asmJar)
+		}
+		if stripDir, err := fs.ResolveFilePath("tools", "strip-debug"); err == nil {
+			c.extraClasspath = append(c.extraClasspath, stripDir)
+		}
+	}
 	return c
 }
 
@@ -208,4 +231,30 @@ func r8DaemonWarmupArgs(c *compilerDaemonClient, classpath []string, _ string) (
 		return "", fmt.Errorf("cannot write the warmup args file %s: %w", argsFile, err)
 	}
 	return argsFile, nil
+}
+
+// r8DaemonWarmupStripArgs builds the strip-service preload sent
+// after the warmup shrink: two strip passes over a copy of the
+// warmup jar, so ASM + StripDebug classes are loaded (and their
+// hot paths C1-compiled) before the first real build strip —
+// measured sandbox KtBasic: first daemon strip 1.17s with the
+// class loading inside it, 0.43-0.62s steady, vs 0.73-0.82s for
+// the cold spawn it replaces. Best-effort like every extra
+// warmup: a failure here never un-warms the shrinker.
+func r8DaemonWarmupStripArgs(c *compilerDaemonClient, _ []string, _ string) ([]string, error) {
+	dir := c.warmupDir()
+	jarPath := filepath.Join(dir, "strip-warmup.jar")
+	if err := copyFile(filepath.Join(dir, "warmup.jar"), jarPath); err != nil {
+		return nil, fmt.Errorf("cannot copy the warmup jar for the strip preload: %w", err)
+	}
+	abs, err := filepath.Abs(jarPath)
+	if err != nil {
+		return nil, err
+	}
+	argsFile := filepath.Join(dir, "strip-warmup.args")
+	if err := writeArgsFile(argsFile, []string{stripDaemonMarker, abs}); err != nil {
+		return nil, err
+	}
+	// Twice: the first pass loads ASM, the second runs it warm.
+	return []string{argsFile, argsFile}, nil
 }

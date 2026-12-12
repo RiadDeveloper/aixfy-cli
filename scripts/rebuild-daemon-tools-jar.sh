@@ -209,9 +209,9 @@ printf '%s\n' '-source' '1.8' '-target' '1.8' '-Xlint:-options' '-encoding' 'UTF
 JAVAC_TOKEN=$(jarsec_mint_token javac-daemon)
 D8_TOKEN=$(jarsec_mint_token d8-daemon)
 R8_TOKEN=$(jarsec_mint_token r8-daemon)
-python3 - "$OUT_JAR" "$D8_JAR" "$SMOKE_DIR" "$JAVAC_TOKEN" "$D8_TOKEN" "$R8_TOKEN" "$REPO_ROOT/platform/android-36/android.jar" <<'PYEOF'
+python3 - "$OUT_JAR" "$D8_JAR" "$SMOKE_DIR" "$JAVAC_TOKEN" "$D8_TOKEN" "$R8_TOKEN" "$REPO_ROOT/platform/android-36/android.jar" "$REPO_ROOT/tools/asm-9.11.1.jar" "$REPO_ROOT/tools/strip-debug" <<'PYEOF'
 import json, os, socket, subprocess, sys, time, zipfile
-jar, d8jar, smoke, jtok, dtok, rtok, androidjar = sys.argv[1:8]
+jar, d8jar, smoke, jtok, dtok, rtok, androidjar, asmjar, stripdir = sys.argv[1:10]
 java = os.environ["JAVA_HOME"] + "/bin/java"
 def start_daemon(main, token, state, extra_cp):
     env = dict(os.environ)
@@ -304,7 +304,7 @@ open(smoke + "/r8.args", "w").write("\n".join([
     "--pg-map-output", smoke + "/r8/mapping.txt",
     "--output", smoke + "/r8/shrunk.jar",
     smoke + "/d8/in.jar", ""]) + "\n")
-rp, rport = start_daemon("com.riaddeveloper.aixfy.daemon.AixfyR8Daemon", rtok, smoke + "/r8.json", d8jar)
+rp, rport = start_daemon("com.riaddeveloper.aixfy.daemon.AixfyR8Daemon", rtok, smoke + "/r8.json", d8jar + ":" + asmjar + ":" + stripdir)
 print("R8 daemon on", rport)
 for attempt in (1, 2):
     kind, code, body = request(rport, rtok, smoke + "/r8.args")
@@ -313,6 +313,19 @@ for attempt in (1, 2):
         assert "Warmup.class" in z.namelist(), "SMOKE FAIL: no Warmup.class in R8 output: %r" % z.namelist()
     assert os.path.exists(smoke + "/r8/mapping.txt"), "SMOKE FAIL: no mapping.txt from R8 daemon"
 print("R8 shrink back-to-back on one daemon OK")
+# Warm strip service: the same daemon runs StripDebug in-process
+# (marker args file), twice — the second strip proves the static
+# metadata counter does not accumulate across in-process runs.
+import shutil
+shutil.copy(smoke + "/d8/in.jar", smoke + "/r8/strip.jar")
+open(smoke + "/strip.args", "w").write("AIXFY-STRIP-1\n" + smoke + "/r8/strip.jar\n")
+for attempt in (1, 2):
+    kind, code, body = request(rport, rtok, smoke + "/strip.args")
+    assert kind == "EXIT" and code == 0, "SMOKE FAIL: daemon strip run %d: %r %r" % (attempt, code, body)
+    assert b"Stripped SourceFile/LineNumberTable attributes:" in body, "SMOKE FAIL: strip output missing: %r" % body
+    with zipfile.ZipFile(smoke + "/r8/strip.jar") as z:
+        assert "Warmup.class" in z.namelist(), "SMOKE FAIL: no Warmup.class after daemon strip"
+print("R8 daemon warm strip back-to-back OK")
 stop(rport, rtok)
 rp.wait(timeout=10)
 print("smoke check passed")

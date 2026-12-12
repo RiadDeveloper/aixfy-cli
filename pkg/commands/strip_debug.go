@@ -120,6 +120,96 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 	return bc.runStripToolWithLog(jarPath, bc.logLine, extraArgs...)
 }
 
+// stripDaemonMarker is the first line of a strip args file sent
+// to the R8 daemon: it distinguishes a strip request from a
+// shrink (whose args always start with --classfile). It must stay
+// identical to STRIP_MARKER in AixfyR8Daemon.java.
+const stripDaemonMarker = "AIXFY-STRIP-1"
+
+// stripDaemonTimeout bounds one warm-daemon strip. The strip
+// itself is a sub-second-to-~2s ASM pass even on a big merged
+// jar; the bound exists for the queue, not the work — the
+// daemon's accept loop is single-threaded, so a strip sent while
+// another build's shrink runs in it waits for that shrink. 30s
+// covers a wedged daemon detection without letting a strip queue
+// for the 3-minute compile budget and lose to the cold spawn it
+// replaces; on timeout the client kills the daemon (so the
+// queued strip can never execute later against the cold-stripped
+// jar) and the cold spawn runs. A var so tests can lower it.
+var stripDaemonTimeout = 30 * time.Second
+
+// tryStripDaemon attempts one strip pass through the warm R8
+// daemon (see runStripToolWithLog). served=false means "run the
+// cold spawn": daemon disabled (desktop without opt-in,
+// --no-daemon), not warm, unresolvable jars, or the daemon failed
+// to answer — a strip failure inside the daemon is reported by
+// it as a transport error, so the cold spawn reproduces a real
+// failure loudly instead of the daemon masking it. The daemon
+// runs the same StripDebug.main with the same arguments (jar,
+// optional "meta-only", ref-only jars — absolutized, because the
+// daemon JVM's working directory is wherever it was started), so
+// output bytes and log lines are identical to the cold spawn;
+// the caller has already hash-verified the ASM jar and the
+// StripDebug classes, and the daemon fingerprint covers both, so
+// a warm daemon can only be running the verified bytecode.
+func (bc *BuildCommand) tryStripDaemon(jarPath string, logFn func(string), extraArgs []string) (bool, error) {
+	if !r8DaemonEnabled(bc.noDaemon) {
+		return false, nil
+	}
+	toolsJar, err := bc.lib.DaemonToolsJar()
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("strip daemon unavailable: %v — stripping cold", err))
+		return false, nil
+	}
+	r8Jar, err := bc.lib.R8Jar()
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("strip daemon unavailable: %v — stripping cold", err))
+		return false, nil
+	}
+	javaMajor, err := bc.getJavaMajorVersionE()
+	if err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("strip daemon unavailable: cannot determine Java version (%v) — stripping cold", err))
+		return false, nil
+	}
+	abs := func(p string) (string, error) {
+		if filepath.IsAbs(p) {
+			return p, nil
+		}
+		return filepath.Abs(p)
+	}
+	jarAbs, err := abs(jarPath)
+	if err != nil {
+		return false, nil
+	}
+	args := []string{stripDaemonMarker, jarAbs}
+	args = append(args, extraArgs...)
+	for _, ref := range bc.refOnlyJars {
+		refAbs, err := abs(ref)
+		if err != nil {
+			return false, nil
+		}
+		args = append(args, refAbs)
+	}
+	argsFile := filepath.Join(bc.fs.BuildFilesDir(), "strip.args")
+	if err := writeArgsFile(argsFile, args); err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("strip daemon unavailable: cannot write the strip args file (%v) — stripping cold", err))
+		return false, nil
+	}
+	client := newR8DaemonClient(bc.fs, nil, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, toolsJar, r8Jar)
+	served, err := client.compileWarmOnly(argsFile, stripDaemonTimeout, logFn)
+	if !served && err != nil {
+		// Timeout: the daemon was wedged or busy past the strip
+		// budget and has been killed; the cold spawn below still
+		// runs, so this is a warning, not a failure — but loud,
+		// like the R8 daemon timeout in tryR8DaemonCompile.
+		bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct strip run", err))
+	}
+	if served {
+		bc.lgr.Dbg("strip served by the warm R8 daemon")
+	}
+	return served, err
+}
+
 // runStripToolWithLog is runStripTool with the tool's output
 // routed through logFn (the strip cache captures the lines on a
 // miss so a hit can replay them verbatim).
@@ -151,6 +241,19 @@ func (bc *BuildCommand) runStripToolWithLog(jarPath string, logFn func(string), 
 			// hash-check them against the signed tools manifest
 			// before executing, like the ASM jar above.
 			if err := bc.verifyStripDebugClasses(classDir); err != nil {
+				return err
+			}
+			// Warm strip service: when the R8 daemon is already
+			// warm (the common edit-loop case — it shrinks this
+			// same jar moments later/earlier), run the strip
+			// inside it instead of cold-spawning a JVM for a
+			// sub-second ASM pass (sandbox KtBasic edit loop:
+			// strip-metadata 0.82s + strip-debug 0.13s cold).
+			// Cold-if-not-warm exactly like the compiles: a cold
+			// or busy-warming daemon is never queued on and never
+			// started just to strip — the spawn below runs, byte-
+			// identical. See tryStripDaemon.
+			if served, err := bc.tryStripDaemon(jarPath, logFn, extraArgs); served {
 				return err
 			}
 			pr := &utils.ProcessRunner{LogCallback: logFn}

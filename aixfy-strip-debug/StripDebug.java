@@ -9,6 +9,11 @@ public class StripDebug {
     private static int metadataDropped = 0;
 
     public static void main(String[] args) throws Exception {
+        // The warm R8 daemon runs this main in-process, repeatedly
+        // in one JVM (see AixfyR8Daemon): the counter must not
+        // accumulate across strips, or later log lines would claim
+        // metadata drops from earlier jars.
+        metadataDropped = 0;
         Path jarPath = Paths.get(args[0]);
         // "meta-only": drop kotlin.Metadata and nothing else — the
         // pre-shrink pass (see stripKotlinMetadata in strip_debug.go).

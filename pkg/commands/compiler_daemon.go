@@ -84,6 +84,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -199,6 +200,12 @@ type compilerDaemonTool struct {
 	SpawnExtraArgs           func(javaMajor int) []string
 	TempDir                  func(fs *services.FileService) (string, error)
 	WarmupArgs               func(c *compilerDaemonClient, classpath []string, kaptClasspath string) (string, error)
+	// WarmupExtraArgs optionally builds extra warmup requests
+	// sent after the main warmup compile (the R8 daemon preloads
+	// its ASM strip service, so the first real strip does not pay
+	// ASM class loading inside a build). Extra failures never
+	// fail the warmup: the main compile is what warmth means.
+	WarmupExtraArgs func(c *compilerDaemonClient, classpath []string, kaptClasspath string) ([]string, error)
 }
 
 // compilerDaemonEnabled reports whether builds may use this
@@ -412,12 +419,12 @@ func (c *compilerDaemonClient) fingerprint() (string, error) {
 	stats := make([]compilerDaemonFingerprintJar, 0, len(jars))
 	allStatted := true
 	for _, jar := range jars {
-		stat, statErr := os.Stat(jar)
+		jarStats, statErr := fingerprintPathStats(jar)
 		if statErr != nil {
 			allStatted = false
 			break
 		}
-		stats = append(stats, compilerDaemonFingerprintJar{JarPath: jar, Size: stat.Size(), MtimeNanos: stat.ModTime().UnixNano()})
+		stats = append(stats, jarStats...)
 	}
 	spawnKey := c.spawnArgsKey()
 	if allStatted {
@@ -427,17 +434,11 @@ func (c *compilerDaemonClient) fingerprint() (string, error) {
 	}
 	var digests []string
 	for _, jar := range jars {
-		f, err := os.Open(jar)
+		digest, err := fingerprintPathDigest(jar)
 		if err != nil {
 			return "", fmt.Errorf("cannot hash the %s compiler jar for the daemon fingerprint: %w", c.tool.Name, err)
 		}
-		h := sha256.New()
-		_, copyErr := io.Copy(h, f)
-		f.Close()
-		if copyErr != nil {
-			return "", fmt.Errorf("cannot hash the %s compiler jar for the daemon fingerprint: %w", c.tool.Name, copyErr)
-		}
-		digests = append(digests, hex.EncodeToString(h.Sum(nil)))
+		digests = append(digests, digest)
 	}
 	fp := strings.Join(digests, "+") + "/java" + strconv.Itoa(c.javaMajor)
 	if c.fingerprintExtra != "" {
@@ -450,6 +451,98 @@ func (c *compilerDaemonClient) fingerprint() (string, error) {
 		c.writeFingerprintCache(stats, c.javaMajor, c.fingerprintExtra, spawnKey, fp)
 	}
 	return fp, nil
+}
+
+// fingerprintPathStats is the fingerprint-cache identity of one
+// classpath entry: the file itself, or — for a directory entry
+// (the R8 daemon's tools/strip-debug/ class dir, which rides the
+// -cp as a directory) — every file under it, sorted, so a changed
+// class file invalidates the cached fingerprint exactly like a
+// changed jar. A directory's own size/mtime would not: replacing
+// a class file need not move either.
+func fingerprintPathStats(path string) ([]compilerDaemonFingerprintJar, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []compilerDaemonFingerprintJar{{JarPath: path, Size: info.Size(), MtimeNanos: info.ModTime().UnixNano()}}, nil
+	}
+	var stats []compilerDaemonFingerprintJar
+	err = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		stats = append(stats, compilerDaemonFingerprintJar{JarPath: p, Size: fi.Size(), MtimeNanos: fi.ModTime().UnixNano()})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(stats, func(i, j int) bool { return stats[i].JarPath < stats[j].JarPath })
+	return stats, nil
+}
+
+// fingerprintPathDigest hashes one classpath entry for the daemon
+// fingerprint: a file's bytes, or a directory's sorted
+// (relative path, file hash) pairs — so renaming or replacing a
+// class file inside tools/strip-debug/ restarts the R8 daemon
+// instead of letting it serve strips with stale bytecode.
+func fingerprintPathDigest(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	hashFile := func(p string) (string, error) {
+		f, err := os.Open(p)
+		if err != nil {
+			return "", err
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		f.Close()
+		if copyErr != nil {
+			return "", copyErr
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	if !info.IsDir() {
+		return hashFile(path)
+	}
+	var files []string
+	err = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(files)
+	h := sha256.New()
+	for _, p := range files {
+		rel, err := filepath.Rel(path, p)
+		if err != nil {
+			return "", err
+		}
+		digest, err := hashFile(p)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "%s:%s\n", filepath.ToSlash(rel), digest)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // compilerDaemonFingerprintJar is one jar in the fingerprint
@@ -642,6 +735,29 @@ func (c *compilerDaemonClient) decideCompile() (daemonCompileDecision, *compiler
 // lines arrive in one burst — the task heartbeat covers the
 // wait.
 func (c *compilerDaemonClient) compile(argsFile string, startBackground func()) (served bool, err error) {
+	return c.requestWarm(argsFile, daemonCompileTimeoutWarm, c.logLine, startBackground)
+}
+
+// compileWarmOnly is compile for work that must never start a
+// daemon just to serve itself (the R8 daemon's ASM strip
+// service, strip_debug.go): only an already-warm daemon serves,
+// no background starter is invoked when it is cold — the build's
+// prefetch already arranges warming for the shrink itself — and
+// the caller bounds the wait with its own timeout, because a
+// strip that queues behind another build's shrink for minutes
+// loses to the ~1s cold spawn it replaces. On timeout the daemon
+// is killed before returning served=false, exactly like compile:
+// the queued strip request must never execute later against a
+// jar the cold fallback has already stripped. Output goes to
+// logFn (the strip cache captures it), not c.logLine.
+func (c *compilerDaemonClient) compileWarmOnly(argsFile string, timeout time.Duration, logFn func(string)) (served bool, err error) {
+	return c.requestWarm(argsFile, timeout, logFn, nil)
+}
+
+// requestWarm is compile's shared body: the cold-if-not-warm
+// decision, one request to the warm daemon, and the fallback
+// rules. startBackground may be nil (compileWarmOnly).
+func (c *compilerDaemonClient) requestWarm(argsFile string, timeout time.Duration, logFn func(string), startBackground func()) (served bool, err error) {
 	decision, st := c.decideCompile()
 	if decision != daemonUseWarm {
 		if decision == daemonColdNotWarm && startBackground != nil {
@@ -649,9 +765,9 @@ func (c *compilerDaemonClient) compile(argsFile string, startBackground func()) 
 		}
 		return false, nil
 	}
-	code, output, reqErr := c.compileRequest(st.Port, argsFile, daemonCompileTimeoutWarm)
+	code, output, reqErr := c.compileRequest(st.Port, argsFile, timeout)
 	if reqErr == nil {
-		c.feedOutput(output)
+		feedDaemonOutput(output, logFn)
 		if code == 0 {
 			// A served compile warms the daemon: a later
 			// `start` must not pay for a second warmup
@@ -678,7 +794,7 @@ func (c *compilerDaemonClient) compile(argsFile string, startBackground func()) 
 		}
 		return false, timeoutErr
 	}
-	c.debugf("%s daemon on port %d did not answer (%v) — compiling cold, restarting it in the background", c.tool.Name, st.Port, reqErr)
+	c.debugf("%s daemon on port %d did not answer (%v) — falling back to cold", c.tool.Name, st.Port, reqErr)
 	if startBackground != nil {
 		startBackground()
 	}
@@ -688,12 +804,19 @@ func (c *compilerDaemonClient) compile(argsFile string, startBackground func()) 
 // feedOutput sends the daemon's captured compiler output through
 // the build's log line handler, one line at a time.
 func (c *compilerDaemonClient) feedOutput(output []byte) {
-	if c.logLine == nil {
+	feedDaemonOutput(output, c.logLine)
+}
+
+// feedDaemonOutput is feedOutput with an explicit line handler
+// (compileWarmOnly's caller captures the strip tool's lines for
+// the strip cache instead of logging them directly).
+func feedDaemonOutput(output []byte, logFn func(string)) {
+	if logFn == nil {
 		return
 	}
 	for _, line := range strings.Split(string(output), "\n") {
 		if line != "" {
-			c.logLine(line)
+			logFn(line)
 		}
 	}
 }
@@ -995,6 +1118,23 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 	if code != 0 {
 		c.feedOutput(output)
 		return fmt.Errorf("warmup compile failed (exit %d) — see the compiler errors above", code)
+	}
+	// Extra warmup requests (see WarmupExtraArgs): best-effort
+	// preloads, never a warmup failure — the daemon is warm for
+	// its main work either way, and a failed preload only means
+	// the first real request of that kind pays its own loading
+	// (or falls back cold).
+	if c.tool.WarmupExtraArgs != nil {
+		if extraFiles, err := c.tool.WarmupExtraArgs(c, classpath, kaptClasspath); err != nil {
+			c.debugf("%s daemon extra warmup skipped: %v", c.tool.Name, err)
+		} else {
+			for _, extraFile := range extraFiles {
+				if _, _, reqErr := c.compileRequest(st.Port, extraFile, daemonCompileTimeoutFirst); reqErr != nil {
+					c.debugf("%s daemon extra warmup request failed: %v", c.tool.Name, reqErr)
+					break
+				}
+			}
+		}
 	}
 	c.markWarm(st)
 	return nil

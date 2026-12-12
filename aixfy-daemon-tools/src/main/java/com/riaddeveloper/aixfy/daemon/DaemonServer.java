@@ -120,6 +120,15 @@ abstract class DaemonServer {
      */
     protected abstract int runCompile(String argsFile, boolean verbose, ByteArrayOutputStream captured);
 
+    /**
+     * Whether one served request counts toward the max-compiles
+     * cap. The cap bounds the memory the tool leaks across
+     * repeated in-process runs; a request kind that does not run
+     * the tool itself (the R8 daemon's ASM strip service) opts
+     * out by overriding this. Idle/lifetime caps still apply.
+     */
+    protected boolean countAsCompile(String argsFile) { return true; }
+
     void serve() {
         final ServerSocket server;
         try {
@@ -295,7 +304,7 @@ abstract class DaemonServer {
                 } finally {
                     compiling = false;
                 }
-                compileCount++;
+                if (countAsCompile(argsFile)) compileCount++;
                 lastActivityMs = System.currentTimeMillis();
                 if (code == -1) {
                     // runCompile's -1 is a transport failure
