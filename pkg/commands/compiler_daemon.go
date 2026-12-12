@@ -129,6 +129,16 @@ var (
 	daemonCompileTimeoutWarm  = 3 * time.Minute
 	daemonCompileTimeoutFirst = 5 * time.Minute
 	daemonStartTimeout        = 60 * time.Second
+	// daemonStopTimeout bounds one `*-daemon stop`: the STOP
+	// request queues in the daemon's single-threaded accept loop
+	// behind any compile/warmup already running, so stop waits
+	// for that work instead of timing out at the 10s dial budget
+	// and deleting the state file under a live daemon (which
+	// orphaned it — nothing could reach it to stop it later).
+	// 120s covers a phone warmup/first compile; a daemon still
+	// busy after that keeps its state file and stop reports the
+	// failure, so a later stop can still reach it.
+	daemonStopTimeout = 120 * time.Second
 )
 
 // daemonCompileTimeoutError reports a COMPILE request that got no
@@ -506,7 +516,10 @@ func (c *compilerDaemonClient) writeFingerprintCache(jars []compilerDaemonFinger
 	if err := os.MkdirAll(c.dir(), 0755); err != nil {
 		return
 	}
-	tmp := c.fingerprintCacheFile() + ".tmp"
+	// Per-process tmp name: concurrent starters both write this
+	// cache before either takes the start lock, and a shared tmp
+	// name lets one rename the other's half-written file.
+	tmp := c.fingerprintCacheFile() + ".tmp." + strconv.Itoa(os.Getpid())
 	if err := os.WriteFile(tmp, raw, 0644); err != nil {
 		return
 	}
@@ -585,8 +598,12 @@ func (c *compilerDaemonClient) compile(argsFile string) (served bool, started bo
 			}
 			c.debugf("%s daemon on port %d did not answer (%v) — restarting it", c.tool.Name, st.Port, reqErr)
 		} else if stateErr == nil {
+			// Fingerprint changed: ensureRunning stops the stale
+			// daemon under the start lock before spawning its
+			// replacement. Stopping it here, outside the lock,
+			// could send STOP to a port another process's fresh
+			// daemon had just taken over.
 			c.debugf("%s daemon fingerprint changed (compiler jar, JDK or environment updated) — restarting it", c.tool.Name)
-			c.stopStaleDaemon(st)
 		}
 		wasStarted, startErr := c.ensureRunning(fp)
 		if startErr != nil {
@@ -629,7 +646,25 @@ func (c *compilerDaemonClient) killStaleDaemon(st *compilerDaemonState) {
 			_ = proc.Kill()
 		}
 	}
-	_ = os.Remove(c.stateFile())
+	c.removeStateIfMatches(st)
+}
+
+// removeStateIfMatches deletes the state file only when it still
+// records the daemon in st (same port, pid and nonce). A newer
+// daemon may have overwritten it since st was read — deleting
+// blindly would orphan that live daemon (running, but nothing
+// points at it, so the next start spawns a duplicate).
+func (c *compilerDaemonClient) removeStateIfMatches(st *compilerDaemonState) {
+	if st == nil {
+		return
+	}
+	cur, err := c.readState()
+	if err != nil {
+		return
+	}
+	if cur.Port == st.Port && cur.PID == st.PID && cur.Nonce == st.Nonce {
+		_ = os.Remove(c.stateFile())
+	}
 }
 
 // compileRequest sends one COMPILE request and reads the reply.
@@ -670,20 +705,34 @@ func (c *compilerDaemonClient) compileRequest(port int, argsFile string, timeout
 	return code, output, err
 }
 
-// stopRequest sends one STOP request. The daemon answers EXIT 0
-// and exits; a daemon that is already gone is not an error here —
-// the caller decides what that means.
-func (c *compilerDaemonClient) stopRequest(port int) error {
+// daemonDialError marks a request that never reached the daemon
+// (connection refused / dial timeout): the recorded daemon is
+// gone, as opposed to busy. stop() treats it as "already
+// stopped" and clears the stale state; a reply timeout means the
+// daemon is alive and busy, and its state must be kept.
+type daemonDialError struct{ err error }
+
+func (e *daemonDialError) Error() string { return e.err.Error() }
+func (e *daemonDialError) Unwrap() error { return e.err }
+
+// stopRequest sends one STOP request and waits up to timeout for
+// the reply. The daemon answers EXIT 0 and exits, but its accept
+// loop is single-threaded, so the STOP queues behind any compile
+// or warmup already running — timeout must cover that queueing
+// (stop passes daemonStopTimeout; stopStaleDaemon passes the
+// short dial budget, best effort). A daemon that is already gone
+// returns a daemonDialError; the caller decides what that means.
+func (c *compilerDaemonClient) stopRequest(port int, timeout time.Duration) error {
 	token, err := jarsecurity.MintToken(c.tool.TokenJarID)
 	if err != nil {
 		return fmt.Errorf("cannot mint the token to stop the daemon: %w", err)
 	}
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), daemonDialTimeout)
 	if err != nil {
-		return err
+		return &daemonDialError{err: err}
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(daemonDialTimeout))
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	req := "STOP\nTOKEN " + token + "\nEND\n"
 	if _, err := conn.Write([]byte(req)); err != nil {
 		return err
@@ -795,7 +844,7 @@ func (c *compilerDaemonClient) markWarm(st *compilerDaemonState) {
 	if err := os.MkdirAll(c.dir(), 0755); err != nil {
 		return
 	}
-	tmp := c.warmFile() + ".tmp"
+	tmp := c.warmFile() + ".tmp." + strconv.Itoa(os.Getpid())
 	if err := os.WriteFile(tmp, raw, 0644); err != nil {
 		return
 	}
@@ -834,6 +883,31 @@ func (c *compilerDaemonClient) start(classpath []string, kaptClasspath string) (
 	started, err = c.ensureRunning(fp)
 	if err != nil {
 		return false, false, err
+	}
+	// Warm exactly once across processes: a second start while
+	// another process's warmup compile is running must attach to
+	// that warmup, not queue a duplicate warmup COMPILE behind it
+	// in the daemon's single-threaded accept loop (and count it
+	// against the daemon's compile budget). The warmup lock is
+	// separate from the start lock, so a build's ensureRunning is
+	// never blocked behind a warmup — only another start waits,
+	// and it returns as soon as the daemon is warm.
+	if st, err := c.readState(); err == nil && st.Fingerprint == fp && c.isWarm(st) {
+		return started, true, nil
+	}
+	lock, attached, err := c.acquireDaemonLock("warmup.lock", daemonWarmupLockWait, daemonWarmupLockStale, fp, func() bool {
+		st, err := c.readState()
+		return err == nil && st.Fingerprint == fp && c.isWarm(st)
+	})
+	if attached {
+		return started, true, nil
+	}
+	if err != nil {
+		return started, false, err
+	}
+	defer lock.release()
+	if st, err := c.readState(); err == nil && st.Fingerprint == fp && c.isWarm(st) {
+		return started, true, nil
 	}
 	if err := c.warmup(classpath, kaptClasspath); err != nil {
 		return started, false, err
@@ -880,6 +954,24 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 	return nil
 }
 
+// liveDaemon returns the recorded daemon when it matches the
+// fingerprint and answers on its port. dialTimeout bounds the
+// probe: the full daemonDialTimeout for a direct check, a short
+// one for the lock-wait attach poll (which runs every 75ms and
+// must not stall on a half-dead port).
+func (c *compilerDaemonClient) liveDaemon(fp string, dialTimeout time.Duration) (*compilerDaemonState, bool) {
+	st, err := c.readState()
+	if err != nil || st.Fingerprint != fp {
+		return nil, false
+	}
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), dialTimeout)
+	if err != nil {
+		return nil, false
+	}
+	conn.Close()
+	return st, true
+}
+
 // ensureRunning starts the daemon when no live one matches the
 // fingerprint, then waits for its state file. It reports whether
 // this call started it. A daemon that is already running with the
@@ -890,24 +982,46 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 // per-project env fingerprint) orphaned the previous daemon until
 // its idle timeout — one extra JVM, 150-300 MB, per switch,
 // exactly what the app's launch-time start would do on the phone.
+//
+// The check-stop-spawn sequence runs under the cross-process
+// start lock (compiler_daemon_lock.go): the app's prewarm start
+// and a build's auto-start racing each other used to spawn two
+// JVMs and orphan one while the loser burned the full 60s start
+// timeout waiting for its own nonce. Now one process spawns and
+// the other attaches to its daemon as soon as it answers. The
+// lock is released before any warmup/compile, so it never
+// serialises builds — only spawns. On lock failure (bounded wait
+// exhausted, no daemon appeared) the error degrades exactly like
+// a spawn failure: compile() falls back to cold, start() reports
+// it. It never hangs a build.
 func (c *compilerDaemonClient) ensureRunning(fp string) (started bool, err error) {
-	if st, err := c.readState(); err == nil {
-		if st.Fingerprint == fp {
-			if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), daemonDialTimeout); err == nil {
-				conn.Close()
-				return false, nil
-			}
-		} else {
-			c.stopStaleDaemon(st)
+	if _, ok := c.liveDaemon(fp, daemonDialTimeout); ok {
+		return false, nil
+	}
+	lock, attached, err := c.acquireDaemonLock("start.lock", daemonStartLockWait, daemonStartLockStale, fp, func() bool {
+		_, ok := c.liveDaemon(fp, 300*time.Millisecond)
+		return ok
+	})
+	if attached {
+		return false, nil
+	}
+	if err != nil {
+		if _, ok := c.liveDaemon(fp, daemonDialTimeout); ok {
+			return false, nil
 		}
-	}
-	if err := os.MkdirAll(c.dir(), 0755); err != nil {
-		return false, fmt.Errorf("cannot create the %s daemon directory %s: %w", c.tool.Name, c.dir(), err)
-	}
-	if err := c.spawnDaemon(fp); err != nil {
 		return false, err
 	}
-	return true, nil
+	defer lock.release()
+	// Re-check under the lock: the previous holder may have
+	// spawned exactly the daemon we need (its state file landed
+	// after our attach poll's last probe).
+	if _, ok := c.liveDaemon(fp, daemonDialTimeout); ok {
+		return false, nil
+	}
+	if st, err := c.readState(); err == nil && st.Fingerprint != fp {
+		c.stopStaleDaemon(st)
+	}
+	return c.spawnDaemon(fp)
 }
 
 // spawnDaemon starts the daemon JVM detached (it outlives the CLI
@@ -918,19 +1032,26 @@ func (c *compilerDaemonClient) ensureRunning(fp string) (started bool, err error
 // dead port) can never be mistaken for this start's readiness —
 // without the nonce the wait dialed the dead port until the
 // 60s start timeout while the fresh daemon was still booting.
-func (c *compilerDaemonClient) spawnDaemon(fp string) error {
+// It reports started=false when it ATTACHED instead: if a live
+// fingerprint-matching daemon with a foreign nonce appears while
+// we wait (another process spawned it — the start lock makes
+// this rare, a broken stale lock can still allow it), our own
+// JVM is a duplicate: kill it and use theirs, instead of waiting
+// out the full 60s for our nonce and orphaning one JVM. A JVM
+// that exits before listening fails fast for the same reason.
+func (c *compilerDaemonClient) spawnDaemon(fp string) (started bool, err error) {
 	token, err := jarsecurity.MintToken(c.tool.TokenJarID)
 	if err != nil {
-		return fmt.Errorf("cannot mint the daemon startup token: %w", err)
+		return false, fmt.Errorf("cannot mint the daemon startup token: %w", err)
 	}
 	extraFiles, tokenEnv, cleanup, err := jarsecurity.TokenChildSetup(token)
 	if err != nil {
-		return err
+		return false, err
 	}
 	nonceBytes := make([]byte, 16)
 	if _, err := rand.Read(nonceBytes); err != nil {
 		cleanup()
-		return fmt.Errorf("cannot mint the daemon start nonce: %w", err)
+		return false, fmt.Errorf("cannot mint the daemon start nonce: %w", err)
 	}
 	nonce := hex.EncodeToString(nonceBytes)
 	// The daemon JVM gets the same pinned temp dir as every other
@@ -941,7 +1062,7 @@ func (c *compilerDaemonClient) spawnDaemon(fp string) error {
 	tmpDir, err := c.tool.TempDir(c.fs)
 	if err != nil {
 		cleanup()
-		return err
+		return false, err
 	}
 	javaArgs := []string{"-Dfile.encoding=UTF-8", "-Djava.io.tmpdir=" + tmpDir}
 	// The daemon runs the compiler in-process, so it needs the
@@ -968,7 +1089,7 @@ func (c *compilerDaemonClient) spawnDaemon(fp string) error {
 	logF, err := os.OpenFile(c.logFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		cleanup()
-		return fmt.Errorf("cannot open the %s daemon log %s: %w", c.tool.Name, c.logFile(), err)
+		return false, fmt.Errorf("cannot open the %s daemon log %s: %w", c.tool.Name, c.logFile(), err)
 	}
 	defer logF.Close()
 	// On Android the java exe is the JVM bridge (fs.JavaExe); the
@@ -988,20 +1109,54 @@ func (c *compilerDaemonClient) spawnDaemon(fp string) error {
 	cmd.SysProcAttr = daemonSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		cleanup()
-		return fmt.Errorf("cannot start the %s daemon JVM: %w", c.tool.Name, err)
+		return false, fmt.Errorf("cannot start the %s daemon JVM: %w", c.tool.Name, err)
 	}
 	cleanup()
+	// Reap the JVM if it dies while this CLI is still around, so
+	// an early exit (bad jar, port clash, OOM) fails the start
+	// fast instead of burning the whole start timeout. The
+	// daemon is detached (Setsid / DETACHED_PROCESS), so this
+	// Wait never keeps it tied to the CLI: when the CLI exits,
+	// the goroutine goes with it and the daemon lives on.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 	deadline := time.Now().Add(daemonStartTimeout)
 	for time.Now().Before(deadline) {
-		if st, err := c.readState(); err == nil && st.Fingerprint == fp && st.Nonce == nonce {
-			if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), daemonDialTimeout); err == nil {
+		if st, err := c.readState(); err == nil && st.Fingerprint == fp {
+			if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.Port), 300*time.Millisecond); err == nil {
 				conn.Close()
-				return nil
+				if st.Nonce == nonce {
+					return true, nil
+				}
+				// A live matching daemon from another process:
+				// attach to it and kill our duplicate JVM before
+				// it can overwrite the state file and orphan
+				// theirs (or be orphaned by it).
+				c.debugf("%s daemon already started by another process (pid %d) — attaching to it instead of duplicating it", c.tool.Name, st.PID)
+				_ = cmd.Process.Kill()
+				return false, nil
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case waitErr := <-exited:
+			// Our JVM died before listening. One last state
+			// check: a foreign daemon may have come up in the
+			// same moment, and attaching beats failing.
+			if _, ok := c.liveDaemon(fp, daemonDialTimeout); ok {
+				return false, nil
+			}
+			return false, fmt.Errorf("the %s daemon JVM exited before listening (%v; see %s)", c.tool.Name, waitErr, c.logFile())
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	return fmt.Errorf("the %s daemon did not listen within %s (see %s)", c.tool.Name, daemonStartTimeout, c.logFile())
+	// Timed out with the JVM possibly still booting on a very
+	// slow phone: leave it — when it does listen it writes the
+	// state file and the next build attaches to it. Killing it
+	// would only guarantee the next start pays the full boot
+	// again. The start lock is released by the caller, so a
+	// later starter that spawns its own duplicate attaches to
+	// this one (above) instead of orphaning either.
+	return false, fmt.Errorf("the %s daemon did not listen within %s (see %s)", c.tool.Name, daemonStartTimeout, c.logFile())
 }
 
 // stopStaleDaemon stops a daemon whose fingerprint no longer
@@ -1023,7 +1178,7 @@ func (c *compilerDaemonClient) stopStaleDaemon(st *compilerDaemonState) {
 	if st == nil {
 		return
 	}
-	if err := c.stopRequest(st.Port); err != nil {
+	if err := c.stopRequest(st.Port, daemonDialTimeout); err != nil {
 		return
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -1046,16 +1201,105 @@ func (c *compilerDaemonClient) stopStaleDaemon(st *compilerDaemonState) {
 // fingerprint is (the `*-daemon stop` command path).
 // Idempotent: a daemon that is not running is already stopped.
 // A stale state file (daemon dead) is cleared.
+//
+// Two orphan holes are closed here. First, stop takes the start
+// lock, so a stop issued while another process is mid-spawn waits
+// for that spawn and then stops the daemon it produced, instead
+// of seeing no state file, reporting "stopped", and leaving the
+// fresh daemon running behind it. (Lock failure is not fatal:
+// stop proceeds against whatever state exists — bounded waiting,
+// never a hang.) Second, the STOP request itself waits up to
+// daemonStopTimeout: it queues in the daemon's single-threaded
+// accept loop behind a running compile/warmup, and the old 10s
+// deadline timed out in exactly that case, deleted the state
+// file, and orphaned the live daemon. Now a daemon still busy
+// after the full budget keeps its state file and stop returns an
+// error naming it, so a later stop can still reach it; the state
+// file is only ever removed when the daemon is provably gone
+// (dial refused, or STOP answered and the port closed), and only
+// when it still records that same daemon.
 func (c *compilerDaemonClient) stop() error {
+	if _, err := c.readState(); err != nil {
+		// No state: either nothing is running, or a spawn is in
+		// flight and has not written state yet. Only the lock
+		// file tells them apart.
+		if _, statErr := os.Stat(filepath.Join(c.dir(), "start.lock")); statErr != nil {
+			return nil
+		}
+	}
+	lock, _, lockErr := c.acquireDaemonLock("start.lock", daemonStartLockWait, daemonStartLockStale, "", nil)
+	if lockErr != nil {
+		c.debugf("%s daemon stop could not take the start lock (%v) — stopping against the recorded state anyway", c.tool.Name, lockErr)
+	} else {
+		defer lock.release()
+	}
 	st, err := c.readState()
 	if err != nil {
 		return nil
 	}
-	if err := c.stopRequest(st.Port); err != nil {
-		_ = os.Remove(c.stateFile())
-		return nil
+	deadline := time.Now().Add(daemonStopTimeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("the %s daemon (pid %d, port %d) is still busy after %s — it was NOT stopped and its state file was kept, so a later stop can reach it", c.tool.Name, st.PID, st.Port, daemonStopTimeout)
+		}
+		err := c.stopRequest(st.Port, remaining)
+		if err == nil {
+			// STOP answered: the daemon exits now. Wait for the
+			// port to close before clearing state, so "stopped"
+			// is true when we report it.
+			if c.waitPortClosed(st.Port, 5*time.Second) {
+				c.removeStateIfMatches(st)
+				return nil
+			}
+			return fmt.Errorf("the %s daemon (pid %d, port %d) answered STOP but is still listening — its state file was kept, so a later stop can reach it", c.tool.Name, st.PID, st.Port)
+		}
+		var dialErr *daemonDialError
+		if errors.As(err, &dialErr) {
+			// Nothing listening: the daemon is already gone and
+			// the state file is stale.
+			c.removeStateIfMatches(st)
+			return nil
+		}
+		if isTimeoutError(err) {
+			// The STOP queued behind a compile/warmup for the
+			// whole budget. The daemon is alive: keep its state.
+			return fmt.Errorf("the %s daemon (pid %d, port %d) did not answer STOP within %s (a compile may still be running) — it was NOT stopped and its state file was kept, so a later stop can reach it", c.tool.Name, st.PID, st.Port, daemonStopTimeout)
+		}
+		if strings.Contains(err.Error(), "refused the request") {
+			// The daemon answered and rejected the STOP (token
+			// mismatch — a different jar generation). Retrying
+			// cannot fix that; keep the state and say so.
+			return fmt.Errorf("the %s daemon (pid %d, port %d) refused the STOP request (%v) — its state file was kept", c.tool.Name, st.PID, st.Port, err)
+		}
+		// Any other transport failure (reset, EOF):
+		// if the port is gone the daemon died with it; if it is
+		// still listening, retry until the deadline rather than
+		// orphaning a live daemon on a transient failure.
+		if c.waitPortClosed(st.Port, 300*time.Millisecond) {
+			c.removeStateIfMatches(st)
+			return nil
+		}
+		c.debugf("%s daemon stop attempt failed (%v) — retrying", c.tool.Name, err)
+		time.Sleep(250 * time.Millisecond)
 	}
-	return nil
+}
+
+// waitPortClosed polls until nothing accepts on port or the
+// budget runs out.
+func (c *compilerDaemonClient) waitPortClosed(port int, budget time.Duration) bool {
+	deadline := time.Now().Add(budget)
+	for {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 200*time.Millisecond)
+		if err != nil {
+			return true
+		}
+		conn.Close()
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // status reports the daemon: the state it recorded, whether

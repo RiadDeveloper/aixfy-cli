@@ -136,9 +136,20 @@ abstract class DaemonServer {
         // on its idle timer) must not leave a state file pointing
         // at a dead port — the client treats a state file whose
         // port refuses connections as stale and restarts, but a
-        // prompt delete is cheaper than a refused connection.
+        // prompt delete is cheaper than a refused connection. The
+        // delete is nonce-checked: if a newer daemon has since
+        // overwritten the state file (a fingerprint-change
+        // replacement spawned while this daemon was still busy,
+        // or a duplicate from a start race), deleting blindly
+        // would orphan that live daemon — running, but nothing
+        // points at it, so the next start spawns another.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            try { stateFile.delete(); } catch (Exception ignored) { }
+            try {
+                String current = java.nio.file.Files.readString(stateFile.toPath(), StandardCharsets.UTF_8);
+                if (current.contains("\"nonce\":\"" + nonce + "\"")) {
+                    stateFile.delete();
+                }
+            } catch (Exception ignored) { }
         }));
 
         System.out.println("Aixfy " + toolName() + " daemon listening on 127.0.0.1:" + server.getLocalPort() + " (pid " + pid + ")");
