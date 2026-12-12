@@ -356,7 +356,14 @@ type profileStep struct {
 // order on the command, so the final banner can render the slow
 // ones as a compact breakdown.
 func (bc *BuildCommand) profile(step string, since time.Time) {
-	took := time.Since(since)
+	bc.profileDur(step, time.Since(since))
+}
+
+// profileDur is profile with an already-measured duration: the
+// docs/blocks overlap job measures itself on its goroutine and
+// the main goroutine records the step at join time, so the
+// profile state is only ever touched by one goroutine.
+func (bc *BuildCommand) profileDur(step string, took time.Duration) {
 	bc.profileSteps = append(bc.profileSteps, profileStep{name: step, took: took})
 	bc.lgr.Dbg(fmt.Sprintf("profile: %s took %s", step, took.Round(time.Millisecond)))
 }
@@ -1764,42 +1771,47 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 	}
 
-	if cfg.GenDocs {
-		if err := docs.Generate(bc.fs.BuildRawDir(), bc.fs.Cwd, cfg.TargetPlatform); err != nil {
-			bc.catchAndStop(err)
-			return 1
+	// Docs + block images overlap the packaging pipeline below.
+	// They read only components.json (final at this point: order,
+	// defaults, res/app-assets merges all landed above) and write
+	// only out/documentation.md + out/blocks/ in the project dir,
+	// while the main goroutine packages sources, merges, strips,
+	// shrinks and dexes through the staging tree — no shared
+	// files, no shared build state (the job captures plain values
+	// and never touches the logger, diagnostics or profile; see
+	// startDocsBlocks). AdMob-scale projects render 1,100+ block
+	// PNGs (~10s sandbox) that used to sit sequential in front of
+	// a ~35s shrink+dex; overlapped, they hide behind it. The job
+	// is joined before assemble() (which stamps the .aix size
+	// into documentation.md), on every failure path in between
+	// (failBuild below), and by a deferred backstop join, so it
+	// can never outlive Run into a watch-mode rebuild. A docs/
+	// blocks failure therefore surfaces after the shrink instead
+	// of before it — the build still fails before packaging, and
+	// when both sides fail the packaging error is reported with
+	// the docs error as a warning.
+	docsJob := bc.startDocsBlocks(cfg)
+	defer func() { _ = docsJob.join() }()
+	failBuild := func(err error) int {
+		if derr := docsJob.join(); derr != nil {
+			bc.lgr.Warn(fmt.Sprintf("docs/block images also failed: %v", derr))
 		}
+		bc.catchAndStop(err)
+		return 1
 	}
 
 	sourcesJarT0 := time.Now()
 	sourcesJarPath, err := bc.packageSourcesJar()
 	bc.profile("sources jar", sourcesJarT0)
 	if err != nil {
-		bc.catchAndStop(err)
-		return 1
+		return failBuild(err)
 	}
 	bc.lgr.StopTask(true)
-
-	// The docs embed block images (including Helper dropdowns), so a
-	// build that generates docs must generate the block images too —
-	// otherwise the published docs link to images that do not exist.
-	if bc.blocks || cfg.GenDocs {
-		bc.lgr.StartTask("Generating blocks")
-		if err := bc.generateBlocklyImages(cfg); err != nil {
-			bc.catchAndStop(err)
-			return 1
-		}
-		bc.lgr.StopTask(true)
-	} else if err := removeStaleBlockImages(bc.fs.Cwd); err != nil {
-		bc.catchAndStop(err)
-		return 1
-	}
 
 	if cfg.Deannonate {
 		bc.lgr.StartTask("Removing annotations from sources")
 		if err := bc.deannotateSources(sourcesJarPath, cfg); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	}
@@ -1829,8 +1841,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			}
 			bc.lgr.StartTask("Desugaring Java 8 language features")
 			if err := bc.execDesugarer(sourcesJarPath, cfg); err != nil {
-				bc.catchAndStop(err)
-				return 1
+				return failBuild(err)
 			}
 			bc.lgr.StopTask(true)
 		}
@@ -1845,8 +1856,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	if cfg.ObfuscateStrings {
 		bc.lgr.StartTask("Obfuscating string constants")
 		if err := bc.obfuscateStrings(sourcesJarPath, cfg); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	}
@@ -1856,8 +1866,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	artJarPath, err := bc.mergeToAndroidRuntimeJar(sourcesJarPath, cfg, zipOptimize, shrinkersWillRun(cfg, pgBuild, r8Build, bc.keepKotlin))
 	bc.profile("merge", mergeT0)
 	if err != nil {
-		bc.catchAndStop(err)
-		return 1
+		return failBuild(err)
 	}
 	// --debug keeps the intermediate sources jar for inspection.
 	// It lives under build/debug/ (outside the staging tree), so
@@ -1881,16 +1890,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// AAR phantom exemption in manifest_classes.go).
 	manifestT0 := time.Now()
 	if err := bc.validateManifestClasses(cfg, artJarPath); err != nil {
-		bc.catchAndStop(err)
-		return 1
+		return failBuild(err)
 	}
 	bc.profile("manifest classes", manifestT0)
 
 	if len(cfg.Relocate) > 0 {
 		bc.lgr.StartTask("Relocating private libraries")
 		if err := bc.relocateArtJar(artJarPath, cfg); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	}
@@ -1933,8 +1940,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	if (runR8 || runProguard) && bc.keepKotlin {
 		bc.lgr.StartTask("Stripping unneeded Kotlin metadata")
 		if err := bc.stripKotlinMetadata(artJarPath); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	}
@@ -1947,8 +1953,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using R8")
 		if err := bc.execR8(cfg, artJarPath); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 		if beforeErr == nil {
@@ -1959,8 +1964,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 		bc.lgr.StartTask("Generating DEX bytecode")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	} else if runProguard {
@@ -1971,8 +1975,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using ProGuard")
 		if err := bc.execProGuard(cfg, artJarPath); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 		if beforeErr == nil {
@@ -1983,15 +1986,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 		bc.lgr.StartTask("Generating DEX bytecode")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	} else {
 		bc.lgr.StartTask("Generating DEX bytecode")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
-			bc.catchAndStop(err)
-			return 1
+			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	}
@@ -2008,12 +2009,26 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// default (no previous .aix at all) still only skips the guard.
 	prevComps, prevAixPath, prevErr := bc.snapshotPreviousComponents()
 	if prevErr != nil && bc.againstAix != "" {
+		if derr := docsJob.join(); derr != nil {
+			bc.lgr.Warn(fmt.Sprintf("docs/block images also failed: %v", derr))
+		}
 		bc.lgr.Err(fmt.Sprintf("version-bump guard failed: %v — fix the --against path and rebuild", prevErr))
 		// A8R4-02: the only failure return in Run without the
 		// banner — every other one calls logFinalLine(false).
 		bc.logFinalLine(false)
 		return 1
 	}
+
+	// Join the docs/blocks overlap before packaging: assemble()
+	// stamps the built .aix size into out/documentation.md, so
+	// the docs must be finished — and a docs/blocks failure must
+	// fail the build here, before anything is packaged, exactly
+	// as it did when generation ran sequential up front.
+	if err := docsJob.join(); err != nil {
+		bc.catchAndStop(err)
+		return 1
+	}
+	bc.profileDur("docs+blocks (parallel)", docsJob.took)
 
 	bc.lgr.StartTask("Packaging the extension")
 	assembleT0 := time.Now()
@@ -7913,12 +7928,76 @@ func removeStaleBlockImages(projectDir string) error {
 	return nil
 }
 
-func (bc *BuildCommand) generateBlocklyImages(cfg *config.Config) error {
-	componentsJson := filepath.Join(bc.fs.BuildRawDir(), "components.json")
-	if _, err := os.Stat(componentsJson); os.IsNotExist(err) {
-		return nil
+// docsBlocksJob is the docs + block-images generation running
+// overlapped with the packaging pipeline (see Run). The goroutine
+// captures plain values only — paths and config scalars copied at
+// launch — and never touches BuildCommand state (logger,
+// diagnostics collector, profile steps, warnOnce set): those are
+// single-goroutine state, and the generators themselves are pure
+// file-to-file functions that report only through their error
+// return. join is idempotent and must be called before Run
+// returns on every path (Run defers a backstop join), so the job
+// can never write out/ files into a later watch-mode rebuild.
+type docsBlocksJob struct {
+	done   chan docsBlocksResult
+	joined bool
+	err    error
+	took   time.Duration
+}
+
+type docsBlocksResult struct {
+	err  error
+	took time.Duration
+}
+
+// startDocsBlocks launches docs + block-image generation (or the
+// stale-image cleanup when neither is wanted) on a goroutine.
+// The docs embed block images (including Helper dropdowns), so a
+// build that generates docs must generate the block images too —
+// otherwise the published docs link to images that do not exist.
+func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
+	rawDir := bc.fs.BuildRawDir()
+	cwd := bc.fs.Cwd
+	genDocs := cfg.GenDocs
+	targetPlatform := cfg.TargetPlatform
+	shadowBlocks := cfg.ShadowBlocks
+	blocks := bc.blocks
+	job := &docsBlocksJob{done: make(chan docsBlocksResult, 1)}
+	go func() {
+		t0 := time.Now()
+		job.done <- docsBlocksResult{err: generateDocsAndBlocks(rawDir, cwd, genDocs, blocks, targetPlatform, shadowBlocks), took: time.Since(t0)}
+	}()
+	return job
+}
+
+// generateDocsAndBlocks is the overlapped work itself, split out
+// so tests can drive it without a full build.
+func generateDocsAndBlocks(rawDir, cwd string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
+	if genDocs {
+		if err := docs.Generate(rawDir, cwd, targetPlatform); err != nil {
+			return err
+		}
 	}
-	return pkgblocks.GenerateBlocksImages(componentsJson, bc.fs.Cwd, cfg.ShadowBlocks)
+	if blocks || genDocs {
+		componentsJson := filepath.Join(rawDir, "components.json")
+		if _, err := os.Stat(componentsJson); os.IsNotExist(err) {
+			return nil
+		}
+		return pkgblocks.GenerateBlocksImages(componentsJson, cwd, shadowBlocks)
+	}
+	return removeStaleBlockImages(cwd)
+}
+
+// join waits for the job and returns its error. Idempotent: the
+// first call receives the result, later calls return it again.
+func (j *docsBlocksJob) join() error {
+	if !j.joined {
+		res := <-j.done
+		j.err = res.err
+		j.took = res.took
+		j.joined = true
+	}
+	return j.err
 }
 
 func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
