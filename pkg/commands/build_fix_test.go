@@ -1281,25 +1281,27 @@ func TestGetJavaMajorVersionUsesFingerprintMemo(t *testing.T) {
 	}
 }
 
-// TestFastJVMArgsAndroid: -XX:TieredStopAtLevel=1 must reach the
-// JVM on the phone too — the jvm-runner passes `-XX:` options
+// TestFastJVMArgsAndroid: the fast JVM flags must reach the JVM
+// on the phone too — the jvm-runner passes `-XX:` options
 // through as JNI options (is_jvm_option in
 // aixfy-jvm-runner/jvm_runner.c), so a `java` invocation gets
-// C1-only exactly like on desktop. Only the -J javac form stays
-// Android-blocked: the runner runs javac in-process as
+// C1-only + SerialGC exactly like on desktop (SerialGC measured
+// 2026-12-13, item F — see fastJVMArgs). Only the -J javac form
+// stays Android-blocked: the runner runs javac in-process as
 // com.sun.tools.javac.Main, which would reject -J flags.
 func TestFastJVMArgsAndroid(t *testing.T) {
-	if got := fastJVMArgs(); len(got) != 1 || got[0] != "-XX:TieredStopAtLevel=1" {
-		t.Fatalf("fastJVMArgs() = %q, want [-XX:TieredStopAtLevel=1]", got)
+	want := []string{"-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC"}
+	if got := fastJVMArgs(); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("fastJVMArgs() = %q, want %q", got, want)
 	}
 	if got := fastJavacArgsForGOOS("android"); got != nil {
 		t.Fatalf("fastJavacArgsForGOOS(android) = %q, want nil (javac runs in-process as Main)", got)
 	}
-	if got := fastJavacArgsForGOOS("linux"); len(got) != 1 || got[0] != "-J-XX:TieredStopAtLevel=1" {
-		t.Fatalf("fastJavacArgsForGOOS(linux) = %q, want [-J-XX:TieredStopAtLevel=1]", got)
-	}
-	if got := fastJavacArgsForGOOS("windows"); len(got) != 1 || got[0] != "-J-XX:TieredStopAtLevel=1" {
-		t.Fatalf("fastJavacArgsForGOOS(windows) = %q, want [-J-XX:TieredStopAtLevel=1]", got)
+	for _, goos := range []string{"linux", "windows"} {
+		got := fastJavacArgsForGOOS(goos)
+		if len(got) != 2 || got[0] != "-J-XX:TieredStopAtLevel=1" || got[1] != "-J-XX:+UseSerialGC" {
+			t.Fatalf("fastJavacArgsForGOOS(%s) = %q, want [-J-XX:TieredStopAtLevel=1 -J-XX:+UseSerialGC]", goos, got)
+		}
 	}
 }
 
@@ -1311,18 +1313,18 @@ func TestFastJVMArgsAndroid(t *testing.T) {
 // inline without the flag.
 func TestShrinkerJavaArgs(t *testing.T) {
 	r8 := r8JavaArgs("/x/d8.jar", "/y/r8.args")
-	if len(r8) < 4 || r8[0] != "-XX:TieredStopAtLevel=1" {
-		t.Fatalf("r8JavaArgs = %q, want TieredStopAtLevel=1 first", r8)
+	if len(r8) < 5 || r8[0] != "-XX:TieredStopAtLevel=1" || r8[1] != "-XX:+UseSerialGC" {
+		t.Fatalf("r8JavaArgs = %q, want the fast JVM flags first", r8)
 	}
-	if r8[3] != "com.android.tools.r8.R8" {
-		t.Fatalf("r8JavaArgs = %q, want R8 main class at [3]", r8)
+	if r8[4] != "com.android.tools.r8.R8" {
+		t.Fatalf("r8JavaArgs = %q, want R8 main class at [4]", r8)
 	}
 	pg := proguardJavaArgs([]string{"/x/pg.jar"}, []string{"/x/lib.jar"}, "/a/in.jar", "/a/out.jar", "/a/rules.pro", "/a/map.txt")
-	if len(pg) < 4 || pg[0] != "-XX:TieredStopAtLevel=1" {
-		t.Fatalf("proguardJavaArgs = %q, want TieredStopAtLevel=1 first", pg)
+	if len(pg) < 5 || pg[0] != "-XX:TieredStopAtLevel=1" || pg[1] != "-XX:+UseSerialGC" {
+		t.Fatalf("proguardJavaArgs = %q, want the fast JVM flags first", pg)
 	}
-	if pg[3] != "proguard.ProGuard" {
-		t.Fatalf("proguardJavaArgs = %q, want ProGuard main class at [3]", pg)
+	if pg[4] != "proguard.ProGuard" {
+		t.Fatalf("proguardJavaArgs = %q, want ProGuard main class at [4]", pg)
 	}
 }
 

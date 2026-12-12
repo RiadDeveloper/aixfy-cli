@@ -2736,8 +2736,23 @@ func (bc *BuildCommand) javaLangArgs(cfg *config.Config) []string {
 // fastJavacArgs): in javac mode the runner translates the call
 // into com.sun.tools.javac.Main, and a -J flag would reach Main
 // as a javac argument.
+//
+// -XX:+UseSerialGC rides along (2026-12-13, item F): these JVMs
+// are short-lived or serve short compiles on few cores, so G1's
+// concurrent GC threads steal CPU exactly like C2's did, and G1
+// keeps the heap it grew committed — the Kotlin daemon sat at
+// 680-870 MB RSS after a few builds, 401 MB with SerialGC;
+// javac/D8 daemons ~15% smaller. Measured sandbox A/B/A:
+// cold Kotlin compile 20.0-22.0s -> 18.8s, cold AdMob R8 shrink
+// 23.7-26.0s -> 22.4-22.9s (byte-identical output), Xtend/javac/
+// D8 cold and warm phases unchanged within noise. No heap cap
+// (-Xmx/-Xms) is set: Xms256m only raised RSS, and an Xmx cap
+// risks OOM on a big project for no measured speed win — the
+// daemon OOM path falls back cold, but a cold spawn has no such
+// net. The flag is an -XX option, so the Android jvm-runner
+// passes it through like the Tiered cap.
 func fastJVMArgs() []string {
-	return []string{"-XX:TieredStopAtLevel=1"}
+	return []string{"-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC"}
 }
 
 // r8JavaArgs builds the `java` argv for the R8 shrinker run:
