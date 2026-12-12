@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -392,21 +393,40 @@ func TestDaemonStartQueueIsSerial(t *testing.T) {
 // command, in the project dir, told to wait for the build
 // lock, output discarded.
 func TestDetachedWarmerCommand(t *testing.T) {
-	cmd := detachedWarmerCommand("kotlin", "/path/to/aixfy", "/proj/.AIXFY/build.lock", "/proj", []string{"PATH=/bin"})
+	cmd := detachedWarmerCommand("kotlin", "/path/to/aixfy", "/proj/.AIXFY/build.lock", "epoch123", "/proj", []string{"PATH=/bin"})
 	if strings.Join(cmd.Args, " ") != "/path/to/aixfy kotlin-daemon start" {
 		t.Errorf("warmer args = %v, want [/path/to/aixfy kotlin-daemon start]", cmd.Args)
 	}
 	if cmd.Dir != "/proj" {
 		t.Errorf("warmer dir = %q, want /proj", cmd.Dir)
 	}
-	found := false
+	foundLock, foundEpoch := false, false
 	for _, e := range cmd.Env {
 		if e == daemonStartAfterBuildLockEnv+"=/proj/.AIXFY/build.lock" {
-			found = true
+			foundLock = true
+		}
+		if e == daemonStartEpochEnv+"=epoch123" {
+			foundEpoch = true
 		}
 	}
-	if !found {
+	if !foundLock {
 		t.Errorf("warmer env = %v, want %s set", cmd.Env, daemonStartAfterBuildLockEnv)
+	}
+	if !foundEpoch {
+		t.Errorf("warmer env = %v, want %s=epoch123 (the spawn-time stop-epoch snapshot)", cmd.Env, daemonStartEpochEnv)
+	}
+	// An empty epoch is still passed (present-but-empty is the
+	// snapshot "no stop recorded yet", distinct from absent =
+	// explicit start).
+	cmd = detachedWarmerCommand("d8", "/path/to/aixfy", "/proj/.AIXFY/build.lock", "", "/proj", nil)
+	foundEpoch = false
+	for _, e := range cmd.Env {
+		if e == daemonStartEpochEnv+"=" {
+			foundEpoch = true
+		}
+	}
+	if !foundEpoch {
+		t.Errorf("warmer env = %v, want %s present-but-empty", cmd.Env, daemonStartEpochEnv)
 	}
 	if cmd.Stdout != nil || cmd.Stderr != nil {
 		t.Error("warmer output must be discarded (nil stdout/stderr)")
@@ -442,5 +462,122 @@ func TestWaitForBuildLockRelease(t *testing.T) {
 	waitForBuildLockRelease()
 	if elapsed := time.Since(t0); elapsed < 250*time.Millisecond {
 		t.Errorf("wait returned after %v while the lock was still held", elapsed)
+	}
+}
+
+// Stop-epoch negation (item G): a stop issued after a warmer
+// was queued cancels its start — even when no daemon was
+// running at stop time (the app-exit case: daemon stopped,
+// warmer still waiting on the build lock, warmer must not
+// resurrect it). The snapshot is taken at queue/spawn time,
+// so this models spawn -> stop -> warmer runs.
+func TestDaemonStopCancelsQueuedWarmerStart(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	c.javaExe = "nonexistent-java-binary-xyz" // a spawn attempt would fail differently
+
+	// Warmer queued: snapshot the epoch (none recorded yet).
+	snapshot := c.readStopEpoch()
+	if snapshot != "" {
+		t.Fatalf("fresh daemon dir epoch = %q, want empty", snapshot)
+	}
+	// Stop with nothing running: succeeds and records the stop.
+	if err := c.stop(); err != nil {
+		t.Fatalf("stop with no daemon running: %v", err)
+	}
+	if got := c.readStopEpoch(); got == "" || got == snapshot {
+		t.Fatalf("epoch after stop = %q, want a fresh token", got)
+	}
+	// The queued warmer now runs: cancelled, spawns nothing.
+	warmer, _ := testDaemonClient(t)
+	warmer.dirOverride = c.dirOverride
+	warmer.javaExe = "nonexistent-java-binary-xyz"
+	warmer.startEpoch, warmer.startEpochSet = snapshot, true
+	started, warm, err := warmer.start(nil, "")
+	if !errors.Is(err, errDaemonStartStopped) {
+		t.Fatalf("queued warmer start after stop: err = %v, want errDaemonStartStopped", err)
+	}
+	if started || warm {
+		t.Errorf("cancelled warmer started=%v warm=%v, want false/false", started, warm)
+	}
+	if _, statErr := os.Stat(c.stateFile()); !os.IsNotExist(statErr) {
+		t.Error("cancelled warmer must not leave a daemon state file")
+	}
+	// The in-lock re-check (ensureRunning directly, bypassing
+	// start's entry check) cancels too — that is the check
+	// that closes the window between the entry check and the
+	// spawn.
+	fp, err := warmer.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := warmer.ensureRunning(fp); !errors.Is(err, errDaemonStartStopped) {
+		t.Errorf("ensureRunning after stop: err = %v, want errDaemonStartStopped", err)
+	}
+}
+
+// The normal warmer is unbroken: no stop after queueing means
+// the start proceeds (here: finds the daemon already warm),
+// and a warmer queued AFTER a stop carries the new epoch and
+// proceeds too. An explicit start (no snapshot) is never
+// cancelled by any stop.
+func TestDaemonWarmerWithoutStopProceeds(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, _ := countingDaemon(t, 0, "")
+	defer ln.Close()
+	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, true)
+
+	// Queued before any stop, no stop since: proceeds.
+	c.startEpoch, c.startEpochSet = c.readStopEpoch(), true
+	if _, warm, err := c.start(nil, ""); err != nil || !warm {
+		t.Errorf("warmer with no intervening stop: warm=%v err=%v, want warm", warm, err)
+	}
+
+	// A stop bumps the epoch (bumpStopEpoch is stop's first
+	// step; stop itself is covered above and in the lock
+	// tests); a warmer queued after it snapshots the new
+	// epoch and proceeds.
+	if err := c.bumpStopEpoch(); err != nil {
+		t.Fatal(err)
+	}
+	c.startEpoch, c.startEpochSet = c.readStopEpoch(), true
+	if c.stopEpochChanged() {
+		t.Error("warmer queued after the stop must not see a changed epoch")
+	}
+	if _, warm, err := c.start(nil, ""); err != nil || !warm {
+		t.Errorf("warmer queued after stop: warm=%v err=%v, want warm", warm, err)
+	}
+
+	// Explicit start: no snapshot, never cancelled.
+	c.startEpoch, c.startEpochSet = "", false
+	if err := c.bumpStopEpoch(); err != nil {
+		t.Fatal(err)
+	}
+	if c.stopEpochChanged() {
+		t.Error("explicit start (no snapshot) must never be cancelled")
+	}
+	if _, warm, err := c.start(nil, ""); err != nil || !warm {
+		t.Errorf("explicit start after stop: warm=%v err=%v, want warm", warm, err)
+	}
+}
+
+// Every stop records a fresh epoch, including back-to-back
+// stops with nothing running, so no older snapshot can ever
+// match again.
+func TestDaemonStopEpochFreshEachStop(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	seen := map[string]bool{c.readStopEpoch(): true}
+	for i := 0; i < 3; i++ {
+		if err := c.stop(); err != nil {
+			t.Fatalf("stop %d: %v", i, err)
+		}
+		epoch := c.readStopEpoch()
+		if epoch == "" || seen[epoch] {
+			t.Fatalf("stop %d epoch = %q, want a fresh token", i, epoch)
+		}
+		seen[epoch] = true
 	}
 }

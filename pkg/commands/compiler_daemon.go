@@ -293,6 +293,17 @@ type compilerDaemonClient struct {
 	// start): never by a build's background starter, whose
 	// warmup runs overlapped with a live build.
 	deepWarmup bool
+	// startEpoch/startEpochSet carry the stop-epoch snapshot
+	// for a QUEUED background start (the detached post-build
+	// warmer, a build's in-process starter): the epoch value
+	// when the start was queued. stop() bumps the epoch, so a
+	// queued start that finds it changed was negated by a stop
+	// issued after it was queued and must not resurrect the
+	// daemon (see bumpStopEpoch). Unset for an explicit start
+	// (manual / app prewarm): that start is the newest intent
+	// and always proceeds.
+	startEpoch    string
+	startEpochSet bool
 }
 
 func newCompilerDaemonClient(tool compilerDaemonTool, fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, jarPath string) *compilerDaemonClient {
@@ -1031,6 +1042,91 @@ func (c *compilerDaemonClient) markWarm(st *compilerDaemonState) {
 	_ = os.Rename(tmp, c.warmFile())
 }
 
+// errDaemonStartStopped reports a queued background start
+// cancelled by a stop issued after it was queued (see
+// bumpStopEpoch). It is not a failure of the daemon: the stop
+// was the newest intent, and the next build queues a fresh
+// warmer with the new epoch.
+var errDaemonStartStopped = errors.New("daemon start cancelled by a later stop")
+
+// The stop epoch is the cross-process negation for queued
+// background starts. A detached post-build warmer waits for
+// the spawning build's lock before starting its daemon; a stop
+// issued during that wait (the app exiting, a manual
+// `<tool>-daemon stop`) used to be undone when the warmer
+// later started the daemon anyway, leaving it resident until
+// its idle exit. Now the warmer carries the epoch snapshot
+// from when it was spawned (AIXFY_DAEMON_START_EPOCH, set by
+// the spawning build — snapshot at spawn, not at warmer
+// start, so a stop landing before the warmer process even
+// runs still counts), stop() writes a fresh random epoch
+// before anything else, and a queued start that finds the
+// epoch changed aborts instead of spawning. The check runs
+// at start() entry (prompt exit after the lock wait) and
+// again under the start lock in ensureRunning (closing the
+// window between the entry check and the spawn: stop bumps
+// the epoch before taking that lock, so either the warmer
+// sees the bump under the lock and aborts, or it spawns
+// first and the stop then takes the lock and stops what it
+// spawned). An explicit start carries no snapshot and is
+// never cancelled. The file is one small token, left in
+// place forever: only equality with a snapshot matters, so
+// it needs no expiry or cleanup, and concurrent stops each
+// writing a different token still negate every older
+// snapshot. A missing file reads as "" (no stop yet); an
+// unreadable one reads as a sentinel that only matches a
+// snapshot taken under the same unreadability.
+const daemonStopEpochUnreadable = "!unreadable"
+
+func (c *compilerDaemonClient) stopEpochFile() string {
+	return filepath.Join(c.dir(), "stop-epoch")
+}
+
+// readStopEpoch returns the current stop epoch ("" when no
+// stop has ever been recorded).
+func (c *compilerDaemonClient) readStopEpoch() string {
+	raw, err := os.ReadFile(c.stopEpochFile())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+		return daemonStopEpochUnreadable
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// bumpStopEpoch records a stop: a fresh random epoch,
+// written atomically (tmp + rename) so a queued warmer reads
+// the old epoch or the new one, never a torn value.
+func (c *compilerDaemonClient) bumpStopEpoch() error {
+	tokenBytes := make([]byte, 16)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return fmt.Errorf("cannot mint the %s daemon stop epoch: %w", c.tool.Name, err)
+	}
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		return fmt.Errorf("cannot record the %s daemon stop: %w", c.tool.Name, err)
+	}
+	tmp := c.stopEpochFile() + ".tmp." + daemonTmpSuffix()
+	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(tokenBytes)+"\n"), 0644); err != nil {
+		return fmt.Errorf("cannot record the %s daemon stop: %w", c.tool.Name, err)
+	}
+	if err := os.Rename(tmp, c.stopEpochFile()); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("cannot record the %s daemon stop: %w", c.tool.Name, err)
+	}
+	return nil
+}
+
+// stopEpochChanged reports whether this client's queued
+// start was negated by a stop issued after it was queued.
+func (c *compilerDaemonClient) stopEpochChanged() bool {
+	return c.startEpochSet && c.readStopEpoch() != c.startEpoch
+}
+
+func (c *compilerDaemonClient) stoppedStartError() error {
+	return fmt.Errorf("the %s daemon was stopped after this start was queued — not restarting it (%w)", c.tool.Name, errDaemonStartStopped)
+}
+
 // start ensures the daemon is running and warm (S2): it starts
 // the JVM when needed, then runs one trivial warmup compile so
 // the compiler classes are loaded — the first real COMPILE after
@@ -1048,6 +1144,12 @@ func (c *compilerDaemonClient) markWarm(st *compilerDaemonState) {
 // (only Kotlin uses it — the processor jar for the stubs-only
 // kapt run).
 func (c *compilerDaemonClient) start(classpath []string, kaptClasspath string) (started bool, warm bool, err error) {
+	// A queued start negated by a later stop exits at once,
+	// before any jar hashing or spawn (the authoritative
+	// re-check under the start lock is in ensureRunning).
+	if c.stopEpochChanged() {
+		return false, false, c.stoppedStartError()
+	}
 	fp, err := c.fingerprint()
 	if err != nil {
 		return false, false, fmt.Errorf("cannot start the %s daemon: %w", c.tool.Name, err)
@@ -1229,6 +1331,16 @@ func (c *compilerDaemonClient) ensureRunning(fp string) (started bool, err error
 	if _, ok := c.liveDaemon(fp, daemonDialTimeout); ok {
 		return false, nil
 	}
+	// Authoritative stop-epoch re-check, under the start lock:
+	// stop() bumps the epoch before taking this lock, so a stop
+	// issued after this start was queued is either visible here
+	// (abort, spawn nothing) or still waiting for the lock —
+	// in which case it stops the daemon spawned below. There
+	// is no window where the stop completes and this start
+	// then resurrects the daemon behind it.
+	if c.stopEpochChanged() {
+		return false, c.stoppedStartError()
+	}
 	if st, err := c.readState(); err == nil && st.Fingerprint != fp {
 		c.stopStaleDaemon(st)
 	}
@@ -1409,9 +1521,34 @@ func (c *compilerDaemonClient) stopStaleDaemon(st *compilerDaemonState) {
 }
 
 // stop stops the daemon named by the state file, whatever its
-// fingerprint is (the `*-daemon stop` command path).
-// Idempotent: a daemon that is not running is already stopped.
-// A stale state file (daemon dead) is cleared.
+// fingerprint is (the `*-daemon stop` command path — the app's
+// exit/trim/bundle-replacement stop-all runs this same command
+// per tool). Idempotent: a daemon that is not running is
+// already stopped. A stale state file (daemon dead) is
+// cleared.
+//
+// The stop epoch is bumped FIRST, before the state check and
+// before the start lock, and even when no daemon is running:
+// that is what negates a queued post-build warmer still
+// waiting on its build lock (see bumpStopEpoch) — the common
+// case is exactly "daemon already stopped, warmer pending".
+// A bump failure does not skip stopping the daemon itself,
+// but it is reported: without the epoch record a queued
+// warmer may still resurrect the daemon, and "stopped" would
+// be a lie by omission.
+func (c *compilerDaemonClient) stop() error {
+	bumpErr := c.bumpStopEpoch()
+	if err := c.stopDaemon(); err != nil {
+		return err
+	}
+	if bumpErr != nil {
+		return fmt.Errorf("the %s daemon is stopped, but the stop could not be recorded (%v) — a queued post-build warmer may restart it", c.tool.Name, bumpErr)
+	}
+	return nil
+}
+
+// stopDaemon is stop's daemon-stopping half (see stop for the
+// epoch bump that must precede it).
 //
 // Two orphan holes are closed here. First, stop takes the start
 // lock, so a stop issued while another process is mid-spawn waits
@@ -1429,7 +1566,7 @@ func (c *compilerDaemonClient) stopStaleDaemon(st *compilerDaemonState) {
 // file is only ever removed when the daemon is provably gone
 // (dial refused, or STOP answered and the port closed), and only
 // when it still records that same daemon.
-func (c *compilerDaemonClient) stop() error {
+func (c *compilerDaemonClient) stopDaemon() error {
 	if _, err := c.readState(); err != nil {
 		// No state: either nothing is running, or a spawn is in
 		// flight and has not written state yet. Only the lock

@@ -105,6 +105,42 @@ const (
 // and starts immediately, as before.
 const daemonStartAfterBuildLockEnv = "AIXFY_DAEMON_START_AFTER_BUILD_LOCK"
 
+// daemonStartEpochEnv carries the stop-epoch snapshot taken
+// when a detached warmer is spawned (see bumpStopEpoch in
+// compiler_daemon.go): a stop issued while the warmer waits
+// for the build lock bumps the epoch, and the warmer then
+// aborts instead of resurrecting the stopped daemon. The
+// snapshot is taken by the spawning build, not by the warmer
+// on entry, so a stop landing before the warmer process is
+// even scheduled still negates it. Present-but-empty means
+// "no stop recorded yet at spawn"; absent means an explicit
+// start, which is never cancelled.
+const daemonStartEpochEnv = "AIXFY_DAEMON_START_EPOCH"
+
+// daemonWarmerEpoch reads the warmer child's epoch snapshot
+// from its environment (see daemonStartEpochEnv).
+func daemonWarmerEpoch() (string, bool) {
+	return os.LookupEnv(daemonStartEpochEnv)
+}
+
+// daemonToolStruct maps a prefetch tool key to its daemon
+// tool value (for dir resolution without a full client).
+func daemonToolStruct(tool string) (compilerDaemonTool, bool) {
+	switch tool {
+	case daemonToolXtend:
+		return xtendDaemonTool, true
+	case daemonToolKotlin:
+		return kotlinDaemonTool, true
+	case daemonToolJavac:
+		return javacDaemonTool, true
+	case daemonToolD8:
+		return d8DaemonTool, true
+	case daemonToolR8:
+		return r8DaemonTool, true
+	}
+	return compilerDaemonTool{}, false
+}
+
 // daemonToolEnabled reports whether builds may use (and so may
 // prefetch/background-start) the named tool's daemon.
 func (bc *BuildCommand) daemonToolEnabled(tool string) bool {
@@ -197,6 +233,12 @@ func (bc *BuildCommand) startDaemonInBackground(tool string, client *compilerDae
 	if !bc.claimDaemonStart(tool) {
 		return
 	}
+	// Snapshot the stop epoch at queue time, like the detached
+	// warmer's spawn-time snapshot: a stop issued while this
+	// start sits in the serial queue (or runs) negates it
+	// instead of being undone by it.
+	client.startEpoch = client.readStopEpoch()
+	client.startEpochSet = true
 	bc.daemonStartsWG.Add(1)
 	bc.enqueueDaemonStart(func() {
 		defer bc.daemonStartsWG.Done()
@@ -268,7 +310,15 @@ func (bc *BuildCommand) spawnDetachedDaemonWarmer(tool string) error {
 		return err
 	}
 	lockPath := filepath.Join(bc.fs.DotAIXFYDir(), buildLockFileName)
-	cmd := detachedWarmerCommand(tool, exe, lockPath, bc.fs.Cwd, os.Environ())
+	// Snapshot the stop epoch now, at spawn: a stop issued at
+	// any point after this — before the warmer runs, while it
+	// waits on the build lock, or while it starts — negates
+	// the warmer instead of being undone by it.
+	epoch := ""
+	if toolStruct, ok := daemonToolStruct(tool); ok {
+		epoch = newCompilerDaemonClient(toolStruct, bc.fs, nil, nil, false, "", 0, "").readStopEpoch()
+	}
+	cmd := detachedWarmerCommand(tool, exe, lockPath, epoch, bc.fs.Cwd, os.Environ())
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -282,11 +332,16 @@ func (bc *BuildCommand) spawnDetachedDaemonWarmer(tool string) error {
 // same binary's `<tool>-daemon start`, in the project dir
 // (so its input resolution sees the project, like the app's
 // prewarm), output discarded, detached from this process,
-// told to wait for the build lock first.
-func detachedWarmerCommand(tool, exe, lockPath, cwd string, env []string) *exec.Cmd {
+// told to wait for the build lock first and carrying the
+// stop-epoch snapshot from spawn time (epoch may be "" —
+// present-but-empty is the snapshot, see daemonStartEpochEnv;
+// appended last so it wins over any inherited value).
+func detachedWarmerCommand(tool, exe, lockPath, epoch, cwd string, env []string) *exec.Cmd {
 	cmd := exec.Command(exe, tool+"-daemon", "start")
 	cmd.Dir = cwd
-	cmd.Env = append(append([]string(nil), env...), daemonStartAfterBuildLockEnv+"="+lockPath)
+	cmd.Env = append(append([]string(nil), env...),
+		daemonStartAfterBuildLockEnv+"="+lockPath,
+		daemonStartEpochEnv+"="+epoch)
 	cmd.Stdout = nil // /dev/null
 	cmd.Stderr = nil
 	cmd.SysProcAttr = daemonSysProcAttr()

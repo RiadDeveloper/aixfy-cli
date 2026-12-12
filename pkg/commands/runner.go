@@ -872,6 +872,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newKotlinDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+			// A detached post-build warmer carries its spawn-time
+			// stop-epoch snapshot; a stop issued after it was
+			// queued cancels this start (no-op for explicit starts).
+			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
 			// The warmup compiles a trivial class: it still
 			// resolves kotlin.Any, so the stdlib goes on its
 			// classpath, and kapt runs stubs-only against the
@@ -1014,6 +1018,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newXtendDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+			// A detached post-build warmer carries its spawn-time
+			// stop-epoch snapshot; a stop issued after it was
+			// queued cancels this start (no-op for explicit starts).
+			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
 			// The warmup compiles a trivial class with one
 			// string-template method: it still needs the two
 			// Xtend runtime libraries on its classpath, like a
@@ -1163,6 +1171,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// one restart.
 			env, hash := javacDaemonEnvForStart(bc)
 			client := newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, env, hash)
+			// A detached post-build warmer carries its spawn-time
+			// stop-epoch snapshot; a stop issued after it was
+			// queued cancels this start (no-op for explicit starts).
+			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
 			// An explicit start (the app's prewarm) also runs
 			// the realistic extra warmup; a build's in-process
 			// background starter does not (see
@@ -1305,6 +1317,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newD8DaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, d8Jar)
+			// A detached post-build warmer carries its spawn-time
+			// stop-epoch snapshot; a stop issued after it was
+			// queued cancels this start (no-op for explicit starts).
+			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
 			started, _, err := client.start(nil, "")
 			if err != nil {
 				if started {
@@ -1448,6 +1464,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newR8DaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, r8Jar)
+			// A detached post-build warmer carries its spawn-time
+			// stop-epoch snapshot; a stop issued after it was
+			// queued cancels this start (no-op for explicit starts).
+			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
 			started, _, err := client.start([]string{androidJar}, "")
 			if err != nil {
 				if started {
