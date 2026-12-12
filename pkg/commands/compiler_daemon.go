@@ -201,9 +201,13 @@ type compilerDaemonTool struct {
 	TempDir                  func(fs *services.FileService) (string, error)
 	WarmupArgs               func(c *compilerDaemonClient, classpath []string, kaptClasspath string) (string, error)
 	// WarmupExtraArgs optionally builds extra warmup requests
-	// sent after the main warmup compile (the R8 daemon preloads
-	// its ASM strip service, so the first real strip does not pay
-	// ASM class loading inside a build). Extra failures never
+	// sent after the main warmup compile and after the warm
+	// marker lands (see warmup): the R8 daemon preloads its ASM
+	// strip service, and the Kotlin/Xtend (and, on an explicit
+	// start, javac) daemons compile a realistic component
+	// against the full runtime classpath, so the first real
+	// compile does not pay classpath indexing + component
+	// hierarchy loading inside a build. Extra failures never
 	// fail the warmup: the main compile is what warmth means.
 	WarmupExtraArgs func(c *compilerDaemonClient, classpath []string, kaptClasspath string) ([]string, error)
 }
@@ -282,6 +286,13 @@ type compilerDaemonClient struct {
 	extraClasspath   []string
 	spawnEnv         []string
 	fingerprintExtra string
+	// deepWarmup asks start() for the realistic extra warmup
+	// compile where the tool gates it on an explicit start
+	// (javac — see javacDaemonWarmupExtraArgs). Set only by the
+	// `<tool>-daemon start` command (the app's prewarm, a manual
+	// start): never by a build's background starter, whose
+	// warmup runs overlapped with a live build.
+	deepWarmup bool
 }
 
 func newCompilerDaemonClient(tool compilerDaemonTool, fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, jarPath string) *compilerDaemonClient {
@@ -1119,6 +1130,21 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 		c.feedOutput(output)
 		return fmt.Errorf("warmup compile failed (exit %d) — see the compiler errors above", code)
 	}
+	// The warm marker lands NOW, before the extra preloads
+	// below (2026-12-13, item F): the main warmup compile has
+	// loaded the compiler, so the daemon is honestly warm. A
+	// build that arrives while an extra preload is still
+	// running queues behind it in the single-threaded accept
+	// loop — bounded by that one preload compile (Kotlin
+	// realistic warmup ~2.4s sandbox, Xtend ~0.3s, strip
+	// preloads ~0.1s) and then compiles warm, which beats the
+	// alternative the old marker timing forced: cold-if-not-warm
+	// sent that build to a cold spawn (Kotlin ~15-20s sandbox,
+	// Xtend ~3.7s) because the marker had not landed yet. The
+	// deep preload still finishes before start() returns, so
+	// the common prewarm/detached-warmer case (build minutes
+	// later) pays none of the queue.
+	c.markWarm(st)
 	// Extra warmup requests (see WarmupExtraArgs): best-effort
 	// preloads, never a warmup failure — the daemon is warm for
 	// its main work either way, and a failed preload only means
@@ -1136,7 +1162,6 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 			}
 		}
 	}
-	c.markWarm(st)
 	return nil
 }
 

@@ -108,7 +108,8 @@ var javacDaemonTool = compilerDaemonTool{
 	TempDir: func(fs *services.FileService) (string, error) {
 		return javacTempDir(fs)
 	},
-	WarmupArgs: javacDaemonWarmupArgs,
+	WarmupArgs:      javacDaemonWarmupArgs,
+	WarmupExtraArgs: javacDaemonWarmupExtraArgs,
 }
 
 func newJavacDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, daemonToolsJar string, spawnEnv []string, fingerprintExtra string) *javacDaemonClient {
@@ -227,12 +228,87 @@ const javacDaemonWarmupSource = `public class Warmup {
 }
 `
 
+// javacDaemonWarmupRealSource is the realistic extra warmup's
+// component-shaped source (see daemon_warmup.go). Still
+// -proc:none, never a processor run (see the trivial source's
+// comment: the processor would write into the real project).
+const javacDaemonWarmupRealSource = `package aixfy.warmup;
+
+import com.google.appinventor.components.annotations.DesignerComponent;
+import com.google.appinventor.components.annotations.DesignerProperty;
+import com.google.appinventor.components.annotations.PropertyCategory;
+import com.google.appinventor.components.annotations.SimpleEvent;
+import com.google.appinventor.components.annotations.SimpleFunction;
+import com.google.appinventor.components.annotations.SimpleProperty;
+import com.google.appinventor.components.common.PropertyTypeConstants;
+import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;
+import com.google.appinventor.components.runtime.ComponentContainer;
+import com.google.appinventor.components.runtime.EventDispatcher;
+import com.google.appinventor.components.runtime.util.YailList;
+
+@DesignerComponent(version = 1, description = "warmup", iconName = "icon.png")
+public class Warmup extends AndroidNonvisibleComponent {
+  private String text = "Hello";
+
+  public Warmup(ComponentContainer container) {
+    super(container.$form());
+  }
+
+  @SimpleProperty(category = PropertyCategory.BEHAVIOR, description = "warmup")
+  public String Text() {
+    return text;
+  }
+
+  @DesignerProperty(editorType = PropertyTypeConstants.PROPERTY_TYPE_TEXT, defaultValue = "42", alwaysSend = true)
+  @SimpleProperty
+  public void Text(String text) {
+    this.text = text;
+  }
+
+  @SimpleEvent(description = "warmup")
+  public void ResultReady(String message) {
+    EventDispatcher.dispatchEvent(this, "ResultReady", message);
+  }
+
+  @SimpleFunction(description = "warmup")
+  public int SumAll(YailList list) {
+    return list.size();
+  }
+}
+`
+
 // javacDaemonWarmupArgs builds the javac warmup compile: the
 // trivial source plus the args file the daemon compiles, under
 // the daemon's warmup dir. Both classpath arguments are unused
 // (the warmup class has no dependencies; only Kotlin has a kapt
 // classpath).
-func javacDaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (string, error) {
+func javacDaemonWarmupArgs(c *compilerDaemonClient, cp []string, kapt string) (string, error) {
+	return javacDaemonWarmupArgsShape(c, cp, kapt, false)
+}
+
+// javacDaemonWarmupExtraArgs builds the realistic extra warmup
+// (see daemon_warmup.go) — but only on an explicit
+// `javac-daemon start` (c.deepWarmup: the app's prewarm, a
+// manual start). The javac daemon is the one tool a build warms
+// in-process, overlapped with the live build: measured sandbox,
+// the realistic extra there competed with the cold pre-pass it
+// overlapped and made the first build slower (PropTest cold
+// build 4.9-5.0s -> 5.6-7.3s), while on an explicit start its
+// ~1.05s of background time buys ~0.37s off the first build's
+// two passes. Skipped (nil, nil) without deepWarmup or when the
+// runtime jars do not resolve.
+func javacDaemonWarmupExtraArgs(c *compilerDaemonClient, cp []string, kapt string) ([]string, error) {
+	if !c.deepWarmup || !warmupHasRuntime(warmupRuntimeClasspath(c, nil)) {
+		return nil, nil
+	}
+	f, err := javacDaemonWarmupArgsShape(c, cp, kapt, true)
+	if err != nil {
+		return nil, err
+	}
+	return []string{f}, nil
+}
+
+func javacDaemonWarmupArgsShape(c *compilerDaemonClient, _ []string, _ string, real bool) (string, error) {
 	dir := c.warmupDir()
 	srcDir := filepath.Join(dir, "src")
 	outDir := filepath.Join(dir, "classes")
@@ -243,10 +319,30 @@ func javacDaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (strin
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
 	}
 	srcPath := filepath.Join(srcDir, "Warmup.java")
-	if err := os.WriteFile(srcPath, []byte(javacDaemonWarmupSource), 0644); err != nil {
+	src := javacDaemonWarmupSource
+	var cp []string
+	if real {
+		cp = warmupRuntimeClasspath(c, nil)
+		if warmupHasRuntime(cp) {
+			src = javacDaemonWarmupRealSource
+			// packaged class: source must sit in its package dir
+			pkgDir := filepath.Join(srcDir, "aixfy", "warmup")
+			if err := os.MkdirAll(pkgDir, 0755); err != nil {
+				return "", fmt.Errorf("cannot create the warmup dir %s: %w", pkgDir, err)
+			}
+			srcPath = filepath.Join(pkgDir, "Warmup.java")
+		} else {
+			cp = nil
+		}
+	}
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
 		return "", fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
 	}
-	argsFile := filepath.Join(dir, "javac.args")
+	argsName := "javac.args"
+	if real {
+		argsName = "javac-real.args"
+	}
+	argsFile := filepath.Join(dir, argsName)
 	// The default language level (java 1.8 flags — see
 	// javaLangArgs): the warmup only loads javac, so the
 	// project's own java_version does not matter here.
@@ -258,8 +354,11 @@ func javacDaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (strin
 		"-d", getShortPath(outDir),
 		"-proc:none",
 		"-nowarn",
-		getShortPath(srcPath),
 	}
+	if len(cp) > 0 {
+		args = append(args, "-cp", strings.Join(shortPaths(cp), getCpSeparator()))
+	}
+	args = append(args, getShortPath(srcPath))
 	if err := writeArgsFile(argsFile, args); err != nil {
 		return "", fmt.Errorf("cannot write the warmup args file %s: %w", argsFile, err)
 	}

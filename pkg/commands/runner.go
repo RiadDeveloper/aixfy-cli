@@ -1163,6 +1163,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// one restart.
 			env, hash := javacDaemonEnvForStart(bc)
 			client := newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, env, hash)
+			// An explicit start (the app's prewarm) also runs
+			// the realistic extra warmup; a build's in-process
+			// background starter does not (see
+			// javacDaemonWarmupExtraArgs).
+			client.deepWarmup = true
 			started, _, err := client.start(nil, "")
 			if err != nil {
 				if started {

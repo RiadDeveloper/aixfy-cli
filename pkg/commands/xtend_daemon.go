@@ -75,7 +75,8 @@ var xtendDaemonTool = compilerDaemonTool{
 	TempDir: func(fs *services.FileService) (string, error) {
 		return xtendTempDir(fs)
 	},
-	WarmupArgs: xtendDaemonWarmupArgs,
+	WarmupArgs:      xtendDaemonWarmupArgs,
+	WarmupExtraArgs: xtendDaemonWarmupExtraArgs,
 }
 
 func newXtendDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, driverJar string) *xtendDaemonClient {
@@ -118,7 +119,57 @@ const xtendDaemonWarmupSource = `class Warmup {
 // caller — LibService.XtendRuntimeJars for `xtend-daemon start`);
 // the second argument is unused (only Kotlin has a kapt
 // classpath).
-func xtendDaemonWarmupArgs(c *compilerDaemonClient, classpath []string, _ string) (string, error) {
+// xtendDaemonWarmupRealSource is the realistic extra warmup's
+// component-shaped source (see daemon_warmup.go): a
+// DesignerComponent extending AndroidNonvisibleComponent with
+// SimpleFunctions and an Xtend list literal, so the engine loads
+// the MIT hierarchy and the xbase runtime the trivial warmup
+// only grazes.
+const xtendDaemonWarmupRealSource = `package aixfy.warmup
+
+import com.google.appinventor.components.annotations.DesignerComponent
+import com.google.appinventor.components.annotations.SimpleFunction
+import com.google.appinventor.components.runtime.AndroidNonvisibleComponent
+import com.google.appinventor.components.runtime.ComponentContainer
+
+@DesignerComponent(version=1, description="warmup", iconName="icon.png")
+class Warmup extends AndroidNonvisibleComponent {
+  new(ComponentContainer container) {
+    super(container.$form())
+  }
+
+  @SimpleFunction(description="warmup")
+  def String greet(String name) {
+    val items = #["one", "two", "three"]
+    return "Hello, " + name + items.size
+  }
+
+  @SimpleFunction(description="warmup")
+  def int add(int a, int b) {
+    return a + b
+  }
+}
+`
+
+func xtendDaemonWarmupArgs(c *compilerDaemonClient, classpath []string, kapt string) (string, error) {
+	return xtendDaemonWarmupArgsShape(c, classpath, kapt, false)
+}
+
+// xtendDaemonWarmupExtraArgs builds the realistic extra warmup
+// (see daemon_warmup.go), sent after the warm marker lands.
+// Skipped (nil, nil) when the runtime jars do not resolve.
+func xtendDaemonWarmupExtraArgs(c *compilerDaemonClient, classpath []string, kapt string) ([]string, error) {
+	if !warmupHasRuntime(warmupRuntimeClasspath(c, classpath)) {
+		return nil, nil
+	}
+	f, err := xtendDaemonWarmupArgsShape(c, classpath, kapt, true)
+	if err != nil {
+		return nil, err
+	}
+	return []string{f}, nil
+}
+
+func xtendDaemonWarmupArgsShape(c *compilerDaemonClient, classpath []string, _ string, real bool) (string, error) {
 	dir := c.warmupDir()
 	srcDir := filepath.Join(dir, "src")
 	outDir := filepath.Join(dir, "classes")
@@ -129,10 +180,21 @@ func xtendDaemonWarmupArgs(c *compilerDaemonClient, classpath []string, _ string
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
 	}
 	srcPath := filepath.Join(srcDir, "Warmup.xtend")
-	if err := os.WriteFile(srcPath, []byte(xtendDaemonWarmupSource), 0644); err != nil {
+	src := xtendDaemonWarmupSource
+	if real {
+		classpath = warmupRuntimeClasspath(c, classpath)
+		if warmupHasRuntime(classpath) {
+			src = xtendDaemonWarmupRealSource
+		}
+	}
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
 		return "", fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
 	}
-	argsFile := filepath.Join(dir, "xtendc.args")
+	argsName := "xtendc.args"
+	if real {
+		argsName = "xtendc-real.args"
+	}
+	argsFile := filepath.Join(dir, argsName)
 	args := []string{
 		"--cp", strings.Join(shortPaths(classpath), getCpSeparator()),
 		"--encoding", "UTF-8",

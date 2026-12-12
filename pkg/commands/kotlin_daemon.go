@@ -92,7 +92,8 @@ var kotlinDaemonTool = compilerDaemonTool{
 	TempDir: func(fs *services.FileService) (string, error) {
 		return kotlinTempDir(fs)
 	},
-	WarmupArgs: kotlinDaemonWarmupArgs,
+	WarmupArgs:      kotlinDaemonWarmupArgs,
+	WarmupExtraArgs: kotlinDaemonWarmupExtraArgs,
 }
 
 func newKotlinDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, aixfycJar string) *kotlinDaemonClient {
@@ -119,12 +120,59 @@ func kotlinDaemonLogPath(fs *services.FileService) string {
 // compiler frontend + backend without doing real work.
 const kotlinDaemonWarmupSource = "class Warmup\n"
 
+// kotlinDaemonWarmupRealSource is the realistic extra warmup's
+// component-shaped source (see daemon_warmup.go): the same shape
+// a real Kotlin extension compiles — DesignerComponent, a
+// SimpleFunction over YailList, a SimpleProperty — so kapt's
+// stubs pass and the frontend load the MIT annotation/runtime
+// hierarchy the trivial warmup never touches.
+const kotlinDaemonWarmupRealSource = `package aixfy.warmup
+
+import com.google.appinventor.components.annotations.DesignerComponent
+import com.google.appinventor.components.annotations.SimpleFunction
+import com.google.appinventor.components.annotations.SimpleProperty
+import com.google.appinventor.components.runtime.AndroidNonvisibleComponent
+import com.google.appinventor.components.runtime.ComponentContainer
+import com.google.appinventor.components.runtime.util.YailList
+
+@DesignerComponent(version = 1, description = "warmup", iconName = "icon.png")
+class Warmup(container: ComponentContainer) : AndroidNonvisibleComponent(container.` + "`$form`" + `()) {
+    @SimpleFunction(description = "warmup")
+    fun SumAll(listOfInts: YailList): Int {
+        return listOfInts.sumOf { it.toString().toIntOrNull() ?: 0 }
+    }
+
+    @SimpleProperty(description = "warmup")
+    fun Greeting(): String = "Hello"
+}
+`
+
 // kotlinDaemonWarmupArgs builds the Kotlin warmup compile: the
 // trivial source plus the args file the daemon compiles, under
 // the daemon's warmup dir. classpath is the warmup compile's
 // classpath (the Kotlin stdlib) and kaptClasspath the processor
 // jar — resolved by the caller, like the real build's.
 func kotlinDaemonWarmupArgs(c *compilerDaemonClient, classpath []string, kaptClasspath string) (string, error) {
+	return kotlinDaemonWarmupArgsShape(c, classpath, kaptClasspath, false)
+}
+
+// kotlinDaemonWarmupExtraArgs builds the realistic extra warmup
+// (see daemon_warmup.go), sent after the warm marker lands.
+// Skipped (nil, nil) when the runtime jars do not resolve — the
+// daemon stays trivially warm and the first real compile pays
+// the indexing, exactly as before this extra existed.
+func kotlinDaemonWarmupExtraArgs(c *compilerDaemonClient, classpath []string, kaptClasspath string) ([]string, error) {
+	if !warmupHasRuntime(warmupRuntimeClasspath(c, classpath)) {
+		return nil, nil
+	}
+	f, err := kotlinDaemonWarmupArgsShape(c, classpath, kaptClasspath, true)
+	if err != nil {
+		return nil, err
+	}
+	return []string{f}, nil
+}
+
+func kotlinDaemonWarmupArgsShape(c *compilerDaemonClient, classpath []string, kaptClasspath string, real bool) (string, error) {
 	dir := c.warmupDir()
 	if err := os.MkdirAll(filepath.Join(dir, "classes"), 0755); err != nil {
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
@@ -133,10 +181,24 @@ func kotlinDaemonWarmupArgs(c *compilerDaemonClient, classpath []string, kaptCla
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
 	}
 	srcPath := filepath.Join(dir, "Warmup.kt")
-	if err := os.WriteFile(srcPath, []byte(kotlinDaemonWarmupSource), 0644); err != nil {
+	src := kotlinDaemonWarmupSource
+	if real {
+		classpath = warmupRuntimeClasspath(c, classpath)
+		if warmupHasRuntime(classpath) {
+			src = kotlinDaemonWarmupRealSource
+		}
+	}
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
 		return "", fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
 	}
-	argsFile := filepath.Join(dir, "kotlinc.args")
+	// The realistic extra gets its own args file: it is built
+	// while the trivial warmup's file may still be the one a
+	// queued request names, and the two must never alias.
+	argsName := "kotlinc.args"
+	if real {
+		argsName = "kotlinc-real.args"
+	}
+	argsFile := filepath.Join(dir, argsName)
 	args := []string{
 		"--out", getShortPath(filepath.Join(dir, "classes")),
 		"--cp", strings.Join(shortPaths(classpath), getCpSeparator()),
