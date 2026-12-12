@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -14,63 +15,96 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Warms the CLI's compiler daemons in the background so the first
- * build of a session does not pay five cold JVM starts.
+ * build of a session does not pay cold JVM starts.
  *
  * <p>The CLI side already owns the daemons: {@code aixfy
  * <tool>-daemon start} is idempotent (already warm is a ~0.1s
- * no-op), a daemon a build needs starts itself on first use, any
+ * no-op), a build uses a daemon only when it is already warm and
+ * compiles cold otherwise (never queueing behind a warmup), any
  * daemon failure falls back to a cold spawn, and every daemon
  * exits by itself after 600s idle (25-compile / 30-minute caps
  * too). This class is only the app-side lifecycle wiring for that
- * contract:</p>
+ * contract. Which daemons a project needs is decided by
+ * {@link PrewarmPlan} (language-aware, mirroring the CLI).</p>
  *
  * <ul>
- *   <li>App launch / return to foreground: Kotlin, Xtend, D8 and
- *       R8 start one by one on a single background worker — never
- *       all at once, so five JVMs never spike RAM/CPU together
- *       and the UI / project list never wait on them. Only once
- *       the install tree is ready ({@link TermuxSetup#isReady});
- *       on a first install MainActivity calls
- *       {@link #onSetupReady} when setup finishes instead.</li>
- *   <li>Project open: the javac daemon starts with the project
- *       folder as its working directory (its fingerprint carries
- *       the project env, so it cannot warm at app launch).
- *       Opening a different project re-runs start there; the CLI
- *       stops and replaces the previous project's daemon itself.
- *       A queued javac start jumps ahead of any launch starts
- *       still waiting — the project the user just opened is the
- *       one about to build.</li>
- *   <li>App exit: all five stop. Android has no app-exit
- *       callback, so exit is "the last started activity stopped
- *       while finishing" (the user backed out of the home
- *       screen). Backgrounding — Home, recents, a permission or
- *       folder-picker trip — stops nothing; returning to the
- *       foreground re-warms only when the last warm-up is older
- *       than {@link #REWARM_WINDOW_MS}, so brief trips away cost
- *       no CLI spawns and a long absence (past the daemons' idle
- *       exit) still comes back warm. A swipe-away from recents
- *       or a process kill runs no callback at all: the detached
- *       daemon JVMs then live on until their 600s idle exit,
- *       which is the backstop for exactly that case.
+ *   <li>App launch / return to foreground: a minimal set warms
+ *       in parallel — the last-used language daemon(s) (recorded
+ *       on every project open, so the common case is warm before
+ *       the user even picks the project), R8 and D8. The other
+ *       language daemon stays cold until its project opens: one
+ *       language JVM resident, not both. Only once the install
+ *       tree is ready ({@link TermuxSetup#isReady}); on a first
+ *       install MainActivity calls {@link #onSetupReady} when
+ *       setup finishes instead.</li>
+ *   <li>Project open (editor, or a terminal opened for it by
+ *       hand): the project's needed set warms in parallel —
+ *       Xtend project: xtend+javac+r8+d8; Kotlin:
+ *       kotlin+javac+r8+d8; Java: javac+d8 (+r8 when
+ *       configured); mixed: both language daemons. The javac
+ *       daemon starts with the project folder as its working
+ *       directory (its fingerprint carries the project env);
+ *       opening a different project re-runs start there and the
+ *       CLI replaces the previous project's daemon itself.
+ *       Queued starts for a language the new project does not
+ *       need are dropped, so a non-needed daemon never blocks
+ *       or contends with the needed ones; one already running
+ *       is left to finish (cancelling it safely is not
+ *       possible — see below).</li>
+ *   <li>Parallel starts: a bounded pool of normal-priority
+ *       workers, spawns staggered {@link #STAGGER_MS} apart so
+ *       five JVMs never fork in the same instant, but no start
+ *       waits for another's warmup to finish. Normal priority
+ *       matters: child JVMs inherit the forking thread's
+ *       scheduling priority, and the old single MIN_PRIORITY
+ *       worker starved every daemon it spawned.</li>
+ *   <li>Build pause: while a build runs, no NEW prewarm start
+ *       launches (it would contend with the build's cold
+ *       compiles); queued starts fire when the build ends.
+ *       Already-running warmups are never cancelled for a build
+ *       — destroying the start CLI process does not reliably
+ *       stop the daemon JVM behind it, and the CLI's own locks
+ *       make the overlap safe, just contended. The build signal
+ *       is the foreground build service (editor Build button)
+ *       plus a terminal flag for typed {@code build}/{@code
+ *       check} commands, which never start that service.</li>
+ *   <li>App exit: all five stop, in parallel. Android has no
+ *       app-exit callback, so exit is "the last started activity
+ *       stopped while finishing" (the user backed out of the
+ *       home screen). Backgrounding — Home, recents, a
+ *       permission or folder-picker trip — stops nothing;
+ *       returning to the foreground re-warms only daemons whose
+ *       last warm-up is older than {@link #REWARM_WINDOW_MS},
+ *       so brief trips away cost no CLI spawns and a long
+ *       absence (past the daemons' idle exit) still comes back
+ *       warm. A swipe-away from recents or a process kill runs
+ *       no callback at all: the detached daemon JVMs then live
+ *       on until their 600s idle exit, which is the backstop
+ *       for exactly that case.
  *       {@link ComponentCallbacks2#TRIM_MEMORY_COMPLETE} (the
  *       system is about to kill background processes for RAM)
  *       also stops them; the next foreground re-warms.</li>
  * </ul>
  *
- * <p>Failure safety: every start/stop runs on the worker thread
- * with its output drained and a hard timeout, failures are logged
- * and forgotten — never a Toast, never a crash, never a blocked
- * UI. A build whose daemon is missing or cold still succeeds;
- * it just pays the cold start the daemon would have saved.
- * Stops are skipped while a build service is running, so an exit
- * or trim can never kill a daemon out from under a build (the
- * idle exit collects them later instead).</p>
+ * <p>Failure safety: every start/stop runs on a pool worker with
+ * its output drained and a hard timeout, failures are logged and
+ * forgotten — never a Toast, never a crash, never a blocked UI.
+ * A build whose daemon is missing or cold still succeeds; it
+ * just pays the cold start the daemon would have saved. Stops
+ * are skipped while a build is running, so an exit or trim can
+ * never kill a daemon out from under a build (the idle exit
+ * collects them later instead).</p>
  *
  * <p>{@code AIXFY_NO_DAEMON=1} (and a per-tool
  * {@code AIXFY_<TOOL>_DAEMON=0}) in the app process environment
@@ -85,9 +119,9 @@ final class DaemonPrewarm {
     private static final String TAG = "DaemonPrewarm";
 
     /**
-     * How long a completed warm-up counts as fresh. Returning to
-     * the foreground inside this window spawns nothing; past it,
-     * start runs again (idempotent, and the daemons may have
+     * How long a completed warm-up counts as fresh. A trigger
+     * inside this window spawns nothing for that daemon; past
+     * it, start runs again (idempotent, and the daemon may have
      * idle-exited at 600s while the app was away).
      */
     private static final long REWARM_WINDOW_MS = 5 * 60 * 1000L;
@@ -103,6 +137,48 @@ final class DaemonPrewarm {
     /** Hard cap on one {@code <tool>-daemon stop} CLI run. */
     private static final long STOP_TIMEOUT_MS = 30 * 1000L;
 
+    /** Pool size: one worker per daemon, all five can start at once. */
+    private static final int POOL_SIZE = 5;
+
+    /**
+     * Delay between spawns inside one batch. Enough to spread
+     * the fork/class-loading spike, far too short to serialise
+     * warmups (the slowest, Kotlin, takes ~14s in the sandbox).
+     */
+    private static final long STAGGER_MS = 400L;
+
+    /**
+     * A project planned this recently is not re-scanned (editor
+     * onCreate + onResume fire back to back). Past it, a resume
+     * re-plans, so a first .kt/.xtend file added while editing
+     * still warms its daemon.
+     */
+    private static final long PLAN_RECENT_MS = 15 * 1000L;
+
+    /**
+     * Build-pause safety cap: if the build signal stays on this
+     * long (a stuck service, a killed terminal), queued starts
+     * run anyway instead of starving for the whole session.
+     */
+    private static final long BUILD_PAUSE_CAP_MS = 15 * 60 * 1000L;
+
+    /**
+     * How long a typed terminal build holds the build flag
+     * without an explicit clear (the clear normally lands on
+     * command exit; this only bounds a lost clear).
+     */
+    private static final long TERMINAL_BUILD_FLAG_MS = 20 * 60 * 1000L;
+
+    /**
+     * A queued stop waits this long for running starts to die
+     * before running anyway (the CLI's per-daemon locks make
+     * the overlap safe; this just avoids the contention).
+     */
+    private static final long STOP_WAIT_STARTS_MS = 10 * 1000L;
+
+    /** Last-used languages ("kotlin", "xtend", "java", comma-joined). */
+    private static final String PREF_LAST_LANGUAGES = "prewarm_last_languages";
+
     /** One daemon the app can start/stop through the CLI. */
     private static final class Daemon {
         final String command; // e.g. "kotlin-daemon"
@@ -114,41 +190,51 @@ final class DaemonPrewarm {
         }
     }
 
-    /** Warmed at app launch, in this order, one at a time. */
-    private static final Daemon[] LAUNCH_DAEMONS = {
-            new Daemon("kotlin-daemon", "AIXFY_KOTLIN_DAEMON"),
-            new Daemon("xtend-daemon", "AIXFY_XTEND_DAEMON"),
-            new Daemon("d8-daemon", "AIXFY_D8_DAEMON"),
-            new Daemon("r8-daemon", "AIXFY_R8_DAEMON"),
-    };
+    private static final Map<String, Daemon> DAEMONS = new HashMap<>();
 
-    private static final Daemon JAVAC_DAEMON =
-            new Daemon("javac-daemon", "AIXFY_JAVAC_DAEMON");
+    static {
+        DAEMONS.put(PrewarmPlan.KOTLIN,
+                new Daemon(PrewarmPlan.KOTLIN, "AIXFY_KOTLIN_DAEMON"));
+        DAEMONS.put(PrewarmPlan.XTEND,
+                new Daemon(PrewarmPlan.XTEND, "AIXFY_XTEND_DAEMON"));
+        DAEMONS.put(PrewarmPlan.JAVAC,
+                new Daemon(PrewarmPlan.JAVAC, "AIXFY_JAVAC_DAEMON"));
+        DAEMONS.put(PrewarmPlan.D8,
+                new Daemon(PrewarmPlan.D8, "AIXFY_D8_DAEMON"));
+        DAEMONS.put(PrewarmPlan.R8,
+                new Daemon(PrewarmPlan.R8, "AIXFY_R8_DAEMON"));
+    }
 
     /** Every daemon, for the exit/trim stop. */
     private static final Daemon[] ALL_DAEMONS = {
-            LAUNCH_DAEMONS[0], LAUNCH_DAEMONS[1], JAVAC_DAEMON,
-            LAUNCH_DAEMONS[2], LAUNCH_DAEMONS[3],
+            DAEMONS.get(PrewarmPlan.KOTLIN), DAEMONS.get(PrewarmPlan.XTEND),
+            DAEMONS.get(PrewarmPlan.JAVAC), DAEMONS.get(PrewarmPlan.D8),
+            DAEMONS.get(PrewarmPlan.R8),
     };
 
-    /** Config file names the CLI recognises, in its own order. */
-    private static final String[] CONFIG_NAMES = {
-            "aixfy.yml", "aixfy.yaml", "AIXFY.yml", "AIXFY.yaml",
-    };
-
-    private enum Kind { START_LAUNCH, START_JAVAC, STOP_ALL }
+    private enum Kind { PLAN_PROJECT, START, STOP_ALL }
 
     private static final class Task {
         final Kind kind;
-        final Daemon daemon;      // null for STOP_ALL
-        final File workDir;       // project dir for START_JAVAC
+        final Daemon daemon;      // START only
+        final File workDir;       // project dir (PLAN, javac START)
         final int epoch;          // stale after a stop is queued
+        final long notBeforeMs;   // stagger gate (START only)
 
-        Task(Kind kind, Daemon daemon, File workDir, int epoch) {
+        Task(Kind kind, Daemon daemon, File workDir, int epoch, long notBeforeMs) {
             this.kind = kind;
             this.daemon = daemon;
             this.workDir = workDir;
             this.epoch = epoch;
+            this.notBeforeMs = notBeforeMs;
+        }
+
+        /** Dedupe key: per daemon, per project for javac. */
+        String startKey() {
+            if (daemon.command.equals(PrewarmPlan.JAVAC) && workDir != null) {
+                return daemon.command + "@" + workDir.getAbsolutePath();
+            }
+            return daemon.command;
         }
     }
 
@@ -156,26 +242,39 @@ final class DaemonPrewarm {
     private static final ArrayDeque<Task> QUEUE = new ArrayDeque<>();
 
     private static Context appContext;
-    private static Thread worker;
+    private static boolean poolStarted;
     private static int startedCount;
     private static boolean foreground;
     private static int epoch;
 
-    /** Launch starts queued or running (dedupe + warm marking). */
-    private static int pendingLaunch;
-    private static boolean launchFailed;
-    private static long launchWarmAtMs;
-
-    /** Javac project queued/running, and the last warm one. */
-    private static String javacPendingPath;
+    /** Start keys queued or running (dedupe). */
+    private static final Set<String> pendingStarts = new HashSet<>();
+    /** Daemon command -> last successful warm-up (javac excluded). */
+    private static final Map<String, Long> warmAtMs = new HashMap<>();
+    /** Javac project last warmed, and when. */
     private static String javacWarmPath;
     private static long javacWarmAtMs;
 
-    private static boolean stopPending;
+    /** Project path with a plan queued/running, and recent plans. */
+    private static String planPendingPath;
+    private static final Map<String, Long> recentPlans = new HashMap<>();
 
-    /** The CLI process the worker is waiting on, if any. */
-    private static volatile Process currentProcess;
-    private static volatile boolean currentIsStart;
+    private enum StopState { NONE, QUEUED, RUNNING }
+
+    private static StopState stopState = StopState.NONE;
+    private static long stopQueuedAtMs;
+    private static int runningStarts;
+    /** When queued starts first paused for a running build. */
+    private static long buildPauseSinceMs;
+    /** Last START pickup, for the global stagger gate. */
+    private static long lastStartPickMs;
+    private static boolean buildPauseCapLogged;
+
+    /** Start CLI processes currently running (destroyed on stop). */
+    private static final Set<Process> runningStartProcesses = new HashSet<>();
+
+    /** Typed terminal build flag expiry (0 = no typed build). */
+    private static volatile long terminalBuildUntilMs;
 
     private DaemonPrewarm() {
     }
@@ -290,106 +389,164 @@ final class DaemonPrewarm {
 
     /**
      * A project was opened (editor, or a terminal opened for it
-     * by hand): warm the javac daemon inside that project.
-     * Re-opening the same project inside the re-warm window, or
-     * while its start is already queued/running, spawns nothing.
+     * by hand): plan its needed set on a pool worker (the source
+     * scan never runs on the UI thread) and warm those daemons
+     * in parallel. Re-opening inside the recent-plan window, or
+     * while its plan is already queued/running, spawns nothing;
+     * per-daemon re-warm windows dedupe the starts themselves.
      */
-    static void warmJavac(Context context, File projectDir) {
+    static void warmForProject(Context context, File projectDir) {
         if (projectDir == null) {
             return;
         }
         synchronized (LOCK) {
             rememberContextLocked(context);
             String path = projectDir.getAbsolutePath();
-            long now = System.currentTimeMillis();
-            if (path.equals(javacPendingPath)) {
+            if (path.equals(planPendingPath)) {
                 return;
             }
-            if (path.equals(javacWarmPath)
-                    && now - javacWarmAtMs < REWARM_WINDOW_MS) {
+            Long plannedAt = recentPlans.get(path);
+            if (plannedAt != null
+                    && System.currentTimeMillis() - plannedAt < PLAN_RECENT_MS) {
                 return;
             }
-            // A different project supersedes a queued (not yet
-            // running) javac start for the previous one.
-            removeQueuedLocked(Kind.START_JAVAC);
-            javacPendingPath = path;
-            // Front of the queue: ahead of launch starts still
-            // waiting, behind whatever is already running.
-            QUEUE.addFirst(new Task(Kind.START_JAVAC, JAVAC_DAEMON,
-                    projectDir, epoch));
-            ensureWorkerLocked();
+            planPendingPath = path;
+            QUEUE.addLast(new Task(Kind.PLAN_PROJECT, null, projectDir, epoch, 0));
+            ensurePoolLocked();
             LOCK.notifyAll();
         }
     }
 
+    /**
+     * A typed terminal build/check started or ended. Typed
+     * builds never start the foreground build service (only the
+     * editor Build button does), so the terminal reports them
+     * here: prewarm starts pause while one runs, and an exit /
+     * trim stop leaves its daemons alone. The flag self-expires
+     * so a lost clear cannot pause warming for the session.
+     */
+    static void setTerminalBuildRunning(boolean running) {
+        terminalBuildUntilMs = running
+                ? System.currentTimeMillis() + TERMINAL_BUILD_FLAG_MS : 0;
+        synchronized (LOCK) {
+            LOCK.notifyAll();
+        }
+    }
+
+    /** True while any build signal is on (service or typed). */
+    private static boolean buildRunning() {
+        return AixfyBuildService.isRunning()
+                || System.currentTimeMillis() < terminalBuildUntilMs;
+    }
+
     private static void maybeQueueLaunchLocked() {
-        if (appContext == null || pendingLaunch > 0) {
+        if (appContext == null) {
             return;
         }
+        List<String> commands =
+                PrewarmPlan.launchDaemons(readLastLanguagesLocked());
+        if (queueStartsLocked(commands, null)) {
+            Log.i(TAG, "Launch prewarm: " + commands);
+        }
+    }
+
+    /**
+     * Queues one batch of starts with the stagger spread across
+     * the starts actually queued (deduped / still-fresh daemons
+     * consume no slot). {@code projectDir} is the javac working
+     * directory, null at launch (no javac in the launch set).
+     * Returns true when anything was queued.
+     */
+    private static boolean queueStartsLocked(List<String> commands, File projectDir) {
         long now = System.currentTimeMillis();
-        if (launchWarmAtMs != 0 && now - launchWarmAtMs < REWARM_WINDOW_MS) {
-            return;
+        int slot = 0;
+        for (String command : commands) {
+            Daemon daemon = DAEMONS.get(command);
+            if (daemon == null) {
+                continue;
+            }
+            File workDir = command.equals(PrewarmPlan.JAVAC) ? projectDir : null;
+            Task task = new Task(Kind.START, daemon, workDir, epoch,
+                    now + slot * STAGGER_MS);
+            if (pendingStarts.contains(task.startKey())) {
+                continue;
+            }
+            if (isFreshLocked(command, workDir, now)) {
+                continue;
+            }
+            pendingStarts.add(task.startKey());
+            QUEUE.addLast(task);
+            slot++;
         }
-        launchFailed = false;
-        for (Daemon daemon : LAUNCH_DAEMONS) {
-            QUEUE.addLast(new Task(Kind.START_LAUNCH, daemon, null, epoch));
-            pendingLaunch++;
+        if (slot > 0) {
+            ensurePoolLocked();
+            LOCK.notifyAll();
         }
-        ensureWorkerLocked();
-        LOCK.notifyAll();
+        return slot > 0;
+    }
+
+    /** True when this daemon warmed inside the re-warm window. */
+    private static boolean isFreshLocked(String command, File workDir, long now) {
+        if (command.equals(PrewarmPlan.JAVAC)) {
+            return workDir != null
+                    && workDir.getAbsolutePath().equals(javacWarmPath)
+                    && now - javacWarmAtMs < REWARM_WINDOW_MS;
+        }
+        Long warmAt = warmAtMs.get(command);
+        return warmAt != null && now - warmAt < REWARM_WINDOW_MS;
     }
 
     private static void queueStopAllLocked(String reason) {
-        // Nothing queued may start after this stop, and a start
-        // already running is cut short so the stops are not stuck
-        // behind a multi-minute warmup. Destroying the start CLI
-        // process is safe either way: if its daemon JVM already
-        // spawned, the stop below stops it; if not, nothing runs.
-        // This clearing happens even when a stop is already
-        // pending: starts queued behind that stop (the user came
-        // back, then left again) must not survive this exit.
+        // Nothing queued may start after this stop, and starts
+        // already running are cut short so the stops are not
+        // stuck behind multi-minute warmups. Destroying a start
+        // CLI process is safe either way: if its daemon JVM
+        // already spawned, the stop below stops it; if not,
+        // nothing runs. This clearing happens even when a stop
+        // is already pending: starts queued behind that stop
+        // (the user came back, then left again) must not survive
+        // this exit.
         epoch++;
-        removeQueuedLocked(Kind.START_LAUNCH);
-        removeQueuedLocked(Kind.START_JAVAC);
-        pendingLaunch = 0;
-        javacPendingPath = null;
-        if (stopPending) {
-            return;
+        Iterator<Task> it = QUEUE.iterator();
+        while (it.hasNext()) {
+            Task task = it.next();
+            if (task.kind != Kind.STOP_ALL) {
+                it.remove();
+                if (task.kind == Kind.START) {
+                    pendingStarts.remove(task.startKey());
+                }
+            }
         }
-        stopPending = true;
-        QUEUE.addFirst(new Task(Kind.STOP_ALL, null, null, epoch));
-        Process proc = currentProcess;
-        if (proc != null && currentIsStart) {
+        planPendingPath = null;
+        for (Process proc : runningStartProcesses) {
             proc.destroy();
         }
+        if (stopState != StopState.NONE) {
+            return;
+        }
+        stopState = StopState.QUEUED;
+        stopQueuedAtMs = System.currentTimeMillis();
+        QUEUE.addFirst(new Task(Kind.STOP_ALL, null, null, epoch, 0));
         Log.i(TAG, "Stopping compiler daemons (" + reason + ")");
-        ensureWorkerLocked();
+        ensurePoolLocked();
         LOCK.notifyAll();
     }
 
     private static void cancelPendingStopLocked() {
-        if (!stopPending) {
+        if (stopState != StopState.QUEUED) {
             return;
         }
         // Only a stop still sitting in the queue can be cancelled;
         // one already running finishes, and the starts queued
         // behind it simply run after it.
-        if (removeQueuedLocked(Kind.STOP_ALL)) {
-            stopPending = false;
-        }
-    }
-
-    /** Removes queued tasks of one kind; true when any went. */
-    private static boolean removeQueuedLocked(Kind kind) {
-        boolean removed = false;
         Iterator<Task> it = QUEUE.iterator();
         while (it.hasNext()) {
-            if (it.next().kind == kind) {
+            if (it.next().kind == Kind.STOP_ALL) {
                 it.remove();
-                removed = true;
+                stopState = StopState.NONE;
+                break;
             }
         }
-        return removed;
     }
 
     private static void rememberContextLocked(Context context) {
@@ -399,97 +556,343 @@ final class DaemonPrewarm {
     }
 
     // ------------------------------------------------------------------
-    // Worker: one CLI command at a time, ever
+    // Last-used languages (launch set)
     // ------------------------------------------------------------------
 
-    private static void ensureWorkerLocked() {
-        if (worker != null) {
+    private static Set<String> readLastLanguagesLocked() {
+        Set<String> out = new LinkedHashSet<>();
+        if (appContext == null) {
+            return out;
+        }
+        try {
+            String saved = appContext
+                    .getSharedPreferences(AppSettings.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(PREF_LAST_LANGUAGES, null);
+            if (saved != null) {
+                for (String part : saved.split(",")) {
+                    String language = part.trim();
+                    if (language.equals("kotlin") || language.equals("xtend")) {
+                        out.add(language);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not read last-used languages", t);
+        }
+        return out;
+    }
+
+    private static void saveLastLanguages(Set<String> languages) {
+        Context ctx;
+        synchronized (LOCK) {
+            ctx = appContext;
+        }
+        if (ctx == null) {
             return;
         }
-        worker = new Thread(DaemonPrewarm::workerLoop, "aixfy-daemon-prewarm");
-        worker.setDaemon(true);
-        worker.setPriority(Thread.MIN_PRIORITY);
-        worker.start();
+        try {
+            SharedPreferences.Editor editor = ctx
+                    .getSharedPreferences(AppSettings.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit();
+            editor.putString(PREF_LAST_LANGUAGES, String.join(",", languages));
+            editor.apply();
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not save last-used languages", t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Worker pool: parallel starts, gated pickup
+    // ------------------------------------------------------------------
+
+    private static void ensurePoolLocked() {
+        if (poolStarted) {
+            return;
+        }
+        poolStarted = true;
+        for (int i = 0; i < POOL_SIZE; i++) {
+            Thread worker = new Thread(DaemonPrewarm::workerLoop,
+                    "aixfy-daemon-prewarm-" + i);
+            worker.setDaemon(true);
+            // Normal priority on purpose: the daemon JVMs forked
+            // from these threads inherit their scheduling
+            // priority, and MIN_PRIORITY starved them (the old
+            // sequential worker's flaw). Not foreground priority
+            // either — warming must never compete with the UI.
+            worker.setPriority(Thread.NORM_PRIORITY);
+            worker.start();
+        }
     }
 
     private static void workerLoop() {
+        try {
+            // Fully qualified: android.os.Process would shadow
+            // java.lang.Process, which this class uses heavily.
+            android.os.Process.setThreadPriority(
+                    android.os.Process.THREAD_PRIORITY_DEFAULT);
+        } catch (Throwable ignored) {
+            // Priority is a hint; never let it kill a worker.
+        }
         while (true) {
             Task task;
             synchronized (LOCK) {
-                while (QUEUE.isEmpty()) {
+                task = pickRunnableLocked();
+                while (task == null) {
                     try {
-                        LOCK.wait();
+                        LOCK.wait(waitMsLocked());
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return;
                     }
+                    task = pickRunnableLocked();
                 }
-                task = QUEUE.removeFirst();
             }
             try {
                 runTask(task);
             } catch (Throwable t) {
-                // The worker must survive anything a task throws;
-                // a dead worker would silently end all warming.
+                // A worker must survive anything a task throws;
+                // a dead worker would silently shrink the pool.
                 Log.w(TAG, "Daemon task failed", t);
                 finishTask(task, false);
             }
         }
     }
 
+    /**
+     * Removes and returns the next task allowed to run now, or
+     * null when everything queued is gated: a stop queued or
+     * running gates all starts (they re-warm after it), the
+     * stagger gates early starts, and a running build pauses
+     * new starts (plans still run — they only enqueue). Caller
+     * holds LOCK.
+     */
+    private static Task pickRunnableLocked() {
+        long now = System.currentTimeMillis();
+        if (stopState == StopState.RUNNING) {
+            return null;
+        }
+        if (stopState == StopState.QUEUED) {
+            if (runningStarts > 0
+                    && now - stopQueuedAtMs < STOP_WAIT_STARTS_MS) {
+                return null; // let destroyed starts die first
+            }
+            Task stop = removeFirstOfKindLocked(Kind.STOP_ALL);
+            if (stop != null) {
+                stopState = StopState.RUNNING;
+                return stop;
+            }
+            stopState = StopState.NONE; // queue lost it; move on
+        }
+        boolean build = buildRunning();
+        if (!build) {
+            buildPauseSinceMs = 0;
+            buildPauseCapLogged = false;
+        }
+        Iterator<Task> it = QUEUE.iterator();
+        while (it.hasNext()) {
+            Task task = it.next();
+            if (task.kind == Kind.PLAN_PROJECT) {
+                it.remove();
+                return task;
+            }
+            if (task.kind != Kind.START || task.notBeforeMs > now) {
+                continue;
+            }
+            if (lastStartPickMs != 0 && now - lastStartPickMs < STAGGER_MS) {
+                // Global stagger gate: batches queued during a
+                // build pause (or launch + project batches
+                // overlapping) must not all fork in the same
+                // instant when the gate lifts.
+                continue;
+            }
+            if (build) {
+                if (buildPauseSinceMs == 0) {
+                    buildPauseSinceMs = now;
+                }
+                if (now - buildPauseSinceMs < BUILD_PAUSE_CAP_MS) {
+                    continue; // paused until the build ends
+                }
+                if (!buildPauseCapLogged) {
+                    buildPauseCapLogged = true;
+                    Log.w(TAG, "Build signal on for "
+                            + (BUILD_PAUSE_CAP_MS / 60000)
+                            + "m; resuming prewarm starts anyway");
+                }
+                // Stay past the cap until the build signal ends,
+                // so the whole queue resumes, not one start.
+                buildPauseSinceMs = now - BUILD_PAUSE_CAP_MS;
+            }
+            it.remove();
+            runningStarts++;
+            lastStartPickMs = now;
+            return task;
+        }
+        return null;
+    }
+
+    private static Task removeFirstOfKindLocked(Kind kind) {
+        Iterator<Task> it = QUEUE.iterator();
+        while (it.hasNext()) {
+            Task task = it.next();
+            if (task.kind == kind) {
+                it.remove();
+                return task;
+            }
+        }
+        return null;
+    }
+
+    /** How long a worker may sleep before re-checking gates. */
+    private static long waitMsLocked() {
+        if (QUEUE.isEmpty()) {
+            return 0; // indefinite; every enqueue notifies
+        }
+        long now = System.currentTimeMillis();
+        long wait = 1000; // poll the build signal / stop gates
+        for (Task task : QUEUE) {
+            if (task.kind == Kind.START && task.notBeforeMs > now) {
+                wait = Math.min(wait, Math.max(50, task.notBeforeMs - now));
+            }
+        }
+        if (lastStartPickMs != 0 && now - lastStartPickMs < STAGGER_MS) {
+            wait = Math.min(wait,
+                    Math.max(50, STAGGER_MS - (now - lastStartPickMs)));
+        }
+        return wait;
+    }
+
     private static void runTask(Task task) {
         switch (task.kind) {
-            case START_LAUNCH:
-                finishTask(task, runStart(task, null));
+            case PLAN_PROJECT:
+                finishTask(task, runPlan(task));
                 break;
-            case START_JAVAC:
-                finishTask(task, runStart(task, task.workDir));
+            case START:
+                boolean ok;
+                try {
+                    ok = runStart(task);
+                } finally {
+                    synchronized (LOCK) {
+                        runningStarts--;
+                        LOCK.notifyAll();
+                    }
+                }
+                finishTask(task, ok);
                 break;
             case STOP_ALL:
                 try {
                     runStopAll();
                 } finally {
                     synchronized (LOCK) {
-                        stopPending = false;
+                        stopState = StopState.NONE;
+                        LOCK.notifyAll();
                     }
                 }
                 break;
         }
     }
 
-    /** Bookkeeping after a start task, success or failure. */
+    /** Bookkeeping after a task, success or failure. */
     private static void finishTask(Task task, boolean ok) {
         synchronized (LOCK) {
-            if (task.kind == Kind.START_LAUNCH) {
-                if (pendingLaunch > 0) {
-                    pendingLaunch--;
-                }
-                if (!ok) {
-                    launchFailed = true;
-                }
-                if (pendingLaunch == 0 && !launchFailed
-                        && task.epoch == epoch) {
-                    launchWarmAtMs = System.currentTimeMillis();
-                }
-            } else if (task.kind == Kind.START_JAVAC) {
-                String path = task.workDir.getAbsolutePath();
-                if (path.equals(javacPendingPath)) {
-                    javacPendingPath = null;
-                }
+            if (task.kind == Kind.START) {
+                pendingStarts.remove(task.startKey());
+                // Only a start from the current epoch marks warm:
+                // one cut short by a stop must not suppress the
+                // re-warm after that stop.
                 if (ok && task.epoch == epoch) {
-                    javacWarmPath = path;
-                    javacWarmAtMs = System.currentTimeMillis();
+                    long now = System.currentTimeMillis();
+                    if (task.daemon.command.equals(PrewarmPlan.JAVAC)
+                            && task.workDir != null) {
+                        javacWarmPath = task.workDir.getAbsolutePath();
+                        javacWarmAtMs = now;
+                    } else {
+                        warmAtMs.put(task.daemon.command, now);
+                    }
                 }
+            } else if (task.kind == Kind.PLAN_PROJECT) {
+                String path = task.workDir.getAbsolutePath();
+                if (path.equals(planPendingPath)) {
+                    planPendingPath = null;
+                }
+                if (task.epoch == epoch) {
+                    recentPlans.put(path, System.currentTimeMillis());
+                }
+            }
+            LOCK.notifyAll();
+        }
+    }
+
+    /**
+     * Plans one project open: scan sources + config, record the
+     * last-used languages, drop queued starts this project does
+     * not need, queue the needed set. Runs on a pool worker.
+     */
+    private static boolean runPlan(Task task) {
+        synchronized (LOCK) {
+            if (task.epoch != epoch) {
+                return false; // a stop superseded this plan
+            }
+        }
+        File projectDir = task.workDir;
+        if (!PrewarmPlan.isProjectDir(projectDir)) {
+            // No aixfy.yml: not an extension project (a plain
+            // folder in the editor, the terminal's default dir).
+            // Warming anything for it would guess wrong; the
+            // launch set already covers the common case.
+            return true;
+        }
+        PrewarmPlan.Inputs inputs = PrewarmPlan.scanProject(projectDir);
+        List<String> needed = PrewarmPlan.neededDaemons(inputs);
+        saveLastLanguages(PrewarmPlan.languagesOf(inputs));
+        synchronized (LOCK) {
+            if (task.epoch != epoch) {
+                return false;
+            }
+            pruneQueuedStartsLocked(needed, projectDir);
+            queueStartsLocked(needed, projectDir);
+        }
+        Log.i(TAG, "Project prewarm " + projectDir.getName()
+                + ": " + needed + " " + inputs);
+        return true;
+    }
+
+    /**
+     * Drops queued (not running) starts the opened project does
+     * not need: the other language daemon, and a javac start for
+     * a previous project. A start already running is left alone
+     * — destroying its CLI process does not reliably stop the
+     * daemon JVM behind it, and it finishes warm for its own
+     * project. Caller holds LOCK.
+     */
+    private static void pruneQueuedStartsLocked(List<String> needed, File projectDir) {
+        Iterator<Task> it = QUEUE.iterator();
+        while (it.hasNext()) {
+            Task task = it.next();
+            if (task.kind != Kind.START) {
+                continue;
+            }
+            boolean drop = false;
+            if (task.daemon.command.equals(PrewarmPlan.JAVAC)) {
+                drop = task.workDir == null
+                        || !task.workDir.getAbsolutePath()
+                                .equals(projectDir.getAbsolutePath());
+            } else if (task.daemon.command.equals(PrewarmPlan.KOTLIN)
+                    || task.daemon.command.equals(PrewarmPlan.XTEND)) {
+                drop = !needed.contains(task.daemon.command);
+            }
+            if (drop) {
+                it.remove();
+                pendingStarts.remove(task.startKey());
             }
         }
     }
 
     /**
-     * One {@code <tool>-daemon start}. {@code projectDir} is the
-     * javac working directory, null for the launch daemons (any
-     * directory works; the app files dir always exists).
+     * One {@code <tool>-daemon start}. The javac task carries
+     * the project dir; the others run in the app files dir (any
+     * directory works; it always exists).
      */
-    private static boolean runStart(Task task, File projectDir) {
+    private static boolean runStart(Task task) {
         Context ctx;
         synchronized (LOCK) {
             if (task.epoch != epoch) {
@@ -512,19 +915,16 @@ final class DaemonPrewarm {
                     + " start: setup not ready");
             return false;
         }
-        File workDir = projectDir;
-        if (workDir != null && !isProjectDir(workDir)) {
-            // No aixfy.yml: not an extension project (a plain
-            // folder in the editor, the terminal's default dir).
-            // Warming javac there would fingerprint the wrong env
-            // and the first real build would restart it anyway.
+        File workDir = task.workDir;
+        if (workDir != null && !PrewarmPlan.isProjectDir(workDir)) {
+            // Project folder lost its config since planning.
             return true;
         }
         if (workDir == null) {
             workDir = ctx.getFilesDir();
         }
         return runCli(ctx, new String[]{task.daemon.command, "start"},
-                workDir, START_TIMEOUT_MS, true);
+                workDir, START_TIMEOUT_MS, task);
     }
 
     private static void runStopAll() {
@@ -543,31 +943,48 @@ final class DaemonPrewarm {
             // before an app update idle-exits instead.
             return;
         }
-        if (AixfyBuildService.isRunning()) {
+        if (buildRunning()) {
             // A build is running: never stop its daemons under
             // it. They idle-exit on their own instead.
             Log.i(TAG, "Build running; leaving daemons to idle-exit");
             return;
         }
+        // All five stops in parallel: each is an independent CLI
+        // run against its own daemon lock, and the exit path
+        // should not serialise five timeouts.
+        List<Thread> stoppers = new ArrayList<>();
         for (Daemon daemon : ALL_DAEMONS) {
-            runCli(ctx, new String[]{daemon.command, "stop"},
-                    ctx.getFilesDir(), STOP_TIMEOUT_MS, false);
+            Thread stopper = new Thread(
+                    () -> runCli(ctx, new String[]{daemon.command, "stop"},
+                            ctx.getFilesDir(), STOP_TIMEOUT_MS, null),
+                    "aixfy-daemon-stop-" + daemon.command);
+            stopper.setDaemon(true);
+            stopper.setPriority(Thread.NORM_PRIORITY);
+            stoppers.add(stopper);
+            stopper.start();
+        }
+        for (Thread stopper : stoppers) {
+            joinQuietly(stopper, STOP_TIMEOUT_MS + 5000);
         }
         synchronized (LOCK) {
-            launchWarmAtMs = 0;
+            warmAtMs.clear();
             javacWarmPath = null;
             javacWarmAtMs = 0;
+            recentPlans.clear();
         }
     }
 
     /**
-     * Runs one CLI command to completion on the worker thread:
+     * Runs one CLI command to completion on a worker thread:
      * both output streams drained (a full pipe must never wedge
      * the CLI), a hard timeout, everything logged and swallowed.
-     * Returns true only on exit code 0.
+     * {@code startTask} non-null marks a start: its process is
+     * registered so a stop can destroy it, and re-checked
+     * against the epoch after spawning. Returns true only on
+     * exit code 0.
      */
     private static boolean runCli(Context ctx, String[] args, File workDir,
-                                  long timeoutMs, boolean isStart) {
+                                  long timeoutMs, Task startTask) {
         Process proc;
         try {
             proc = CliBridge.runCli(ctx, args, workDir,
@@ -576,8 +993,14 @@ final class DaemonPrewarm {
             Log.w(TAG, "Could not run aixfy " + args[0] + " " + args[1], t);
             return false;
         }
-        currentProcess = proc;
-        currentIsStart = isStart;
+        if (startTask != null) {
+            synchronized (LOCK) {
+                runningStartProcesses.add(proc);
+                if (startTask.epoch != epoch) {
+                    proc.destroy(); // a stop landed while spawning
+                }
+            }
+        }
         List<String> lastLines = new ArrayList<>();
         Thread outDrain = drainThread(proc.getInputStream(), lastLines);
         Thread errDrain = drainThread(proc.getErrorStream(), lastLines);
@@ -611,10 +1034,13 @@ final class DaemonPrewarm {
             proc.destroy();
             return false;
         } finally {
-            currentProcess = null;
-            currentIsStart = false;
-            joinQuietly(outDrain);
-            joinQuietly(errDrain);
+            if (startTask != null) {
+                synchronized (LOCK) {
+                    runningStartProcesses.remove(proc);
+                }
+            }
+            joinQuietly(outDrain, 2000);
+            joinQuietly(errDrain, 2000);
         }
     }
 
@@ -645,9 +1071,9 @@ final class DaemonPrewarm {
         }
     }
 
-    private static void joinQuietly(Thread thread) {
+    private static void joinQuietly(Thread thread, long timeoutMs) {
         try {
-            thread.join(2000);
+            thread.join(timeoutMs);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -656,18 +1082,6 @@ final class DaemonPrewarm {
     // ------------------------------------------------------------------
     // Small helpers
     // ------------------------------------------------------------------
-
-    private static boolean isProjectDir(File dir) {
-        if (dir == null || !dir.isDirectory()) {
-            return false;
-        }
-        for (String name : CONFIG_NAMES) {
-            if (new File(dir, name).isFile()) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     /**
      * True when the environment opts this daemon out, mirroring

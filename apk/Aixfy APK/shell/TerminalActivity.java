@@ -377,13 +377,14 @@ public class TerminalActivity extends Activity {
         setContentView(root);
 
         // A terminal opened by hand for a project is a project
-        // open that can build: warm the javac daemon inside it
-        // (background, deduped — see DaemonPrewarm). With an
-        // initial command (the editor's Build button) the build
-        // itself starts the daemon on first use, and a parallel
-        // start would only contend with it.
+        // open that can build: warm its needed daemons in
+        // parallel (language-aware, background, deduped — see
+        // DaemonPrewarm / PrewarmPlan). With an initial command
+        // (the editor's Build button) the build itself is about
+        // to run and prewarm starts would only contend with it;
+        // they pause while it runs and warm for the next build.
         if (initialArgs == null || initialArgs.length == 0) {
-            DaemonPrewarm.warmJavac(this, workDir);
+            DaemonPrewarm.warmForProject(this, workDir);
         }
 
         terminalView.setOnCommandListener(new TerminalView.OnCommandListener() {
@@ -548,6 +549,13 @@ public class TerminalActivity extends Activity {
         }
         final String[] effectiveArgs = applySettings(args);
         final boolean isCopy = args[0].equals("copy");
+        if (args[0].equals("build") || args[0].equals("check")) {
+            // Typed builds never start the foreground build
+            // service; tell DaemonPrewarm directly so no new
+            // prewarm start launches against this build.
+            // stopBuildService clears it on every exit path.
+            DaemonPrewarm.setTerminalBuildRunning(true);
+        }
         cancelled = false;
         runOutput.setLength(0);
         runStartedAtMs = System.currentTimeMillis();
@@ -903,6 +911,7 @@ public class TerminalActivity extends Activity {
      * for non-build commands, which never start it.
      */
     private void stopBuildService() {
+        DaemonPrewarm.setTerminalBuildRunning(false);
         try {
             AixfyBuildService.stop(TerminalActivity.this);
         } catch (Exception e) {
