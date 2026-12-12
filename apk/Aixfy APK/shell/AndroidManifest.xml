@@ -43,7 +43,11 @@
          same opt-out in-process from the jvm-runner (mallopt),
          since this flag only reaches the zygote-spawned app
          process. Ignored on API < 31. -->
+    <!-- android:name: AixfyApplication registers the daemon
+         pre-warm lifecycle tracking (DaemonPrewarm) before the
+         first activity starts. -->
     <application
+        android:name=".AixfyApplication"
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"

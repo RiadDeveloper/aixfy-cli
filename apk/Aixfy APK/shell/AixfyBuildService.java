@@ -32,6 +32,18 @@ public class AixfyBuildService extends Service {
 
     private static final int NOTIFICATION_ID = 1001;
 
+    /** True while the service (and so a build) is up. */
+    private static volatile boolean running;
+
+    /**
+     * Whether a build is running under this service. Read by
+     * DaemonPrewarm: an app-exit / memory-trim daemon stop must
+     * never kill a daemon out from under a running build.
+     */
+    static boolean isRunning() {
+        return running;
+    }
+
     /** Start the foreground service for a build of the named project. */
     public static void start(Context context, String projectName) {
         Intent intent = new Intent(context, AixfyBuildService.class);
@@ -51,6 +63,7 @@ public class AixfyBuildService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        running = true;
         createChannel();
     }
 
@@ -67,6 +80,7 @@ public class AixfyBuildService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
         stopForeground(true);
         super.onDestroy();
     }

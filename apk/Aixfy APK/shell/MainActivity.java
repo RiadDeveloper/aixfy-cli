@@ -163,6 +163,11 @@ public class MainActivity extends Activity {
             try {
                 TermuxSetup.setupIfNeeded(MainActivity.this,
                         line -> Log.i("MainActivity", "termux: " + line));
+                // Install tree ready: warm the compiler daemons in
+                // the background (first install / update path; on a
+                // normal launch the foreground trigger in
+                // DaemonPrewarm already queued this and it dedupes).
+                DaemonPrewarm.onSetupReady(MainActivity.this);
             } catch (IOException e) {
                 Log.w("MainActivity", "Termux setup failed", e);
                 String reason = TermuxSetup.setupFailureReason(MainActivity.this);

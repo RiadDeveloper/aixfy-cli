@@ -376,6 +376,16 @@ public class TerminalActivity extends Activity {
 
         setContentView(root);
 
+        // A terminal opened by hand for a project is a project
+        // open that can build: warm the javac daemon inside it
+        // (background, deduped — see DaemonPrewarm). With an
+        // initial command (the editor's Build button) the build
+        // itself starts the daemon on first use, and a parallel
+        // start would only contend with it.
+        if (initialArgs == null || initialArgs.length == 0) {
+            DaemonPrewarm.warmJavac(this, workDir);
+        }
+
         terminalView.setOnCommandListener(new TerminalView.OnCommandListener() {
             @Override
             public void onCommand(String line) {

@@ -209,6 +209,9 @@ public class EditorActivity extends Activity {
         // of a crash. finish() during onCreate never shows the editor.
         try {
             onCreateBody();
+            // Project open: warm the javac daemon inside this
+            // project (background, deduped — see DaemonPrewarm).
+            DaemonPrewarm.warmJavac(this, projectDir);
         } catch (Throwable t) {
             CrashLog.log(this, t);
             if (!(t instanceof MissingViewException)) {
@@ -334,6 +337,12 @@ public class EditorActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Back in the editor after a long absence the javac
+        // daemon may have idle-exited; re-warm it (deduped to a
+        // no-op inside DaemonPrewarm's re-warm window).
+        if (projectDir != null) {
+            DaemonPrewarm.warmJavac(this, projectDir);
+        }
         AppSettings.recreateIfThemeChanged(this, themeAtCreate);
         applyEditorSettings();
         if (autosave != null) {
