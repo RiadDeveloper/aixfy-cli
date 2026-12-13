@@ -49,5 +49,8 @@ fun main(rawArgs: Array<String>) {
         System.err.println("error No source files or directories specified (use --src <path> or positional args)")
         exitProcess(1)
     }
-    exitProcess(AixfyXtendDriver.run(args))
+    // ENGINE_FAILURE is the daemon's cold-fallback signal; on
+    // the cold path it is simply a failed compile, exit 1.
+    val code = AixfyXtendDriver.run(args)
+    exitProcess(if (code == AixfyXtendDriver.ENGINE_FAILURE) 1 else code)
 }

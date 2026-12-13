@@ -82,6 +82,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"aixfy/pkg/config"
@@ -202,25 +203,53 @@ func (bc *BuildCommand) claimDaemonStart(tool string) bool {
 	return true
 }
 
+// claimDaemonRetirementStart records a retirement-replacement
+// start for tool, separately from claimDaemonStart: a daemon
+// that retires mid-build needs its replacement even when this
+// build already claimed (and finished) a background start for
+// the tool — otherwise the next build pays the retirement cap
+// as a cold build, which is what the retiring signal exists
+// to prevent.
+func (bc *BuildCommand) claimDaemonRetirementStart(tool string) bool {
+	bc.daemonStartsMu.Lock()
+	defer bc.daemonStartsMu.Unlock()
+	if bc.daemonRetireStarts == nil {
+		bc.daemonRetireStarts = make(map[string]bool)
+	}
+	if bc.daemonRetireStarts[tool] {
+		return false
+	}
+	bc.daemonRetireStarts[tool] = true
+	return true
+}
+
+// The serial background-start queue is process-wide, not
+// per-BuildCommand: watch mode builds with a fresh
+// BuildCommand per rebuild, and a per-command queue leaked
+// one worker goroutine (blocked forever on a channel nothing
+// closes) per rebuild that enqueued a start. One queue also
+// keeps the one-start-at-a-time rule across rebuilds.
+var (
+	daemonStartQueueOnce sync.Once
+	daemonStartQueue     chan func()
+)
+
 // enqueueDaemonStart runs fn on the serial background-start
 // queue: one in-process daemon start at a time, so warmups
 // never pile onto the build's phases all at once (see the
-// file comment). The worker goroutine starts lazily and
-// lives for the process; the queue is buffered well past the
-// five tools a build can enqueue.
+// file comment). The single worker goroutine starts lazily
+// and lives for the process; the queue is buffered well past
+// the five tools a build can enqueue.
 func (bc *BuildCommand) enqueueDaemonStart(fn func()) {
-	bc.daemonStartsMu.Lock()
-	if bc.daemonStartQueue == nil {
-		bc.daemonStartQueue = make(chan func(), 8)
+	daemonStartQueueOnce.Do(func() {
+		daemonStartQueue = make(chan func(), 8)
 		go func() {
-			for job := range bc.daemonStartQueue {
+			for job := range daemonStartQueue {
 				job()
 			}
 		}()
-	}
-	queue := bc.daemonStartQueue
-	bc.daemonStartsMu.Unlock()
-	queue <- fn
+	})
+	daemonStartQueue <- fn
 }
 
 // startDaemonInBackground starts+warms one daemon on the
@@ -229,8 +258,12 @@ func (bc *BuildCommand) enqueueDaemonStart(fn func()) {
 // classpath and kaptClasspath are the tool's warmup inputs,
 // already resolved by the caller. Never blocks the build
 // phase that enqueues it, never fails the build.
-func (bc *BuildCommand) startDaemonInBackground(tool string, client *compilerDaemonClient, classpath []string, kaptClasspath string) {
-	if !bc.claimDaemonStart(tool) {
+func (bc *BuildCommand) startDaemonInBackground(tool string, client *compilerDaemonClient, classpath []string, kaptClasspath string, retiring bool) {
+	if retiring {
+		if !bc.claimDaemonRetirementStart(tool) {
+			return
+		}
+	} else if !bc.claimDaemonStart(tool) {
 		return
 	}
 	// Snapshot the stop epoch at queue time, like the detached
@@ -260,13 +293,13 @@ func (bc *BuildCommand) startDaemonInBackground(tool string, client *compilerDae
 // or ok=false when they cannot be resolved — then nothing
 // starts and the cold compile simply runs, as before daemons
 // existed.
-func (bc *BuildCommand) daemonBackgroundStarter(tool string, build func() (client *compilerDaemonClient, classpath []string, kaptClasspath string, ok bool)) func() {
-	return func() {
+func (bc *BuildCommand) daemonBackgroundStarter(tool string, build func() (client *compilerDaemonClient, classpath []string, kaptClasspath string, ok bool)) func(retiring bool) {
+	return func(retiring bool) {
 		client, classpath, kaptClasspath, ok := build()
 		if !ok {
 			return
 		}
-		bc.startDaemonInBackground(tool, client, classpath, kaptClasspath)
+		bc.startDaemonInBackground(tool, client, classpath, kaptClasspath, retiring)
 	}
 }
 
@@ -275,9 +308,9 @@ func (bc *BuildCommand) daemonBackgroundStarter(tool string, build func() (clien
 // and D8 when its prefetch did not run): the compile goes
 // cold now, and a detached warmer warms the daemon after
 // this build for the next one.
-func (bc *BuildCommand) detachedDaemonStarter(tool string) func() {
-	return func() {
-		bc.startDetachedDaemonWarmer(tool)
+func (bc *BuildCommand) detachedDaemonStarter(tool string) func(retiring bool) {
+	return func(retiring bool) {
+		bc.startDetachedDaemonWarmer(tool, retiring)
 	}
 }
 
@@ -289,8 +322,12 @@ func (bc *BuildCommand) detachedDaemonStarter(tool string) func() {
 // after the build, not during it). Best-effort: a spawn
 // failure is a debug line and the next build simply compiles
 // cold and tries again.
-func (bc *BuildCommand) startDetachedDaemonWarmer(tool string) {
-	if !bc.claimDaemonStart(tool) {
+func (bc *BuildCommand) startDetachedDaemonWarmer(tool string, retiring bool) {
+	if retiring {
+		if !bc.claimDaemonRetirementStart(tool) {
+			return
+		}
+	} else if !bc.claimDaemonStart(tool) {
 		return
 	}
 	spawn := bc.daemonWarmerSpawner
@@ -433,7 +470,7 @@ func (bc *BuildCommand) prefetchDaemons(cfg *config.Config, pgBuild, r8Build boo
 			// is exactly the retry path. Just spawn nothing.
 			continue
 		}
-		bc.startDetachedDaemonWarmer(tool)
+		bc.startDetachedDaemonWarmer(tool, false)
 	}
 }
 
@@ -524,5 +561,5 @@ func (bc *BuildCommand) prefetchJavacDaemon(classpath []string) {
 	}
 	env := javacDaemonEnv(bc, classpath)
 	client := newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, toolsJar, env, javacDaemonEnvHash(env))
-	bc.startDaemonInBackground(daemonToolJavac, client, nil, "")
+	bc.startDaemonInBackground(daemonToolJavac, client, nil, "", false)
 }

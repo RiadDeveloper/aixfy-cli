@@ -74,12 +74,17 @@ type r8DaemonClient = compilerDaemonClient
 // spawn carries the same JIT cap (daemonJITCapArgs — full-tiered
 // warm runs measured barely better than cold).
 var r8DaemonTool = compilerDaemonTool{
-	Name:           "R8",
-	DirName:        "r8-daemon",
-	EnvVar:         "AIXFY_R8_DAEMON",
-	TokenJarID:     jarsecurity.JarIDR8Daemon,
-	MainClass:      "com.riaddeveloper.aixfy.daemon.AixfyR8Daemon",
-	SpawnExtraArgs: daemonJITCapArgs,
+	Name: "R8",
+	// Shrinking a big project (AdMob-class) on the phone is
+	// minutes of legitimate work — the old shared 3-minute
+	// deadline killed it and paid a cold shrink on top.
+	// Queue wait behind another compile is excluded.
+	WarmCompileTimeout: 10 * time.Minute,
+	DirName:            "r8-daemon",
+	EnvVar:             "AIXFY_R8_DAEMON",
+	TokenJarID:         jarsecurity.JarIDR8Daemon,
+	MainClass:          "com.riaddeveloper.aixfy.daemon.AixfyR8Daemon",
+	SpawnExtraArgs:     daemonJITCapArgs,
 	TempDir: func(fs *services.FileService) (string, error) {
 		return r8TempDir(fs)
 	},

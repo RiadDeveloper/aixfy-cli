@@ -241,10 +241,12 @@ def request(port, token, args_file):
     s.sendall(("COMPILE\nARGS %s\nTOKEN %s\nVERBOSE 0\nEND\n" % (args_file, token)).encode())
     f = s.makefile("rb")
     header = f.readline().decode().strip()
+    if header == "STARTED":
+        header = f.readline().decode().strip()
     if header.startswith("ERROR"):
         return ("ERROR", header, b"")
     parts = header.split(" ")
-    assert parts[0] == "EXIT" and len(parts) == 3, "bad reply header: %r" % header
+    assert parts[0] == "EXIT" and len(parts) in (3, 4), "bad reply header: %r" % header
     n = int(parts[2])
     body = f.read(n)
     s.close()

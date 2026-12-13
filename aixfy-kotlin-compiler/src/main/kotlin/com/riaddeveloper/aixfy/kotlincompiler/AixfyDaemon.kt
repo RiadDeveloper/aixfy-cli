@@ -37,7 +37,16 @@ import kotlin.system.exitProcess
  *     END
  *
  *   Daemon -> client:
- *     EXIT <code> <outputByteCount>\n<raw output bytes>
+ *     STARTED\n   (COMPILE only, when the compile begins: the
+ *                  client's compile deadline starts here, so
+ *                  queueing behind another compile in the
+ *                  single-threaded accept loop does not eat it)
+ *     EXIT <code> <outputByteCount>[ retiring]\n<raw output bytes>
+ *   "retiring" means this compile reached the compile/lifetime
+ *   cap: the daemon deletes its state file before replying and
+ *   exits after, and the client starts a replacement in the
+ *   background so the next build is warm instead of paying the
+ *   cap as a guaranteed cold build.
  *   where code is the compile exit code (0 = compiled, 1 =
  *   compiler error — the output holds the compiler's own
  *   messages, exactly as the cold path prints them), or:
@@ -158,19 +167,27 @@ class AixfyDaemon(
     @Volatile private var lastActivityMs = System.currentTimeMillis()
     @Volatile private var compileCount = 0
     @Volatile private var shuttingDown = false
-    // compiling is true while a COMPILE request is running: the
-    // watchdog must never kill the daemon mid-compile. It used to
-    // judge idleness from lastActivityMs, which only moves at
-    // COMPILE start and end — so a compile running longer than
-    // idleSeconds (600s) was killed by exitProcess(0) halfway
-    // through, and the client saw an EOF, restarted the daemon
-    // and burned a second full compile. A first phone compile is
-    // 60–90s so this was not the usual trigger, but a slow or
-    // huge compile must never be killed for being slow: the
-    // client's own 3/5-minute deadline is the bound that applies
-    // to a running compile, and the idle/lifetime caps only ever
-    // fire between compiles.
-    @Volatile private var compiling = false
+    // handling is true from accept() until the reply is fully
+    // written: the watchdog must never kill the daemon
+    // mid-request. It used to judge idleness from
+    // lastActivityMs, which only moves at COMPILE start and
+    // end — so a compile running longer than idleSeconds was
+    // killed halfway through, and the client saw an EOF,
+    // restarted the daemon and burned a second full compile.
+    // Covering the reply write matters too: a watchdog firing
+    // between compile end and reply flush exited mid-reply.
+    // A slow compile must never be killed for being slow: the
+    // client's own per-tool deadline is the bound that applies
+    // to a running compile, and the idle/lifetime caps only
+    // ever fire between requests. lifecycleLock makes the
+    // watchdog's cap decision and the accept loop's
+    // handling=true atomic against each other: without it the
+    // watchdog could read handling=false, a compile could be
+    // accepted, and the watchdog would still exit on the
+    // stale idle reading — killing a just-arrived compile at
+    // the idle boundary.
+    private val lifecycleLock = Any()
+    private var handling = false // guarded by lifecycleLock
     private val startedMs = System.currentTimeMillis()
 
     fun serve() {
@@ -194,13 +211,7 @@ class AixfyDaemon(
         // or a duplicate from a start race), deleting blindly
         // would orphan that live daemon — running, but nothing
         // points at it, so the next start spawns another.
-        Runtime.getRuntime().addShutdownHook(thread(start = false) {
-            try {
-                if (stateFile.readText().contains("\"nonce\":\"$nonce\"")) {
-                    stateFile.delete()
-                }
-            } catch (_: Exception) { }
-        })
+        Runtime.getRuntime().addShutdownHook(thread(start = false) { deleteStateIfMine() })
 
         println("Aixfy Kotlin daemon listening on 127.0.0.1:${server.localPort} (pid $pid)")
         System.out.flush()
@@ -209,7 +220,7 @@ class AixfyDaemon(
         // It only ever exits the process; the accept loop below
         // never touches these counters except through the
         // volatile fields. None of the three caps fires while a
-        // compile is running (see compiling): the caps bound how
+        // request is being handled (see handling): the caps bound how
         // long the daemon sits around BETWEEN compiles, and a
         // compile in flight always runs to its answer — the
         // client, not the watchdog, bounds a running compile.
@@ -220,23 +231,25 @@ class AixfyDaemon(
                 } catch (_: InterruptedException) {
                     break
                 }
-                if (compiling) {
-                    continue
+                var reason: String? = null
+                synchronized(lifecycleLock) {
+                    if (!handling && !shuttingDown) {
+                        val now = System.currentTimeMillis()
+                        val idleMs = now - lastActivityMs
+                        reason = when {
+                            idleMs > idleSeconds * 1000 ->
+                                "idle ${idleMs / 1000}s (limit ${idleSeconds}s)"
+                            compileCount >= maxCompiles ->
+                                "reached $maxCompiles compiles"
+                            now - startedMs > maxLifetimeSeconds * 1000 ->
+                                "lifetime ${maxLifetimeSeconds}s reached"
+                            else -> null
+                        }
+                        if (reason != null) shuttingDown = true
+                    }
                 }
-                val now = System.currentTimeMillis()
-                val idleMs = now - lastActivityMs
-                if (idleMs > idleSeconds * 1000) {
-                    println("Aixfy Kotlin daemon stopping: idle ${idleMs / 1000}s (limit ${idleSeconds}s)")
-                    System.out.flush()
-                    exitProcess(0)
-                }
-                if (compileCount >= maxCompiles) {
-                    println("Aixfy Kotlin daemon stopping: reached $maxCompiles compiles")
-                    System.out.flush()
-                    exitProcess(0)
-                }
-                if (now - startedMs > maxLifetimeSeconds * 1000) {
-                    println("Aixfy Kotlin daemon stopping: lifetime ${maxLifetimeSeconds}s reached")
+                if (reason != null) {
+                    println("Aixfy Kotlin daemon stopping: $reason")
                     System.out.flush()
                     exitProcess(0)
                 }
@@ -249,6 +262,22 @@ class AixfyDaemon(
             } catch (_: Exception) {
                 break
             }
+            val refuse = synchronized(lifecycleLock) {
+                if (shuttingDown) {
+                    // The watchdog (or a retiring compile) decided
+                    // to exit while this connection queued: refuse
+                    // it — the client falls back to cold and its
+                    // starter spawns the replacement.
+                    true
+                } else {
+                    handling = true
+                    false
+                }
+            }
+            if (refuse) {
+                try { socket.close() } catch (_: Exception) { }
+                break
+            }
             try {
                 handle(socket)
             } catch (_: Exception) {
@@ -256,6 +285,7 @@ class AixfyDaemon(
                 // the client sees the closed socket and falls back
                 // to a cold compile.
             } finally {
+                synchronized(lifecycleLock) { handling = false }
                 try { socket.close() } catch (_: Exception) { }
             }
         }
@@ -281,29 +311,29 @@ class AixfyDaemon(
         }
     }
 
+    // The request-read phase budget: a client that connects and
+    // then stalls (or drip-feeds) must not wedge the
+    // single-threaded accept loop. The old 30-minute soTimeout
+    // with an unbounded readLine() let one stuck or garbage
+    // client hold the daemon — and allocate without bound — for
+    // half an hour. 30s total for the whole request (a queued
+    // request's bytes are already in the socket buffer when
+    // handle() runs, so queueing never eats this), each line
+    // capped at 64 KiB while reading, not after.
     private fun handle(socket: Socket) {
-        socket.soTimeout = 30 * 60 * 1000 // a compile may legitimately take minutes
-        val reader = socket.getInputStream().bufferedReader(StandardCharsets.UTF_8)
+        val reader = BoundedLineReader(socket)
         val out = socket.getOutputStream()
 
-        // One line per field; a line longer than the cap is a
-        // garbage or hostile client, not a request.
-        fun readLine(): String? {
-            val line = reader.readLine() ?: return null
-            if (line.length > 65536) return null
-            return line
-        }
-
-        val command = readLine() ?: return
+        val command = reader.readLine() ?: return
         when (command) {
             "STOP" -> {
-                val token = readToken(readLine())
+                val token = readToken(reader.readLine())
                 if (token == null || !TokenGate.isValidToken(token)) {
                     writeError(out, "invalid token")
                     return
                 }
-                readLine() // END
-                writeExit(out, 0, ByteArray(0))
+                reader.readLine() // END
+                writeExit(out, 0, ByteArray(0), false)
                 out.flush()
                 println("Aixfy Kotlin daemon stopping: asked to stop")
                 System.out.flush()
@@ -313,8 +343,13 @@ class AixfyDaemon(
                 var argsFile: String? = null
                 var token: String? = null
                 var verbose = false
+                var lines = 0
                 while (true) {
-                    val line = readLine() ?: return
+                    if (++lines > REQUEST_MAX_LINES) {
+                        writeError(out, "too many request lines")
+                        return
+                    }
+                    val line = reader.readLine() ?: return
                     if (line == "END") break
                     when {
                         line.startsWith("ARGS ") -> argsFile = line.removePrefix("ARGS ")
@@ -338,15 +373,31 @@ class AixfyDaemon(
                     writeError(out, "args file not found: $argsFile")
                     return
                 }
+                // The compile begins now: tell the client, so its
+                // deadline measures the compile, not the queue
+                // wait behind the previous request.
+                out.write("STARTED\n".toByteArray(StandardCharsets.UTF_8))
+                out.flush()
                 lastActivityMs = System.currentTimeMillis()
-                compiling = true
-                val (code, output) = try {
-                    runCompile(argsFile, token, verbose)
-                } finally {
-                    compiling = false
-                }
+                val (code, output) = runCompile(argsFile, token, verbose)
                 compileCount++
                 lastActivityMs = System.currentTimeMillis()
+                val retiring = compileCount >= maxCompiles ||
+                    System.currentTimeMillis() - startedMs > maxLifetimeSeconds * 1000
+                if (retiring) {
+                    // Delete the state file BEFORE replying and
+                    // exit after: the client's background starter
+                    // (invoked on the retiring flag) then spawns
+                    // the replacement against a clean state
+                    // instead of attaching to this dying daemon
+                    // and no-oping. The shutdown hook's delete is
+                    // nonce-checked, so it cannot remove the
+                    // replacement's state file.
+                    deleteStateIfMine()
+                    shuttingDown = true
+                    println("Aixfy Kotlin daemon retiring after $compileCount compiles; the client starts a replacement")
+                    System.out.flush()
+                }
                 if (code == -1) {
                     // runCompile's -1 is a transport failure
                     // (unexpected exception inside the compiler),
@@ -358,11 +409,62 @@ class AixfyDaemon(
                     writeError(out, detail)
                     return
                 }
-                writeExit(out, code, output)
+                writeExit(out, code, output, retiring)
                 out.flush()
             }
             else -> writeError(out, "unknown command")
         }
+    }
+
+    /** Deletes the state file only while it still records this daemon (nonce match). */
+    private fun deleteStateIfMine() {
+        try {
+            if (stateFile.readText().contains("\"nonce\":\"$nonce\"")) {
+                stateFile.delete()
+            }
+        } catch (_: Exception) { }
+    }
+
+    /**
+     * One bounded line at a time from the request socket: at
+     * most [REQUEST_LINE_CAP] bytes per line (enforced while
+     * reading — a newline-free garbage stream cannot allocate
+     * past the cap), and the whole request read phase bounded
+     * by [REQUEST_READ_BUDGET_MS] (the socket timeout is
+     * re-armed to the remaining budget before every read, so
+     * drip-feeding cannot stretch it). Returns null on a clean
+     * EOF before any byte of a line.
+     */
+    private class BoundedLineReader(private val socket: Socket) {
+        private val input = socket.getInputStream()
+        private val deadlineMs = System.currentTimeMillis() + REQUEST_READ_BUDGET_MS
+
+        fun readLine(): String? {
+            val buf = ByteArrayOutputStream()
+            while (true) {
+                val remaining = deadlineMs - System.currentTimeMillis()
+                if (remaining <= 0) throw java.io.IOException("request read budget exceeded")
+                socket.soTimeout = remaining.coerceAtLeast(1).toInt()
+                val b = input.read()
+                if (b < 0) {
+                    return if (buf.size() == 0) null else buf.toString(StandardCharsets.UTF_8)
+                }
+                if (b == '\n'.code) {
+                    val line = buf.toString(StandardCharsets.UTF_8)
+                    return line.removeSuffix("\r")
+                }
+                buf.write(b)
+                if (buf.size() > REQUEST_LINE_CAP) {
+                    throw java.io.IOException("request line over the $REQUEST_LINE_CAP-byte cap")
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val REQUEST_READ_BUDGET_MS = 30_000L
+        const val REQUEST_LINE_CAP = 65536
+        const val REQUEST_MAX_LINES = 8
     }
 
     private fun readToken(line: String?): String? {
@@ -378,8 +480,8 @@ class AixfyDaemon(
         out.flush()
     }
 
-    private fun writeExit(out: java.io.OutputStream, code: Int, output: ByteArray) {
-        val header = "EXIT $code ${output.size}\n".toByteArray(StandardCharsets.UTF_8)
+    private fun writeExit(out: java.io.OutputStream, code: Int, output: ByteArray, retiring: Boolean) {
+        val header = "EXIT $code ${output.size}${if (retiring) " retiring" else ""}\n".toByteArray(StandardCharsets.UTF_8)
         out.write(header)
         out.write(output)
         out.flush()

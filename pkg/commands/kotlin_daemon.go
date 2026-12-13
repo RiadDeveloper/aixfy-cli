@@ -72,11 +72,14 @@ type kotlinDaemonClient = compilerDaemonClient
 // client: its state dir, env var, token jar-id, daemon main
 // class, spawn args and warmup compile.
 var kotlinDaemonTool = compilerDaemonTool{
-	Name:       "Kotlin",
-	DirName:    "kotlin-daemon",
-	EnvVar:     "AIXFY_KOTLIN_DAEMON",
-	TokenJarID: jarsecurity.JarIDKotlinDriver,
-	MainClass:  "com.riaddeveloper.aixfy.kotlincompiler.AixfyDaemonKt",
+	Name: "Kotlin",
+	// A big Kotlin compile on the phone legitimately runs
+	// past the 3-minute default; queue wait is excluded.
+	WarmCompileTimeout: 5 * time.Minute,
+	DirName:            "kotlin-daemon",
+	EnvVar:             "AIXFY_KOTLIN_DAEMON",
+	TokenJarID:         jarsecurity.JarIDKotlinDriver,
+	MainClass:          "com.riaddeveloper.aixfy.kotlincompiler.AixfyDaemonKt",
 	SpawnExtraArgs: func(javaMajor int) []string {
 		// TieredStopAtLevel=1 (fastJVMArgs), the same JIT cap
 		// every cold compiler spawn gets: a warm daemon compile

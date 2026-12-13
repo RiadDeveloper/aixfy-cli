@@ -127,15 +127,19 @@ type BuildCommand struct {
 	ideReplayed    bool
 	daemonStartsMu sync.Mutex
 	daemonStarts   map[string]bool
+	// daemonRetireStarts dedups retirement-replacement starts
+	// separately (claimDaemonRetirementStart). Reset with
+	// daemonStarts at the top of Run.
+	daemonRetireStarts map[string]bool
 	// daemonStartsWG tracks in-flight background starts (tests
 	// wait on it; a build never does — waiting would defeat
 	// the background start).
 	daemonStartsWG sync.WaitGroup
-	// daemonStartQueue is the serial in-process background
-	// start queue (daemon_prefetch.go); daemonWarmerSpawner
-	// spawns detached post-build warmers (nil means the real
-	// spawn; tests inject a fake).
-	daemonStartQueue    chan func()
+	// daemonWarmerSpawner spawns detached post-build warmers
+	// (nil means the real spawn; tests inject a fake). The
+	// serial in-process background start queue is
+	// process-wide (daemon_prefetch.go) — per-command queues
+	// leaked a worker goroutine per watch rebuild.
 	daemonWarmerSpawner func(tool string) error
 	// syncOnlyDev / syncOnlyProject scope the build's own auto-sync
 	// (see Run): set only by `aixfy sync build`, which passes its
@@ -1019,6 +1023,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// build's resolution to this one.
 	bc.daemonStartsMu.Lock()
 	bc.daemonStarts = nil
+	bc.daemonRetireStarts = nil
 	bc.daemonStartsMu.Unlock()
 	bc.ideJob = nil
 	bc.ideReplayed = false

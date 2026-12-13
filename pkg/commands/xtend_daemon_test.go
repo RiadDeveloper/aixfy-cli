@@ -206,9 +206,9 @@ func TestXtendDaemonCompileErrorFallsBackToCold(t *testing.T) {
 }
 
 func TestXtendDaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
-	oldWarm := daemonCompileTimeoutWarm
-	daemonCompileTimeoutWarm = 300 * time.Millisecond
-	t.Cleanup(func() { daemonCompileTimeoutWarm = oldWarm })
+	oldWarm := xtendDaemonTool.WarmCompileTimeout
+	xtendDaemonTool.WarmCompileTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { xtendDaemonTool.WarmCompileTimeout = oldWarm })
 
 	c, _ := testXtendDaemonClient(t)
 	fp, err := c.fingerprint()

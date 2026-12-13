@@ -99,6 +99,7 @@ type javacDaemonClient = compilerDaemonClient
 // for project A would serve project B with A's env.
 var javacDaemonTool = compilerDaemonTool{
 	Name:                     "javac",
+	WarmCompileTimeout:       3 * time.Minute,
 	DirName:                  "javac-daemon",
 	EnvVar:                   "AIXFY_JAVAC_DAEMON",
 	TokenJarID:               jarsecurity.JarIDJavacDaemon,

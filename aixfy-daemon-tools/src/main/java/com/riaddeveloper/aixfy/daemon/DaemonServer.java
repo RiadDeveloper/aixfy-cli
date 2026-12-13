@@ -22,7 +22,16 @@
 //     END
 //
 //   Daemon -> client:
-//     EXIT <code> <outputByteCount>\n<raw output bytes>
+//     STARTED\n   (COMPILE only, when the compile begins: the
+//                  client's compile deadline starts here, so
+//                  queueing behind another compile in the
+//                  single-threaded accept loop does not eat it)
+//     EXIT <code> <outputByteCount>[ retiring]\n<raw output bytes>
+//   "retiring" means this compile reached the compile/lifetime
+//   cap: the daemon deletes its state file before replying and
+//   exits after, and the client starts a replacement in the
+//   background so the next build is warm instead of paying the
+//   cap as a guaranteed cold build.
 //   where code is the compile exit code (0 = compiled, 1 =
 //   compiler error — the output holds the compiler's own
 //   messages, exactly as the cold path prints them), or:
@@ -82,17 +91,27 @@ abstract class DaemonServer {
     private volatile long lastActivityMs = System.currentTimeMillis();
     private volatile int compileCount = 0;
     private volatile boolean shuttingDown = false;
-    // compiling is true while a COMPILE request is running: the
-    // watchdog must never kill the daemon mid-compile. It used to
-    // judge idleness from lastActivityMs, which only moves at
-    // COMPILE start and end — so a compile running longer than
-    // idleSeconds was killed halfway through, and the client saw
-    // an EOF, restarted the daemon and burned a second full
-    // compile. A slow compile must never be killed for being
-    // slow: the client's own 3/5-minute deadline is the bound
-    // that applies to a running compile, and the idle/lifetime
-    // caps only ever fire between compiles.
-    private volatile boolean compiling = false;
+    // handling is true from accept() until the reply is fully
+    // written: the watchdog must never kill the daemon
+    // mid-request. It used to judge idleness from
+    // lastActivityMs, which only moves at COMPILE start and
+    // end — so a compile running longer than idleSeconds was
+    // killed halfway through, and the client saw an EOF,
+    // restarted the daemon and burned a second full compile.
+    // Covering the reply write matters too: a watchdog firing
+    // between compile end and reply flush exited mid-reply.
+    // A slow compile must never be killed for being slow: the
+    // client's own per-tool deadline is the bound that applies
+    // to a running compile, and the idle/lifetime caps only
+    // ever fire between requests. lifecycleLock makes the
+    // watchdog's cap decision and the accept loop's
+    // handling=true atomic against each other: without it the
+    // watchdog could read handling=false, a compile could be
+    // accepted, and the watchdog would still exit on the
+    // stale idle reading — killing a just-arrived compile at
+    // the idle boundary.
+    private final Object lifecycleLock = new Object();
+    private boolean handling = false; // guarded by lifecycleLock
     private final long startedMs = System.currentTimeMillis();
 
     DaemonServer(File stateFile, String fingerprint, String nonce,
@@ -152,14 +171,7 @@ abstract class DaemonServer {
         // or a duplicate from a start race), deleting blindly
         // would orphan that live daemon — running, but nothing
         // points at it, so the next start spawns another.
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            try {
-                String current = java.nio.file.Files.readString(stateFile.toPath(), StandardCharsets.UTF_8);
-                if (current.contains("\"nonce\":\"" + nonce + "\"")) {
-                    stateFile.delete();
-                }
-            } catch (Exception ignored) { }
-        }));
+        Runtime.getRuntime().addShutdownHook(new Thread(this::deleteStateIfMine));
 
         System.out.println("Aixfy " + toolName() + " daemon listening on 127.0.0.1:" + server.getLocalPort() + " (pid " + pid + ")");
         System.out.flush();
@@ -168,7 +180,7 @@ abstract class DaemonServer {
         // It only ever exits the process; the accept loop below
         // never touches these counters except through the
         // volatile fields. None of the three caps fires while a
-        // compile is running (see compiling): the caps bound how
+        // request is being handled (see handling): the caps bound how
         // long the daemon sits around BETWEEN compiles, and a
         // compile in flight always runs to its answer — the
         // client, not the watchdog, bounds a running compile.
@@ -179,21 +191,22 @@ abstract class DaemonServer {
                 } catch (InterruptedException e) {
                     break;
                 }
-                if (compiling) continue;
-                long now = System.currentTimeMillis();
-                long idleMs = now - lastActivityMs;
-                if (idleMs > idleSeconds * 1000) {
-                    System.out.println("Aixfy " + toolName() + " daemon stopping: idle " + (idleMs / 1000) + "s (limit " + idleSeconds + "s)");
-                    System.out.flush();
-                    System.exit(0);
+                String reason = null;
+                synchronized (lifecycleLock) {
+                    if (handling || shuttingDown) continue;
+                    long now = System.currentTimeMillis();
+                    long idleMs = now - lastActivityMs;
+                    if (idleMs > idleSeconds * 1000) {
+                        reason = "idle " + (idleMs / 1000) + "s (limit " + idleSeconds + "s)";
+                    } else if (compileCount >= maxCompiles) {
+                        reason = "reached " + maxCompiles + " compiles";
+                    } else if (now - startedMs > maxLifetimeSeconds * 1000) {
+                        reason = "lifetime " + maxLifetimeSeconds + "s reached";
+                    }
+                    if (reason != null) shuttingDown = true;
                 }
-                if (compileCount >= maxCompiles) {
-                    System.out.println("Aixfy " + toolName() + " daemon stopping: reached " + maxCompiles + " compiles");
-                    System.out.flush();
-                    System.exit(0);
-                }
-                if (now - startedMs > maxLifetimeSeconds * 1000) {
-                    System.out.println("Aixfy " + toolName() + " daemon stopping: lifetime " + maxLifetimeSeconds + "s reached");
+                if (reason != null) {
+                    System.out.println("Aixfy " + toolName() + " daemon stopping: " + reason);
                     System.out.flush();
                     System.exit(0);
                 }
@@ -209,6 +222,17 @@ abstract class DaemonServer {
             } catch (Exception e) {
                 break;
             }
+            synchronized (lifecycleLock) {
+                if (shuttingDown) {
+                    // The watchdog (or a retiring compile) decided
+                    // to exit while this connection queued: refuse
+                    // it — the client falls back to cold and its
+                    // starter spawns the replacement.
+                    try { socket.close(); } catch (Exception ignored) { }
+                    break;
+                }
+                handling = true;
+            }
             try {
                 handle(socket);
             } catch (Exception e) {
@@ -216,6 +240,7 @@ abstract class DaemonServer {
                 // the client sees the closed socket and falls back
                 // to a cold compile.
             } finally {
+                synchronized (lifecycleLock) { handling = false; }
                 try { socket.close(); } catch (Exception ignored) { }
             }
         }
@@ -244,13 +269,24 @@ abstract class DaemonServer {
         }
     }
 
+    // The request-read phase budget: a client that connects and
+    // then stalls (or drip-feeds) must not wedge the
+    // single-threaded accept loop. The old 30-minute SoTimeout
+    // with an unbounded BufferedReader.readLine() let one stuck
+    // or garbage client hold the daemon — and allocate without
+    // bound — for half an hour. 30s total for the whole request
+    // (a queued request's bytes are already in the socket
+    // buffer when handle() runs, so queueing never eats this),
+    // each line capped at 64 KiB while reading, not after.
+    private static final long REQUEST_READ_BUDGET_MS = 30_000;
+    private static final int REQUEST_LINE_CAP = 65536;
+    private static final int REQUEST_MAX_LINES = 8;
+
     private void handle(Socket socket) throws IOException {
-        socket.setSoTimeout(30 * 60 * 1000); // a compile may legitimately take minutes
-        java.io.BufferedReader reader = new java.io.BufferedReader(
-            new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+        BoundedLineReader reader = new BoundedLineReader(socket);
         OutputStream out = socket.getOutputStream();
 
-        String command = readLine(reader);
+        String command = reader.readLine();
         if (command == null) return;
         switch (command) {
             case "STOP": {
@@ -259,8 +295,8 @@ abstract class DaemonServer {
                     writeError(out, "invalid token");
                     return;
                 }
-                readLine(reader); // END
-                writeExit(out, 0, new byte[0]);
+                reader.readLine(); // END
+                writeExit(out, 0, new byte[0], false);
                 out.flush();
                 System.out.println("Aixfy " + toolName() + " daemon stopping: asked to stop");
                 System.out.flush();
@@ -271,8 +307,13 @@ abstract class DaemonServer {
                 String argsFile = null;
                 String token = null;
                 boolean verbose = false;
+                int lines = 0;
                 while (true) {
-                    String line = readLine(reader);
+                    if (++lines > REQUEST_MAX_LINES) {
+                        writeError(out, "too many request lines");
+                        return;
+                    }
+                    String line = reader.readLine();
                     if (line == null) return;
                     if (line.equals("END")) break;
                     if (line.startsWith("ARGS ")) argsFile = line.substring(5);
@@ -295,17 +336,32 @@ abstract class DaemonServer {
                     writeError(out, "args file not found: " + argsFile);
                     return;
                 }
+                // The compile begins now: tell the client, so its
+                // deadline measures the compile, not the queue
+                // wait behind the previous request.
+                out.write("STARTED\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
                 lastActivityMs = System.currentTimeMillis();
-                compiling = true;
                 ByteArrayOutputStream captured = new ByteArrayOutputStream();
-                int code;
-                try {
-                    code = runCompile(argsFile, verbose, captured);
-                } finally {
-                    compiling = false;
-                }
+                int code = runCompile(argsFile, verbose, captured);
                 if (countAsCompile(argsFile)) compileCount++;
                 lastActivityMs = System.currentTimeMillis();
+                boolean retiring = compileCount >= maxCompiles
+                    || System.currentTimeMillis() - startedMs > maxLifetimeSeconds * 1000;
+                if (retiring) {
+                    // Delete the state file BEFORE replying and
+                    // exit after: the client's background starter
+                    // (invoked on the retiring flag) then spawns
+                    // the replacement against a clean state
+                    // instead of attaching to this dying daemon
+                    // and no-oping. The shutdown hook's delete is
+                    // nonce-checked, so it cannot remove the
+                    // replacement's state file.
+                    deleteStateIfMine();
+                    shuttingDown = true;
+                    System.out.println("Aixfy " + toolName() + " daemon retiring after " + compileCount + " compiles; the client starts a replacement");
+                    System.out.flush();
+                }
                 if (code == -1) {
                     // runCompile's -1 is a transport failure
                     // (unexpected exception inside the tool),
@@ -316,7 +372,7 @@ abstract class DaemonServer {
                     writeError(out, detail);
                     return;
                 }
-                writeExit(out, code, captured.toByteArray());
+                writeExit(out, code, captured.toByteArray(), retiring);
                 out.flush();
                 break;
             }
@@ -326,12 +382,56 @@ abstract class DaemonServer {
         }
     }
 
-    // One line per field; a line longer than the cap is a
-    // garbage or hostile client, not a request.
-    private static String readLine(java.io.BufferedReader reader) throws IOException {
-        String line = reader.readLine();
-        if (line != null && line.length() > 65536) return null;
-        return line;
+    /** Deletes the state file only while it still records this daemon (nonce match). */
+    private void deleteStateIfMine() {
+        try {
+            String current = java.nio.file.Files.readString(stateFile.toPath(), StandardCharsets.UTF_8);
+            if (current.contains("\"nonce\":\"" + nonce + "\"")) {
+                stateFile.delete();
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /**
+     * One bounded line at a time from the request socket: at
+     * most REQUEST_LINE_CAP bytes per line (enforced while
+     * reading — a newline-free garbage stream cannot allocate
+     * past the cap), and the whole request read phase bounded
+     * by REQUEST_READ_BUDGET_MS (the socket timeout is re-armed
+     * to the remaining budget before every read, so drip-feeding
+     * cannot stretch it). Returns null on a clean EOF before any
+     * byte of a line.
+     */
+    private static final class BoundedLineReader {
+        private final Socket socket;
+        private final java.io.InputStream in;
+        private final long deadlineMs = System.currentTimeMillis() + REQUEST_READ_BUDGET_MS;
+
+        BoundedLineReader(Socket socket) throws IOException {
+            this.socket = socket;
+            this.in = socket.getInputStream();
+        }
+
+        String readLine() throws IOException {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            while (true) {
+                long remaining = deadlineMs - System.currentTimeMillis();
+                if (remaining <= 0) throw new IOException("request read budget exceeded");
+                socket.setSoTimeout((int) Math.max(1, remaining));
+                int b = in.read();
+                if (b < 0) {
+                    return buf.size() == 0 ? null : buf.toString(StandardCharsets.UTF_8);
+                }
+                if (b == '\n') {
+                    String line = buf.toString(StandardCharsets.UTF_8);
+                    return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+                }
+                buf.write(b);
+                if (buf.size() > REQUEST_LINE_CAP) {
+                    throw new IOException("request line over the " + REQUEST_LINE_CAP + "-byte cap");
+                }
+            }
+        }
     }
 
     private static String readToken(String line) {
@@ -347,8 +447,8 @@ abstract class DaemonServer {
         out.flush();
     }
 
-    private static void writeExit(OutputStream out, int code, byte[] output) throws IOException {
-        String header = "EXIT " + code + " " + output.length + "\n";
+    private static void writeExit(OutputStream out, int code, byte[] output, boolean retiring) throws IOException {
+        String header = "EXIT " + code + " " + output.length + (retiring ? " retiring" : "") + "\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
         out.write(output);
         out.flush();

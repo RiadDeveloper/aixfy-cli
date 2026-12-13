@@ -295,9 +295,9 @@ func TestJavacDaemonCompileErrorFallsBackToCold(t *testing.T) {
 }
 
 func TestJavacDaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
-	oldWarm := daemonCompileTimeoutWarm
-	daemonCompileTimeoutWarm = 300 * time.Millisecond
-	t.Cleanup(func() { daemonCompileTimeoutWarm = oldWarm })
+	oldWarm := javacDaemonTool.WarmCompileTimeout
+	javacDaemonTool.WarmCompileTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { javacDaemonTool.WarmCompileTimeout = oldWarm })
 
 	c, _ := testJavacDaemonClient(t)
 	fp, err := c.fingerprint()

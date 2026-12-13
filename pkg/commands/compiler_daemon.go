@@ -38,9 +38,22 @@
 //	  END
 //
 //	Daemon -> client:
-//	  EXIT <code> <outputByteCount>\n<raw output bytes>
+//	  STARTED\n                      (COMPILE only: the compile
+//	                                  has begun — see below)
+//	  EXIT <code> <outputByteCount>[ retiring]\n<raw output bytes>
 //	or:
 //	  ERROR <message>\n
+//
+// STARTED separates queue wait from compile time: the accept
+// loop is single-threaded, so a request can sit in the backlog
+// behind another build's compile, and that wait must not eat
+// this compile's deadline. The client allows one budget of
+// queue wait for STARTED, then a fresh budget for the reply.
+// "retiring" on EXIT means this compile reached the daemon's
+// compile/lifetime cap: the daemon deletes its state file
+// before replying and exits after, and the client starts a
+// replacement in the background so the next build is warm
+// instead of paying a guaranteed cold build at every cap.
 //
 // Fail-safe by design: every daemon failure (not running, wrong
 // fingerprint, bad token, transport error, ERROR response) falls
@@ -127,7 +140,14 @@ const (
 // false trip only costs a cold compile (the build still
 // completes), never a failure.
 var (
-	daemonDialTimeout         = 10 * time.Second
+	daemonDialTimeout = 10 * time.Second
+	// daemonCompileTimeoutWarm is the default warm-compile
+	// budget; tools with legitimately longer warm work carry
+	// their own (compilerDaemonTool.WarmCompileTimeout — R8
+	// shrinking a big project on the phone is minutes, and a
+	// 3-minute deadline killed it and paid a cold shrink on
+	// top). Queue wait behind another compile is excluded
+	// either way (the STARTED line, above).
 	daemonCompileTimeoutWarm  = 3 * time.Minute
 	daemonCompileTimeoutFirst = 5 * time.Minute
 	daemonStartTimeout        = 60 * time.Second
@@ -144,6 +164,17 @@ var (
 	// DaemonPrewarm.java) — keep that above this budget, or the
 	// app kills a stop the CLI would have completed.
 	daemonStopTimeout = 120 * time.Second
+)
+
+// Reply caps: a wedged or corrupt daemon must not OOM or hang
+// the CLI. The header (EXIT/ERROR line) is a few dozen bytes in
+// honest use; 4 KiB is generous. Captured compiler output is
+// diagnostics — even a huge failing build prints far under
+// 64 MiB. Breaching either cap is a daemon failure: the client
+// falls back to a cold compile, exactly like an ERROR reply.
+const (
+	daemonReplyHeaderCap = 4096
+	daemonReplyOutputCap = 64 << 20
 )
 
 // daemonCompileTimeoutError reports a COMPILE request that got no
@@ -200,9 +231,13 @@ type compilerDaemonTool struct {
 	TokenJarID               string
 	MainClass                string
 	FingerprintExtraRequired bool
-	SpawnExtraArgs           func(javaMajor int) []string
-	TempDir                  func(fs *services.FileService) (string, error)
-	WarmupArgs               func(c *compilerDaemonClient, classpath []string, kaptClasspath string) (string, error)
+	// WarmCompileTimeout is this tool's warm-compile budget
+	// (queue wait excluded); zero means
+	// daemonCompileTimeoutWarm.
+	WarmCompileTimeout time.Duration
+	SpawnExtraArgs     func(javaMajor int) []string
+	TempDir            func(fs *services.FileService) (string, error)
+	WarmupArgs         func(c *compilerDaemonClient, classpath []string, kaptClasspath string) (string, error)
 	// WarmupExtraArgs optionally builds extra warmup requests
 	// sent after the main warmup compile and after the warm
 	// marker lands (see warmup): the R8 daemon preloads its ASM
@@ -759,8 +794,16 @@ func (c *compilerDaemonClient) decideCompile() (daemonCompileDecision, *compiler
 // buffers a compile's output and returns it at the end, so
 // lines arrive in one burst — the task heartbeat covers the
 // wait.
-func (c *compilerDaemonClient) compile(argsFile string, startBackground func()) (served bool, err error) {
-	return c.requestWarm(argsFile, daemonCompileTimeoutWarm, c.logLine, startBackground)
+func (c *compilerDaemonClient) compile(argsFile string, startBackground func(retiring bool)) (served bool, err error) {
+	return c.requestWarm(argsFile, c.warmCompileTimeout(), c.logLine, startBackground, true)
+}
+
+// warmCompileTimeout is this tool's warm-compile budget.
+func (c *compilerDaemonClient) warmCompileTimeout() time.Duration {
+	if c.tool.WarmCompileTimeout > 0 {
+		return c.tool.WarmCompileTimeout
+	}
+	return daemonCompileTimeoutWarm
 }
 
 // compileWarmOnly is compile for work that must never start a
@@ -776,23 +819,38 @@ func (c *compilerDaemonClient) compile(argsFile string, startBackground func()) 
 // jar the cold fallback has already stripped. Output goes to
 // logFn (the strip cache captures it), not c.logLine.
 func (c *compilerDaemonClient) compileWarmOnly(argsFile string, timeout time.Duration, logFn func(string)) (served bool, err error) {
-	return c.requestWarm(argsFile, timeout, logFn, nil)
+	// No queue-wait extension: the caller's whole point is a
+	// bounded total wait (see above), STARTED or not.
+	return c.requestWarm(argsFile, timeout, logFn, nil, false)
 }
 
 // requestWarm is compile's shared body: the cold-if-not-warm
 // decision, one request to the warm daemon, and the fallback
 // rules. startBackground may be nil (compileWarmOnly).
-func (c *compilerDaemonClient) requestWarm(argsFile string, timeout time.Duration, logFn func(string), startBackground func()) (served bool, err error) {
+func (c *compilerDaemonClient) requestWarm(argsFile string, timeout time.Duration, logFn func(string), startBackground func(retiring bool), extendOnStarted bool) (served bool, err error) {
 	decision, st := c.decideCompile()
 	if decision != daemonUseWarm {
 		if decision == daemonColdNotWarm && startBackground != nil {
-			startBackground()
+			startBackground(false)
 		}
 		return false, nil
 	}
-	code, output, reqErr := c.compileRequest(st.Port, argsFile, timeout)
+	code, output, retiring, reqErr := c.compileRequest(st.Port, argsFile, timeout, extendOnStarted)
 	if reqErr == nil {
 		feedDaemonOutput(output, logFn)
+		if retiring && startBackground != nil {
+			// The daemon reached its compile/lifetime cap on
+			// this compile and is exiting (its state file is
+			// already gone): start the replacement now, in
+			// the background, so the next build finds a warm
+			// daemon instead of paying the cap as a cold
+			// build. The starter's retirement claim is
+			// separate from the per-build start claim — a
+			// warmer already spawned this build does not
+			// cover a retirement that happens after it.
+			c.debugf("%s daemon is retiring after this compile (compile/lifetime cap) — starting its replacement in the background", c.tool.Name)
+			startBackground(true)
+		}
 		if code == 0 {
 			// A served compile warms the daemon: a later
 			// `start` must not pay for a second warmup
@@ -815,13 +873,13 @@ func (c *compilerDaemonClient) requestWarm(argsFile string, timeout time.Duratio
 		// can say so loudly.
 		c.killStaleDaemon(st)
 		if startBackground != nil {
-			startBackground()
+			startBackground(false)
 		}
 		return false, timeoutErr
 	}
 	c.debugf("%s daemon on port %d did not answer (%v) — falling back to cold", c.tool.Name, st.Port, reqErr)
 	if startBackground != nil {
-		startBackground()
+		startBackground(false)
 	}
 	return false, nil
 }
@@ -884,21 +942,31 @@ func (c *compilerDaemonClient) removeStateIfMatches(st *compilerDaemonState) {
 // compileRequest sends one COMPILE request and reads the reply.
 // reqErr is non-nil on any transport failure or an ERROR reply
 // (both mean "fall back to cold"); on an EXIT reply it returns
-// the exit code and the raw captured output. A request that gets
-// no reply within timeout returns a daemonCompileTimeoutError —
-// the daemon is wedged, not merely slow — so the caller can kill
-// it instead of retrying it.
-func (c *compilerDaemonClient) compileRequest(port int, argsFile string, timeout time.Duration) (code int, output []byte, reqErr error) {
+// the exit code, the raw captured output, and whether the
+// daemon is retiring after this compile. A request that gets no
+// reply within its budget returns a daemonCompileTimeoutError —
+// the daemon is wedged, not merely slow — so the caller can
+// kill it instead of retrying it. With extendOnStarted the
+// budget covers the compile itself: one extra budget of queue
+// wait is allowed for the daemon's STARTED line (the request
+// sat in the accept backlog behind another compile), and the
+// deadline resets when STARTED arrives. Without it (the strip
+// service's bounded total wait) the deadline is fixed.
+func (c *compilerDaemonClient) compileRequest(port int, argsFile string, timeout time.Duration, extendOnStarted bool) (code int, output []byte, retiring bool, reqErr error) {
 	token, err := jarsecurity.MintToken(c.tool.TokenJarID)
 	if err != nil {
-		return 0, nil, fmt.Errorf("cannot mint the per-compile token: %w", err)
+		return 0, nil, false, fmt.Errorf("cannot mint the per-compile token: %w", err)
 	}
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), daemonDialTimeout)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	deadline := time.Now().Add(timeout)
+	if extendOnStarted {
+		deadline = deadline.Add(timeout)
+	}
+	_ = conn.SetDeadline(deadline)
 	verboseFlag := "0"
 	if c.debug {
 		verboseFlag = "1"
@@ -908,15 +976,19 @@ func (c *compilerDaemonClient) compileRequest(port int, argsFile string, timeout
 	req := "COMPILE\nARGS " + argsFile + "\nTOKEN " + token + "\nVERBOSE " + verboseFlag + "\nEND\n"
 	if _, err := conn.Write([]byte(req)); err != nil {
 		if isTimeoutError(err) {
-			return 0, nil, &daemonCompileTimeoutError{tool: c.tool.Name, timeout: timeout, cause: err}
+			return 0, nil, false, &daemonCompileTimeoutError{tool: c.tool.Name, timeout: timeout, cause: err}
 		}
-		return 0, nil, err
+		return 0, nil, false, err
 	}
-	code, output, err = c.readDaemonReply(conn)
+	var onStarted func()
+	if extendOnStarted {
+		onStarted = func() { _ = conn.SetDeadline(time.Now().Add(timeout)) }
+	}
+	code, output, retiring, err = c.readDaemonReply(conn, onStarted)
 	if err != nil && isTimeoutError(err) {
-		return 0, nil, &daemonCompileTimeoutError{tool: c.tool.Name, timeout: timeout, cause: err}
+		return 0, nil, false, &daemonCompileTimeoutError{tool: c.tool.Name, timeout: timeout, cause: err}
 	}
-	return code, output, err
+	return code, output, retiring, err
 }
 
 // daemonDialError marks a request that never reached the daemon
@@ -951,42 +1023,88 @@ func (c *compilerDaemonClient) stopRequest(port int, timeout time.Duration) erro
 	if _, err := conn.Write([]byte(req)); err != nil {
 		return err
 	}
-	_, _, err = c.readDaemonReply(conn)
+	_, _, _, err = c.readDaemonReply(conn, nil)
 	return err
 }
 
-// readDaemonReply reads one daemon reply: "EXIT <code> <n>" plus n
-// raw bytes, or "ERROR <message>".
-func (c *compilerDaemonClient) readDaemonReply(conn net.Conn) (code int, output []byte, reqErr error) {
+// readDaemonReply reads one daemon reply: an optional STARTED
+// line (onStarted fires — the compile budget starts there, see
+// compileRequest), then "EXIT <code> <n>[ retiring]" plus n raw
+// bytes, or "ERROR <message>". Header and output are capped
+// (daemonReplyHeaderCap / daemonReplyOutputCap): breaching a
+// cap is a daemon failure, returned as an error so the caller
+// falls back to cold — a wedged daemon streaming garbage must
+// not OOM the CLI. A reply with no STARTED (an older daemon, a
+// test fake) is accepted as before.
+func (c *compilerDaemonClient) readDaemonReply(conn net.Conn, onStarted func()) (code int, output []byte, retiring bool, reqErr error) {
 	reader := bufio.NewReader(conn)
-	header, err := reader.ReadString('\n')
+	header, err := readDaemonHeaderLine(reader)
 	if err != nil {
-		return 0, nil, fmt.Errorf("no reply from the %s daemon: %w", c.tool.Name, err)
+		return 0, nil, false, fmt.Errorf("no reply from the %s daemon: %w", c.tool.Name, err)
 	}
-	header = strings.TrimRight(header, "\r\n")
+	if header == "STARTED" {
+		if onStarted != nil {
+			onStarted()
+		}
+		header, err = readDaemonHeaderLine(reader)
+		if err != nil {
+			return 0, nil, false, fmt.Errorf("no reply from the %s daemon after STARTED: %w", c.tool.Name, err)
+		}
+	}
 	if strings.HasPrefix(header, "ERROR ") {
-		return 0, nil, fmt.Errorf("%s daemon refused the request: %s", c.tool.Name, strings.TrimPrefix(header, "ERROR "))
-	}
-	if !strings.HasPrefix(header, "EXIT ") {
-		return 0, nil, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
+		return 0, nil, false, fmt.Errorf("%s daemon refused the request: %s", c.tool.Name, strings.TrimPrefix(header, "ERROR "))
 	}
 	parts := strings.Split(header, " ")
-	if len(parts) != 3 {
-		return 0, nil, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
+	if len(parts) < 3 || len(parts) > 4 || parts[0] != "EXIT" {
+		return 0, nil, false, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
+	}
+	if len(parts) == 4 {
+		if parts[3] != "retiring" {
+			return 0, nil, false, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
+		}
+		retiring = true
 	}
 	code, err = strconv.Atoi(parts[1])
-	if err != nil {
-		return 0, nil, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
+	if err != nil || code < 0 {
+		return 0, nil, false, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
 	}
 	n, err := strconv.Atoi(parts[2])
 	if err != nil || n < 0 {
-		return 0, nil, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
+		return 0, nil, false, fmt.Errorf("unexpected reply from the %s daemon: %q", c.tool.Name, header)
+	}
+	if n > daemonReplyOutputCap {
+		return 0, nil, false, fmt.Errorf("the %s daemon claimed %d bytes of compile output, over the %d-byte cap — treating it as wedged and falling back to cold", c.tool.Name, n, daemonReplyOutputCap)
 	}
 	output = make([]byte, n)
 	if _, err := io.ReadFull(reader, output); err != nil {
-		return 0, nil, fmt.Errorf("short reply from the %s daemon: %w", c.tool.Name, err)
+		return 0, nil, false, fmt.Errorf("short reply from the %s daemon: %w", c.tool.Name, err)
 	}
-	return code, output, nil
+	return code, output, retiring, nil
+}
+
+// readDaemonHeaderLine reads one LF-terminated reply header
+// line, bounded by daemonReplyHeaderCap. ReadString would
+// happily buffer a newline-free garbage stream until the
+// deadline (or memory) ran out; ReadSlice fragments are
+// accumulated only up to the cap. The returned line has no
+// trailing CR/LF. A timeout from the connection deadline is
+// preserved wrapped, for isTimeoutError.
+func readDaemonHeaderLine(reader *bufio.Reader) (string, error) {
+	var buf []byte
+	for {
+		frag, err := reader.ReadSlice('\n')
+		if len(buf)+len(frag) > daemonReplyHeaderCap {
+			return "", fmt.Errorf("reply header over the %d-byte cap", daemonReplyHeaderCap)
+		}
+		buf = append(buf, frag...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(buf), "\r\n"), nil
+	}
 }
 
 // compilerDaemonWarmState is the warm marker (warm.json): a daemon
@@ -1043,6 +1161,100 @@ func (c *compilerDaemonClient) markWarm(st *compilerDaemonState) {
 		return
 	}
 	_ = os.Rename(tmp, c.warmFile())
+	// Warmth proven: any warmup-failure backoff is over.
+	_ = os.Remove(c.warmupFailureFile())
+}
+
+// compilerDaemonWarmupFailure is the warmup-failure backoff
+// marker (warmup-failed.json): a warmup that keeps failing
+// (a deterministic classpath/args problem) used to be retried
+// by every build's background starter — a full warmup compile
+// taxed onto every build, forever. Now a failed warmup backs
+// off: queued/background starts skip the warmup (and the
+// spawn) until the marker expires, doubling per consecutive
+// failure from 5 to 30 minutes. An explicit start (manual, the
+// app's launch prewarm — no stop-epoch snapshot) always
+// retries at once: that is the user asking. A fingerprint
+// change (new jar/JDK/env) also retries at once. Builds
+// compile cold meanwhile, exactly as they did between failed
+// warmups before — just without paying for the failure again.
+type compilerDaemonWarmupFailure struct {
+	Fingerprint string `json:"fingerprint"`
+	FailedUnix  int64  `json:"failedUnix"`
+	Failures    int    `json:"failures"`
+	Reason      string `json:"reason"`
+}
+
+func (c *compilerDaemonClient) warmupFailureFile() string {
+	return filepath.Join(c.dir(), "warmup-failed.json")
+}
+
+// warmupBackoff is how long consecutive warmup failures back
+// off: 5m, 10m, 20m, then 30m flat.
+func warmupBackoff(failures int) time.Duration {
+	d := 5 * time.Minute
+	for i := 1; i < failures && d < 30*time.Minute; i++ {
+		d *= 2
+	}
+	if d > 30*time.Minute {
+		d = 30 * time.Minute
+	}
+	return d
+}
+
+// warmupBackoffRemaining reports the backoff still in force
+// for fp, or 0 when a warmup may run (no marker, a different
+// fingerprint, or the marker expired).
+func (c *compilerDaemonClient) warmupBackoffRemaining(fp string, now time.Time) time.Duration {
+	raw, err := os.ReadFile(c.warmupFailureFile())
+	if err != nil {
+		return 0
+	}
+	var f compilerDaemonWarmupFailure
+	if err := json.Unmarshal(raw, &f); err != nil || f.Fingerprint != fp || f.Failures <= 0 {
+		return 0
+	}
+	remaining := time.Unix(f.FailedUnix, 0).Add(warmupBackoff(f.Failures)).Sub(now)
+	if remaining <= 0 {
+		return 0
+	}
+	return remaining
+}
+
+// recordWarmupFailure writes/refreshes the backoff marker.
+func (c *compilerDaemonClient) recordWarmupFailure(fp string, cause error) {
+	failures := 1
+	if raw, err := os.ReadFile(c.warmupFailureFile()); err == nil {
+		var f compilerDaemonWarmupFailure
+		if err := json.Unmarshal(raw, &f); err == nil && f.Fingerprint == fp && f.Failures > 0 {
+			failures = f.Failures + 1
+		}
+	}
+	reason := cause.Error()
+	if len(reason) > 200 {
+		reason = reason[:200]
+	}
+	raw, err := json.Marshal(compilerDaemonWarmupFailure{
+		Fingerprint: fp, FailedUnix: time.Now().Unix(), Failures: failures, Reason: reason,
+	})
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		return
+	}
+	tmp := c.warmupFailureFile() + ".tmp." + daemonTmpSuffix()
+	if err := os.WriteFile(tmp, raw, 0644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, c.warmupFailureFile())
+	c.debugf("%s daemon warmup failed (%v) — background starts back off for %s instead of retrying the warmup on every build; an explicit '%s-daemon start' retries at once", c.tool.Name, cause, warmupBackoff(failures), strings.ToLower(c.tool.Name))
+}
+
+// warmupBackoffError is start()'s answer while a backoff is in
+// force for a queued/background start.
+func (c *compilerDaemonClient) warmupBackoffError(remaining time.Duration) error {
+	return fmt.Errorf("the %s daemon warmup failed recently and is backing off for another %s — not retrying it on this build (an explicit start retries at once)", c.tool.Name, remaining.Round(time.Second))
 }
 
 // errDaemonStartStopped reports a queued background start
@@ -1165,6 +1377,12 @@ func (c *compilerDaemonClient) start(classpath []string, kaptClasspath string) (
 			}
 		}
 	}
+	if c.startEpochSet {
+		if remaining := c.warmupBackoffRemaining(fp, time.Now()); remaining > 0 {
+			c.debugf("%s daemon warmup is in failure backoff (%s left) — skipping the background start; builds compile cold until it expires or an explicit start retries", c.tool.Name, remaining.Round(time.Second))
+			return false, false, c.warmupBackoffError(remaining)
+		}
+	}
 	started, err = c.ensureRunning(fp)
 	if err != nil {
 		return false, false, err
@@ -1194,7 +1412,17 @@ func (c *compilerDaemonClient) start(classpath []string, kaptClasspath string) (
 	if st, err := c.readState(); err == nil && st.Fingerprint == fp && c.isWarm(st) {
 		return started, true, nil
 	}
+	// Re-check the backoff under the warmup lock: the starter
+	// ahead of us may have just failed the warmup and recorded
+	// it — queueing a second doomed warmup behind it is the
+	// exact tax the marker exists to remove.
+	if c.startEpochSet {
+		if remaining := c.warmupBackoffRemaining(fp, time.Now()); remaining > 0 {
+			return started, false, c.warmupBackoffError(remaining)
+		}
+	}
 	if err := c.warmup(classpath, kaptClasspath); err != nil {
+		c.recordWarmupFailure(fp, err)
 		return started, false, err
 	}
 	return started, true, nil
@@ -1227,7 +1455,7 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 	}
 	// The first compile loads the compiler: give it the
 	// first-compile budget, not the warm one.
-	code, output, reqErr := c.compileRequest(st.Port, argsFile, daemonCompileTimeoutFirst)
+	code, output, _, reqErr := c.compileRequest(st.Port, argsFile, daemonCompileTimeoutFirst, true)
 	if reqErr != nil {
 		return fmt.Errorf("warmup compile did not answer: %w", reqErr)
 	}
@@ -1260,7 +1488,7 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 			c.debugf("%s daemon extra warmup skipped: %v", c.tool.Name, err)
 		} else {
 			for _, extraFile := range extraFiles {
-				if _, _, reqErr := c.compileRequest(st.Port, extraFile, daemonCompileTimeoutFirst); reqErr != nil {
+				if _, _, _, reqErr := c.compileRequest(st.Port, extraFile, daemonCompileTimeoutFirst, true); reqErr != nil {
 					c.debugf("%s daemon extra warmup request failed: %v", c.tool.Name, reqErr)
 					break
 				}

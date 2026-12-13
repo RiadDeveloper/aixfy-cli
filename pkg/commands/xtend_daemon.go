@@ -46,6 +46,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/services"
@@ -66,12 +67,13 @@ type xtendDaemonClient = compilerDaemonClient
 // with fastJVMArgs + -Djava.io.tmpdir only, and the daemon spawn
 // mirrors that exactly, JIT cap included (daemonJITCapArgs).
 var xtendDaemonTool = compilerDaemonTool{
-	Name:           "Xtend",
-	DirName:        "xtend-daemon",
-	EnvVar:         "AIXFY_XTEND_DAEMON",
-	TokenJarID:     jarsecurity.JarIDXtendDriver,
-	MainClass:      "com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendDaemonKt",
-	SpawnExtraArgs: daemonJITCapArgs,
+	Name:               "Xtend",
+	WarmCompileTimeout: 3 * time.Minute,
+	DirName:            "xtend-daemon",
+	EnvVar:             "AIXFY_XTEND_DAEMON",
+	TokenJarID:         jarsecurity.JarIDXtendDriver,
+	MainClass:          "com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendDaemonKt",
+	SpawnExtraArgs:     daemonJITCapArgs,
 	TempDir: func(fs *services.FileService) (string, error) {
 		return xtendTempDir(fs)
 	},

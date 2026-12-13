@@ -67,12 +67,15 @@ type d8DaemonClient = compilerDaemonClient
 // runs with fastJVMArgs (the capped JIT) only, and the daemon
 // spawn carries the same JIT cap (daemonJITCapArgs).
 var d8DaemonTool = compilerDaemonTool{
-	Name:           "D8",
-	DirName:        "d8-daemon",
-	EnvVar:         "AIXFY_D8_DAEMON",
-	TokenJarID:     jarsecurity.JarIDD8Daemon,
-	MainClass:      "com.riaddeveloper.aixfy.daemon.AixfyD8Daemon",
-	SpawnExtraArgs: daemonJITCapArgs,
+	Name: "D8",
+	// Dexing a big project on the phone legitimately runs
+	// past the 3-minute default; queue wait is excluded.
+	WarmCompileTimeout: 5 * time.Minute,
+	DirName:            "d8-daemon",
+	EnvVar:             "AIXFY_D8_DAEMON",
+	TokenJarID:         jarsecurity.JarIDD8Daemon,
+	MainClass:          "com.riaddeveloper.aixfy.daemon.AixfyD8Daemon",
+	SpawnExtraArgs:     daemonJITCapArgs,
 	TempDir: func(fs *services.FileService) (string, error) {
 		return d8TempDir(fs)
 	},

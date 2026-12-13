@@ -78,7 +78,7 @@ func TestDaemonCompileWarmServes(t *testing.T) {
 	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, true)
 
 	starts := 0
-	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestDaemonCompileNotRunningGoesColdAndStartsBackground(t *testing.T) {
 	c, _ := testDaemonClient(t)
 	starts := 0
 	t0 := time.Now()
-	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestDaemonCompileWarmupInFlightGoesCold(t *testing.T) {
 	}
 
 	starts := 0
-	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestDaemonCompileStaleOrDeadGoesCold(t *testing.T) {
 	// Fingerprint mismatch (warm marker is for the old daemon).
 	writeDaemonState(t, c, port, "stale-fingerprint", true)
 	starts := 0
-	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil || served {
 		t.Errorf("stale fingerprint compile = served=%v err=%v, want cold", served, err)
 	}
@@ -179,7 +179,7 @@ func TestDaemonCompileStaleOrDeadGoesCold(t *testing.T) {
 	// Warm marker matches but nothing answers on the port.
 	writeDaemonState(t, c, 1, fp, true)
 	starts = 0
-	served, err = c.compile("/tmp/fake.args", func() { starts++ })
+	served, err = c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil || served {
 		t.Errorf("dead daemon compile = served=%v err=%v, want cold", served, err)
 	}
@@ -205,7 +205,7 @@ func TestDaemonCompileFailureNeverRetriesCold(t *testing.T) {
 	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, true)
 
 	starts := 0
-	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if !served {
 		t.Error("a daemon compile failure must report served=true (no cold retry)")
 	}
@@ -234,7 +234,7 @@ func TestDaemonCompileErrorReplyGoesColdAndRestarts(t *testing.T) {
 	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, true)
 
 	starts := 0
-	served, err := c.compile("/tmp/fake.args", func() { starts++ })
+	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -330,12 +330,12 @@ func TestStartDaemonInBackgroundDedupsPerTool(t *testing.T) {
 		return nil
 	}
 
-	bc.startDaemonInBackground(daemonToolJavac, c, nil, "")
-	bc.startDaemonInBackground(daemonToolJavac, c, nil, "")
-	bc.startDetachedDaemonWarmer(daemonToolKotlin)
-	bc.startDetachedDaemonWarmer(daemonToolKotlin)
+	bc.startDaemonInBackground(daemonToolJavac, c, nil, "", false)
+	bc.startDaemonInBackground(daemonToolJavac, c, nil, "", false)
+	bc.startDetachedDaemonWarmer(daemonToolKotlin, false)
+	bc.startDetachedDaemonWarmer(daemonToolKotlin, false)
 	// The other mechanism for an already-claimed tool dedups too.
-	bc.startDaemonInBackground(daemonToolKotlin, c, nil, "")
+	bc.startDaemonInBackground(daemonToolKotlin, c, nil, "", false)
 
 	if strings.Join(spawned, ",") != "kotlin" {
 		t.Errorf("detached warmers spawned = %v, want exactly [kotlin]", spawned)

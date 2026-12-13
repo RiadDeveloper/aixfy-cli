@@ -21,6 +21,18 @@ import org.eclipse.xtext.validation.Issue
 object AixfyXtendDriver {
     private const val ENGINE = "2.38.0"
 
+    /**
+     * Distinct from a compile failure (1): the engine itself
+     * threw. The daemon maps this to an ERROR reply so the
+     * client falls back to a cold compile (the same treatment
+     * every other tool's daemon gives an unexpected exception);
+     * the cold main maps it back to exit 1, so cold behaviour
+     * is unchanged. Returning 1 here — the old shape — made a
+     * daemon engine crash indistinguishable from a real
+     * compile error, and the build failed with no cold retry.
+     */
+    const val ENGINE_FAILURE = -1
+
     // log4j's BasicConfigurator adds a ConsoleAppender to the root
     // logger on EVERY call: in the daemon this JVM serves many
     // compiles, so an unguarded call here would duplicate every
@@ -78,7 +90,7 @@ object AixfyXtendDriver {
             c.compile()
         } catch (t: Throwable) {
             AixfyXtendLogger.err("Xtend compiler failed: ${t.message ?: t.javaClass.name}")
-            return 1
+            return ENGINE_FAILURE
         }
         if (!ok || c.errors > 0) {
             if (c.errors > 0) AixfyXtendLogger.err("Xtend compilation failed with ${c.errors} error(s)")

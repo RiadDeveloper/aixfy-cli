@@ -119,9 +119,9 @@ func hungDaemon(t *testing.T) (net.Listener, *atomic.Int32) {
 // quickly, loudly (the error), and with exactly one request
 // (no retry of the same daemon).
 func TestKotlinDaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
-	oldWarm := daemonCompileTimeoutWarm
-	daemonCompileTimeoutWarm = 300 * time.Millisecond
-	t.Cleanup(func() { daemonCompileTimeoutWarm = oldWarm })
+	oldWarm := kotlinDaemonTool.WarmCompileTimeout
+	kotlinDaemonTool.WarmCompileTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { kotlinDaemonTool.WarmCompileTimeout = oldWarm })
 
 	c, _ := testDaemonClient(t)
 	fp, err := c.fingerprint()

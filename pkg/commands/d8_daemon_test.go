@@ -228,9 +228,9 @@ func TestD8DaemonCompileErrorFallsBackToCold(t *testing.T) {
 }
 
 func TestD8DaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
-	oldWarm := daemonCompileTimeoutWarm
-	daemonCompileTimeoutWarm = 300 * time.Millisecond
-	t.Cleanup(func() { daemonCompileTimeoutWarm = oldWarm })
+	oldWarm := d8DaemonTool.WarmCompileTimeout
+	d8DaemonTool.WarmCompileTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { d8DaemonTool.WarmCompileTimeout = oldWarm })
 
 	c, _ := testD8DaemonClient(t)
 	fp, err := c.fingerprint()
