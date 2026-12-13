@@ -37,7 +37,7 @@ aixfy doctor   # tells you if the JDK is missing, in Termux terms
 
 Honest limit: **Termux was never live-tested** — the binary is cross-compiled from Linux and only verified to build and (for the Linux target) run; if it misbehaves on your phone, report the exact error. No Termux-specific feature limits are claimed: the same build runs, with the same JDK 17+ requirement.
 
-Building from source instead: clone the repo, run `git lfs pull` (the Gradle launcher jar, ~140 MB, is stored with Git LFS), then generate the key file and build. Building the CLI itself needs Go 1.26.4.
+Building from source instead: clone the repo, run `git lfs pull` (the Gradle launcher jar, ~140 MB, is stored with Git LFS), then generate the key file and build. Building the CLI itself needs Go 1.26.12.
 
 A fresh clone cannot `go build` straight away: `pkg/jarsecurity/keys.go` is generated, never committed, and a build without it fails at compile time by design. Generate it first with `go generate ./pkg/jarsecurity` — that needs the signing-key directory, which lives outside the repo (see [docs/jar-security.md](docs/jar-security.md), "Keys"). Without those keys there is no way to build a working binary from source; the release binaries and CI (which generates the file from repository secrets) are the only working paths.
 

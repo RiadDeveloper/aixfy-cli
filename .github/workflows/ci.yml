@@ -106,9 +106,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          # go.mod's minimum (1.26.4): pin it so code using a newer Go
-          # feature fails here instead of breaking 1.26.4 users.
-          go-version: "1.26.4"
+          # go.mod's minimum (1.26.12): pin it so code using a newer Go
+          # feature fails here instead of breaking 1.26.12 users.
+          go-version: "1.26.12"
           cache: true
 
       - name: Set up JDK 17
@@ -488,7 +488,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version: "1.26.12"
           cache: true
 
       - name: Set up JDK 17
@@ -697,7 +697,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version: "1.26.12"
           cache: true
 
       - name: Set up JDK 17
