@@ -1,6 +1,8 @@
 package blocks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"os"
@@ -71,7 +73,34 @@ func looksLikeHexColor(defaultValue string) bool {
 var regularFace font.Face
 var measureMu sync.Mutex
 
+// The font is selected once per process and memoised: the
+// measuring face (init below) and the rasterizer's parsedTTF must
+// be the same font, and FontIdentity must name the font actually
+// in memory — a system font file replaced mid-process (watch
+// mode) must not make the docs/blocks cache key claim the new
+// font while rendering still uses the loaded one.
+var (
+	fontOnce           sync.Once
+	loadedFont         *truetype.Font
+	loadedFontIdentity string
+)
+
+// FontIdentity names the font block rendering uses in this
+// process: the system font file loadFont selected (path + content
+// hash), or the embedded GoRegular fallback. The docs/blocks
+// cache key includes it — the same components.json renders
+// different PNG bytes under Arial than under the fallback.
+func FontIdentity() string {
+	loadFont()
+	return loadedFontIdentity
+}
+
 func loadFont() *truetype.Font {
+	fontOnce.Do(selectFont)
+	return loadedFont
+}
+
+func selectFont() {
 	paths := []string{
 		"C:\\Windows\\Fonts\\arial.ttf",
 		"C:\\Windows\\Fonts\\Arial.ttf",
@@ -88,13 +117,18 @@ func loadFont() *truetype.Font {
 		if err == nil {
 			f, err := truetype.Parse(data)
 			if err == nil {
-				return f
+				sum := sha256.Sum256(data)
+				loadedFont = f
+				loadedFontIdentity = "file:" + p + ":" + hex.EncodeToString(sum[:])
+				return
 			}
 		}
 	}
 	// Fallback to GoRegular
 	f, _ := truetype.Parse(goregular.TTF)
-	return f
+	sum := sha256.Sum256(goregular.TTF)
+	loadedFont = f
+	loadedFontIdentity = "embedded:goregular:" + hex.EncodeToString(sum[:])
 }
 
 func init() {

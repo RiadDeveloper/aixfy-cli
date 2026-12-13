@@ -8360,9 +8360,12 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	return job
 }
 
-// generateDocsAndBlocks is the overlapped work itself, split out
-// so tests can drive it without a full build.
-func generateDocsAndBlocks(rawDir, cwd string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
+// generateDocsAndBlocksUncached is the overlapped work itself,
+// split out so tests can drive it without a full build. The
+// generateDocsAndBlocks wrapper in docs_blocks_cache.go skips it
+// when the docs/blocks cache proves the outputs on disk are
+// already exactly what it would write.
+func generateDocsAndBlocksUncached(rawDir, cwd string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
 	if genDocs {
 		if err := docs.Generate(rawDir, cwd, targetPlatform); err != nil {
 			return err
