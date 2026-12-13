@@ -842,7 +842,7 @@ func TestBuildRejectsConflictingShrinkerAndResolver(t *testing.T) {
 			}
 			bc := NewBuildCommand(fs, services.NewLogger(), lib)
 			var code int
-			out := captureStdout(t, func() {
+			_, errOut := captureStdoutStderr(t, func() {
 				// Run(debug, proguard, r8, zipOptimize, r8Dex,
 				// blocks, keepManifest, gradle, maven, minSdk, kt,
 				// versionedAix, alphabetical).
@@ -851,8 +851,8 @@ func TestBuildRejectsConflictingShrinkerAndResolver(t *testing.T) {
 			if code == 0 {
 				t.Fatalf("build with %s succeeded, want a loud rejection", tc.name)
 			}
-			if !strings.Contains(out, tc.needle) {
-				t.Fatalf("build output does not name the conflict %q; output was:\n%s", tc.needle, out)
+			if !strings.Contains(errOut, tc.needle) {
+				t.Fatalf("build output does not name the conflict %q; stderr was:\n%s", tc.needle, errOut)
 			}
 		})
 	}
@@ -882,7 +882,7 @@ func TestBuildRejectsOutOfRangeMinSdk(t *testing.T) {
 			}
 			bc := NewBuildCommand(fs, services.NewLogger(), lib)
 			var code int
-			out := captureStdout(t, func() {
+			_, errOut := captureStdoutStderr(t, func() {
 				code = bc.Run(false, false, false, false, false, false, false, false, false, minSdk, false, false, false)
 			})
 			if code == 0 {
@@ -890,8 +890,8 @@ func TestBuildRejectsOutOfRangeMinSdk(t *testing.T) {
 			}
 			// The message carries the value: "--minSdk 99 is out
 			// of range (1-37)".
-			if !strings.Contains(out, "is out of range (1-37)") {
-				t.Fatalf("build --minSdk %d output does not name the range; output was:\n%s", minSdk, out)
+			if !strings.Contains(errOut, "is out of range (1-37)") {
+				t.Fatalf("build --minSdk %d output does not name the range; stderr was:\n%s", minSdk, errOut)
 			}
 		})
 	}

@@ -345,17 +345,17 @@ func TestCycle3B_BuildWithLockHeldDoesNotRetakeLock(t *testing.T) {
 	bc := NewBuildCommand(fs, lgr, nil)
 	bc.lockHeld = true
 	var code int
-	out := captureStdout(t, func() {
+	out, errOut := captureStdoutStderr(t, func() {
 		code = bc.Run(false, false, false, false, false, false, false, false, false, 0, false, false, false)
 	})
 	if code == 0 {
 		t.Fatal("build with lockHeld succeeded with no aixfy.yml, want a failure")
 	}
-	if strings.Contains(out, "another aixfy build") {
-		t.Fatalf("build with lockHeld refused on the lock it already holds; output was:\n%s", out)
+	if strings.Contains(out+errOut, "another aixfy build") {
+		t.Fatalf("build with lockHeld refused on the lock it already holds; stdout:\n%s\nstderr:\n%s", out, errOut)
 	}
-	if !strings.Contains(out, "no aixfy.yml") {
-		t.Fatalf("build with lockHeld failed with %q, want it to get past the lock and fail on the missing aixfy.yml", out)
+	if !strings.Contains(errOut, "no aixfy.yml") {
+		t.Fatalf("build with lockHeld failed with stderr %q, want it to get past the lock and fail on the missing aixfy.yml", errOut)
 	}
 	cycle2BAssertLockIntact(t, fs, before)
 }
@@ -373,14 +373,14 @@ func TestCycle3B_BuildWithoutLockHeldRefuses(t *testing.T) {
 	defer unlock()
 	bc := NewBuildCommand(fs, lgr, nil)
 	var code int
-	out := captureStdout(t, func() {
+	_, errOut := captureStdoutStderr(t, func() {
 		code = bc.Run(false, false, false, false, false, false, false, false, false, 0, false, false, false)
 	})
 	if code == 0 {
 		t.Fatal("build succeeded while a build held the lock, want a loud refusal")
 	}
-	if !strings.Contains(out, "another aixfy build") {
-		t.Fatalf("build refusal did not name the held lock; output was:\n%s", out)
+	if !strings.Contains(errOut, "another aixfy build") {
+		t.Fatalf("build refusal did not name the held lock; stderr was:\n%s", errOut)
 	}
 	cycle2BAssertLockIntact(t, fs, before)
 }

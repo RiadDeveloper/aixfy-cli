@@ -59,12 +59,12 @@ func TestUpgradeRunRefusesWhileLocked(t *testing.T) {
 	defer release()
 
 	var code int
-	out := captureStdout(t, func() { code = u.Run(false, "", "9.9.9") })
+	_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", "9.9.9") })
 	if code == 0 {
 		t.Fatalf("upgrade succeeded while the lock was held")
 	}
-	if !strings.Contains(out, "already running") {
-		t.Errorf("locked upgrade did not say another upgrade is running: %q", out)
+	if !strings.Contains(errOut, "already running") {
+		t.Errorf("locked upgrade did not say another upgrade is running: %q", errOut)
 	}
 	if len(api.pathsSnapshot()) != 0 {
 		t.Errorf("locked upgrade made API calls; paths seen: %v", api.pathsSnapshot())

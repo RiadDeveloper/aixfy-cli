@@ -315,14 +315,19 @@ func TestRunCIDryRunForceWarns(t *testing.T) {
 	ci := NewCICommand(fs, services.NewLogger())
 	target := filepath.Join(dir, ".github", "workflows", "build.yml")
 	var code int
-	out := captureStdout(t, func() {
+	out, errOut := captureStdoutStderr(t, func() {
 		code = ci.RunCI(true, true)
 	})
 	if code != 0 {
 		t.Fatalf("RunCI(force, dryRun) returned %d, want 0 (dry run still prints)", code)
 	}
-	if !strings.Contains(out, "--force has no effect here") {
-		t.Fatalf("RunCI(force, dryRun) printed no warning about --force; output was:\n%s", out)
+	// Dry-run stdout is the workflow YAML itself, so the warning
+	// goes to stderr and must not pollute the YAML.
+	if !strings.Contains(errOut, "--force has no effect here") {
+		t.Fatalf("RunCI(force, dryRun) printed no warning about --force; stderr was:\n%s", errOut)
+	}
+	if strings.Contains(out, "--force has no effect here") {
+		t.Fatalf("RunCI(force, dryRun) warning leaked into the YAML on stdout:\n%s", out)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("dry run wrote %s, want nothing written", target)

@@ -365,12 +365,12 @@ func TestUpgradeFallsBackToSourceRepo(t *testing.T) {
 	api.releases[upgradeRepo] = map[string]GitHubRelease{}
 	u := wrap(api)
 	var code int
-	out := captureStdout(t, func() { code = u.Run(false, "", "1.0.1") })
+	_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", "1.0.1") })
 	if code == 0 {
-		t.Fatalf("upgrade --to 1.0.1 succeeded, want failure (fake release has no binary asset):\n%s", out)
+		t.Fatalf("upgrade --to 1.0.1 succeeded, want failure (fake release has no binary asset):\n%s", errOut)
 	}
-	if !strings.Contains(out, "Could not find release asset") {
-		t.Errorf("upgrade --to 1.0.1 did not reach the asset lookup after the fallback:\n%s", out)
+	if !strings.Contains(errOut, "Could not find release asset") {
+		t.Errorf("upgrade --to 1.0.1 did not reach the asset lookup after the fallback:\n%s", errOut)
 	}
 	if !api.saw("/repos/" + upgradeRepo + "/releases/tags/v1.0.1") {
 		t.Errorf("upgrade did not try the mirror repo first; paths seen: %v", api.pathsSnapshot())
@@ -388,9 +388,9 @@ func TestUpgradeFallsBackToSourceRepo(t *testing.T) {
 		"v1.0.1": {TagName: "v1.0.1", HTMLURL: api2.server.URL + "/v1.0.1"},
 	}
 	u2 := wrap(api2)
-	out = captureStdout(t, func() { code = u2.Run(false, "", "1.0.1") })
+	_, errOut = captureStdoutStderr(t, func() { code = u2.Run(false, "", "1.0.1") })
 	if code == 0 {
-		t.Fatalf("upgrade --to 1.0.1 (mirror) succeeded, want failure (no binary asset):\n%s", out)
+		t.Fatalf("upgrade --to 1.0.1 (mirror) succeeded, want failure (no binary asset):\n%s", errOut)
 	}
 	if api2.saw("/repos/" + upgradeSourceRepo + "/releases/tags/v1.0.1") {
 		t.Errorf("upgrade asked the source even though the mirror had the release; paths seen: %v", api2.pathsSnapshot())
@@ -402,12 +402,12 @@ func TestUpgradeFallsBackToSourceRepo(t *testing.T) {
 	api3.releases[upgradeRepo] = map[string]GitHubRelease{}
 	api3.releases[upgradeSourceRepo] = map[string]GitHubRelease{}
 	u3 := wrap(api3)
-	out = captureStdout(t, func() { code = u3.Run(false, "", "9.9.9") })
+	_, errOut = captureStdoutStderr(t, func() { code = u3.Run(false, "", "9.9.9") })
 	if code == 0 {
 		t.Fatalf("upgrade --to 9.9.9 succeeded, want failure")
 	}
-	if !strings.Contains(out, "v9.9.9") || !strings.Contains(strings.ToLower(out), "not found") {
-		t.Errorf("upgrade --to 9.9.9 error did not name the missing version: %q", out)
+	if !strings.Contains(errOut, "v9.9.9") || !strings.Contains(strings.ToLower(errOut), "not found") {
+		t.Errorf("upgrade --to 9.9.9 error did not name the missing version: %q", errOut)
 	}
 	if len(api3.pathsSnapshot()) != 2 {
 		t.Errorf("upgrade --to 9.9.9 made %d API calls, want 2 (mirror + source); paths seen: %v", len(api3.pathsSnapshot()), api3.pathsSnapshot())
@@ -477,12 +477,12 @@ func TestUpgradeRefusesWhileInstallerLockHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	var code int
-	out := captureStdout(t, func() { code = u.Run(false, "", "9.9.9") })
+	_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", "9.9.9") })
 	if code == 0 {
-		t.Fatalf("upgrade with a live installer lock succeeded, want refusal:\n%s", out)
+		t.Fatalf("upgrade with a live installer lock succeeded, want refusal:\n%s", errOut)
 	}
-	if !strings.Contains(strings.ToLower(out), "install") || !strings.Contains(strings.ToLower(out), "already running") {
-		t.Errorf("upgrade refusal did not name the running install: %q", out)
+	if !strings.Contains(strings.ToLower(errOut), "install") || !strings.Contains(strings.ToLower(errOut), "already running") {
+		t.Errorf("upgrade refusal did not name the running install: %q", errOut)
 	}
 	if api.pathCount() != 0 {
 		t.Errorf("upgrade with a live installer lock still made %d API calls; paths seen: %v", api.pathCount(), api.pathsSnapshot())

@@ -203,13 +203,13 @@ func TestAuditDepsOutdatedLoadConfigErrorHasDetail(t *testing.T) {
 		t.Fatalf("NewFileService: %v", err)
 	}
 	dc := NewDepsCommand(fs, services.NewLogger(), nil)
-	out := captureStdout(t, func() {
+	_, errOut := captureStdoutStderr(t, func() {
 		if code := dc.RunOutdated(false); code != 1 {
 			t.Errorf("RunOutdated(broken config) = %d, want 1", code)
 		}
 	})
-	if !strings.Contains(out, "Failed to load the config file aixfy.yml:") {
-		t.Errorf("RunOutdated(broken config) did not include the load error detail: %q", out)
+	if !strings.Contains(errOut, "Failed to load the config file aixfy.yml:") {
+		t.Errorf("RunOutdated(broken config) did not include the load error detail: %q", errOut)
 	}
 }
 

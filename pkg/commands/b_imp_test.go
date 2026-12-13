@@ -218,14 +218,15 @@ func TestRunTestsMissingConsoleJarFailsToStart(t *testing.T) {
 	tc := NewTestCommand(fs, services.NewLogger(), nil)
 	bc := NewBuildCommand(fs, services.NewLogger(), nil)
 	var code int
-	out := captureStdout(t, func() {
+	// The failure line is an error: stderr, not stdout.
+	_, errOut := captureStdoutStderr(t, func() {
 		code = tc.runTests(bc, filepath.Join(dir, "no-such-console.jar"), nil, nil, t.TempDir(), false)
 	})
 	if code != 2 {
 		t.Fatalf("runTests(missing console jar) = %d, want 2 (runner failed to start)", code)
 	}
-	if !strings.Contains(out, "failed to start") {
-		t.Fatalf("runTests(missing console jar) did not say the runner failed to start, got: %q", out)
+	if !strings.Contains(errOut, "failed to start") {
+		t.Fatalf("runTests(missing console jar) did not say the runner failed to start, got: %q", errOut)
 	}
 }
 

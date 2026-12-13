@@ -20,6 +20,14 @@ import (
 
 // ProcessRunner handles executing external commands and forwarding stdout/stderr to a callback.
 type ProcessRunner struct {
+	// LogCallback receives the child's output lines (and the
+	// SlowNote heartbeat). It is never called concurrently:
+	// stdout and stderr drain on separate goroutines and the
+	// heartbeat speaks from a third, so every invocation goes
+	// through emit, which serialises them. A callback may
+	// therefore keep plain state — append to a slice, fold
+	// lines with flags — without its own locking, and lines
+	// from the two streams can never interleave mid-callback.
 	LogCallback func(string)
 	// Timeout caps a single command. When unset, a generous default
 	// (30 minutes) applies: a hung subprocess must fail the build,
@@ -64,6 +72,23 @@ type ProcessRunner struct {
 	// chatty child never gets a "still working" line stapled
 	// onto its own output.
 	lastOutputNano atomic.Int64
+	// cbMu serialises LogCallback invocations (see the field
+	// doc): the two stream drains and the heartbeat must never
+	// be inside the callback at once.
+	cbMu sync.Mutex
+}
+
+// emit delivers one line to LogCallback, serialised against
+// every other line this runner delivers. A nil callback is a
+// no-op, so call sites need no nil check of their own beyond
+// the heartbeat gate (which also decides registration).
+func (pr *ProcessRunner) emit(line string) {
+	if pr.LogCallback == nil {
+		return
+	}
+	pr.cbMu.Lock()
+	defer pr.cbMu.Unlock()
+	pr.LogCallback(line)
 }
 
 // noteChildOutput stamps the child's last-line time and the
@@ -160,7 +185,7 @@ func (pr *ProcessRunner) waitWithHeartbeat(drained chan struct{}, ctx context.Co
 		case tick := <-ticker.C:
 			if heartbeatDue(tick, start, pr.lastChildOutput(), LastOutputActivity(), lastBeat, after) {
 				lastBeat = tick
-				pr.LogCallback(pr.slowMessage(exe, tick.Sub(start)))
+				pr.emit(pr.slowMessage(exe, tick.Sub(start)))
 			}
 		}
 	}
@@ -605,7 +630,7 @@ func (pr *ProcessRunner) captureOutput(r io.Reader, buf *bytes.Buffer) {
 		if len(chunk) > 0 {
 			buf.WriteString(chunk)
 			pr.noteChildOutput()
-			pr.LogCallback(strings.TrimRight(chunk, "\r\n"))
+			pr.emit(strings.TrimRight(chunk, "\r\n"))
 		}
 		if err != nil {
 			return
@@ -622,7 +647,7 @@ func (pr *ProcessRunner) streamOutput(r io.Reader) {
 	for scanner.Scan() {
 		pr.noteChildOutput()
 		if pr.LogCallback != nil {
-			pr.LogCallback(scanner.Text())
+			pr.emit(scanner.Text())
 		}
 	}
 	err := scanner.Err()
@@ -636,7 +661,7 @@ func (pr *ProcessRunner) streamOutput(r io.Reader) {
 	if errors.Is(err, bufio.ErrTooLong) {
 		_, _ = io.Copy(io.Discard, r)
 		if pr.LogCallback != nil {
-			pr.LogCallback("Warning: an output line exceeded the 10 MB limit and was truncated.")
+			pr.emit("Warning: an output line exceeded the 10 MB limit and was truncated.")
 		}
 		return
 	}
@@ -648,6 +673,6 @@ func (pr *ProcessRunner) streamOutput(r io.Reader) {
 		return
 	}
 	if pr.LogCallback != nil {
-		pr.LogCallback("Error reading stream: " + err.Error())
+		pr.emit("Error reading stream: " + err.Error())
 	}
 }

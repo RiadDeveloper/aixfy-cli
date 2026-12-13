@@ -451,3 +451,38 @@ func TestRunExecutableWithTokenOutputUnknownJarIDFails(t *testing.T) {
 		t.Fatal("RunExecutableWithTokenOutput with an unknown jar id returned nil error")
 	}
 }
+
+// The LogCallback contract: never called concurrently, even
+// though stdout and stderr drain on separate goroutines. The
+// callback below keeps deliberately unsynchronised state (a
+// plain slice append and counter — the exact shape of the
+// Xtend/Jetifier failureTail collectors); under -race any
+// concurrent invocation is a data race, and lost appends show
+// up as a short count.
+func TestRunExecutableSerialisesLogCallback(t *testing.T) {
+	var lines []string
+	count := 0
+	pr := &ProcessRunner{LogCallback: func(line string) {
+		lines = append(lines, line)
+		count++
+	}}
+	cmd, args := shellCmd(
+		"i=1; while [ $i -le 200 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done",
+		"for /L %i in (1,1,200) do (echo out%i&echo err%i 1>&2)",
+	)
+	if err := pr.RunExecutable(cmd, args, nil); err != nil {
+		t.Fatalf("RunExecutable: %v", err)
+	}
+	if count != 400 || len(lines) != 400 {
+		t.Fatalf("callback saw %d lines (slice %d), want 400 (200 stdout + 200 stderr)", count, len(lines))
+	}
+	seen := map[string]bool{}
+	for _, l := range lines {
+		seen[strings.TrimSpace(l)] = true
+	}
+	for _, want := range []string{"out1", "out200", "err1", "err200"} {
+		if !seen[want] {
+			t.Errorf("missing %q in collected lines", want)
+		}
+	}
+}

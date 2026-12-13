@@ -145,7 +145,7 @@ func TestUpgradeToFetchesNamedVersion(t *testing.T) {
 		api.resetPaths()
 		u := newUpgradeTestCommand(t, api)
 		var code int
-		out := captureStdout(t, func() { code = u.Run(false, "", target) })
+		_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", target) })
 		if code == 0 {
 			t.Fatalf("upgrade --to %q succeeded, want failure (fake release has no binary asset)", target)
 		}
@@ -155,8 +155,8 @@ func TestUpgradeToFetchesNamedVersion(t *testing.T) {
 		if api.saw("/repos/" + upgradeRepo + "/releases/latest") {
 			t.Errorf("upgrade --to %q also fetched /releases/latest; paths seen: %v", target, api.pathsSnapshot())
 		}
-		if !strings.Contains(out, "Could not find release asset") {
-			t.Errorf("upgrade --to %q: unexpected output %q", target, out)
+		if !strings.Contains(errOut, "Could not find release asset") {
+			t.Errorf("upgrade --to %q: unexpected stderr %q", target, errOut)
 		}
 	}
 }
@@ -168,17 +168,17 @@ func TestUpgradeToNonexistentVersionFailsCleanly(t *testing.T) {
 
 	u := newUpgradeTestCommand(t, api)
 	var code int
-	out := captureStdout(t, func() { code = u.Run(false, "", "9.9.9") })
+	_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", "9.9.9") })
 	if code == 0 {
 		t.Fatalf("upgrade --to 9.9.9 succeeded, want failure")
 	}
-	if !strings.Contains(out, "v9.9.9") || !strings.Contains(strings.ToLower(out), "not found") {
-		t.Errorf("upgrade --to 9.9.9: error did not name the missing version clearly: %q", out)
+	if !strings.Contains(errOut, "v9.9.9") || !strings.Contains(strings.ToLower(errOut), "not found") {
+		t.Errorf("upgrade --to 9.9.9: error did not name the missing version clearly: %q", errOut)
 	}
 	// M07: the hint must name the real flag (--access-token); the old
 	// text said "--token", which no such flag exists.
-	if !strings.Contains(out, "--access-token") {
-		t.Errorf("upgrade --to 9.9.9: error did not name the --access-token flag: %q", out)
+	if !strings.Contains(errOut, "--access-token") {
+		t.Errorf("upgrade --to 9.9.9: error did not name the --access-token flag: %q", errOut)
 	}
 	if len(api.pathsSnapshot()) != 2 || !api.saw("/repos/"+upgradeSourceRepo+"/releases/tags/v9.9.9") || !api.saw("/repos/"+upgradeRepo+"/releases/tags/v9.9.9") {
 		t.Errorf("upgrade --to 9.9.9: expected exactly two API calls (mirror, then the source fallback — C5-L7); paths seen: %v", api.pathsSnapshot())
@@ -219,12 +219,12 @@ func TestUpgradeFailedExtractionLeavesNoTempFiles(t *testing.T) {
 	}
 
 	var code int
-	out := captureStdout(t, func() { code = cmd.Run(true, "", "9.9.9") })
+	_, errOut := captureStdoutStderr(t, func() { code = cmd.Run(true, "", "9.9.9") })
 	if code == 0 {
-		t.Fatalf("upgrade with a corrupt archive succeeded, want failure: %q", out)
+		t.Fatalf("upgrade with a corrupt archive succeeded, want failure: %q", errOut)
 	}
-	if !strings.Contains(out, "Extraction failed") {
-		t.Fatalf("upgrade with a corrupt archive: output %q does not say extraction failed", out)
+	if !strings.Contains(errOut, "Extraction failed") {
+		t.Fatalf("upgrade with a corrupt archive: stderr %q does not say extraction failed", errOut)
 	}
 	home := os.Getenv("AIXFY_HOME")
 	entries, err := os.ReadDir(filepath.Join(home, "temp"))
@@ -253,7 +253,9 @@ func TestUpgradeToCurrentVersionNeedsForce(t *testing.T) {
 	// proceeded as if X were installed when nothing was.
 	u := newUpgradeTestCommand(t, api)
 	var code int
-	out := captureStdout(t, func() { code = u.Run(false, "", utils.PackageVersion) })
+	// The refusal is an Info line (stdout), unlike the asset
+	// error below, which is an Err (stderr).
+	out, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", utils.PackageVersion) })
 	if code == 0 {
 		t.Fatalf("upgrade --to %s without --force exited 0, want non-zero (refused install): %q", currentTag, out)
 	}
@@ -270,12 +272,12 @@ func TestUpgradeToCurrentVersionNeedsForce(t *testing.T) {
 	// download or binary replacement happens here.
 	api.resetPaths()
 	u = newUpgradeTestCommand(t, api)
-	out = captureStdout(t, func() { code = u.Run(true, "", currentTag) })
+	_, errOut = captureStdoutStderr(t, func() { code = u.Run(true, "", currentTag) })
 	if code == 0 {
 		t.Fatalf("upgrade --to %s --force succeeded, want failure (fake release has no binary asset)", currentTag)
 	}
-	if !strings.Contains(out, "Could not find release asset") {
-		t.Errorf("upgrade --to %s --force: unexpected output %q", currentTag, out)
+	if !strings.Contains(errOut, "Could not find release asset") {
+		t.Errorf("upgrade --to %s --force: unexpected stderr %q", currentTag, errOut)
 	}
 }
 
@@ -378,14 +380,14 @@ func TestUpgradeMissingAssetErrorHasNoDanglingAt(t *testing.T) {
 
 	u := newUpgradeTestCommand(t, api)
 	var code int
-	out := captureStdout(t, func() { code = u.Run(false, "", "9.9.9") })
+	_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", "9.9.9") })
 	if code == 0 {
 		t.Fatalf("upgrade --to 9.9.9 succeeded, want failure (fake release has no binary asset)")
 	}
-	if strings.Contains(out, "at \n") || strings.HasSuffix(strings.TrimSpace(out), "at") {
-		t.Errorf("missing-asset error ends with dangling \"at \": %q", out)
+	if strings.Contains(errOut, "at \n") || strings.HasSuffix(strings.TrimSpace(errOut), "at") {
+		t.Errorf("missing-asset error ends with dangling \"at \": %q", errOut)
 	}
-	if !strings.Contains(out, "Could not find release asset") {
-		t.Errorf("missing-asset error lost its message: %q", out)
+	if !strings.Contains(errOut, "Could not find release asset") {
+		t.Errorf("missing-asset error lost its message: %q", errOut)
 	}
 }

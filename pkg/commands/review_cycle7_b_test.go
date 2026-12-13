@@ -38,7 +38,7 @@ func TestCycle7B_JetifyNoDepsIgnoresBuildLock(t *testing.T) {
 	// No dependencies anywhere: the no-op must succeed under the
 	// held lock, lock-free.
 	var code int
-	out := captureStdout(t, func() { code = j.Run(false, false) })
+	out, _ := captureStdoutStderr(t, func() { code = j.Run(false, false) })
 	if code != 0 {
 		t.Fatalf("jetify with no dependencies returned %d while a build held the lock, want 0 (nothing to jetify, no lock needed); output: %s", code, out)
 	}
@@ -55,12 +55,12 @@ func TestCycle7B_JetifyNoDepsIgnoresBuildLock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(depsDir, "x.jar"), []byte("fake"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	out = captureStdout(t, func() { code = j.Run(false, false) })
+	_, errOut := captureStdoutStderr(t, func() { code = j.Run(false, false) })
 	if code == 0 {
 		t.Fatal("jetify with a jar in deps/ succeeded while a build held the lock, want a loud refusal")
 	}
-	if !strings.Contains(out, "another aixfy build") {
-		t.Fatalf("jetify-with-deps refusal output = %q, want it to name the running build", out)
+	if !strings.Contains(errOut, "another aixfy build") {
+		t.Fatalf("jetify-with-deps refusal stderr = %q, want it to name the running build", errOut)
 	}
 }
 

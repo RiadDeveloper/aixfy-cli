@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // failureTailLines is how many lines of a failed tool's output
@@ -30,4 +31,37 @@ func failureTail(label, output string) string {
 	}
 	return fmt.Sprintf("\n%s (last %d of %d lines; the full output was printed above as it ran):\n%s",
 		label, failureTailLines, len(lines), strings.Join(lines[len(lines)-failureTailLines:], "\n"))
+}
+
+// lineCollector gathers a tool's output lines for failureTail.
+// The lines arrive from ProcessRunner's stdout and stderr drain
+// goroutines; the runner serialises its callback, and the mutex
+// here keeps the collector safe on its own terms too — a plain
+// slice append from both streams was a real data race (the
+// Xtend compiler writes diagnostics to both). The Gradle
+// failureTail needs no collector: its output string comes from
+// runCombined's single drain goroutine, read only after the
+// drain finished.
+type lineCollector struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (c *lineCollector) add(line string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lines = append(c.lines, line)
+}
+
+// snapshot returns a copy of the lines collected so far.
+func (c *lineCollector) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.lines...)
+}
+
+// joined renders the collected lines as one string, the shape
+// failureTail takes.
+func (c *lineCollector) joined() string {
+	return strings.Join(c.snapshot(), "\n")
 }

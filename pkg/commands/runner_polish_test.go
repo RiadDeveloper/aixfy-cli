@@ -178,7 +178,7 @@ func TestMigrateInPlaceHelpShowsDefaultOnce(t *testing.T) {
 		if n := strings.Count(inPlaceLine, "(default true)"); n != 1 {
 			t.Errorf("aixfy %v --help shows (default true) %d times on the --in-place line, want exactly once: %q", path, n, inPlaceLine)
 		}
-		if !strings.Contains(inPlaceLine, "--in-place=false for out-of-place") {
+		if !strings.Contains(inPlaceLine, "--in-place=false to migrate into a new folder") {
 			t.Errorf("aixfy %v --help lost the out-of-place hint: %q", path, inPlaceLine)
 		}
 	}

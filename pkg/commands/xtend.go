@@ -235,9 +235,9 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 	for _, srcDir := range srcDirs {
 		args = append(args, getShortPath(srcDir))
 	}
-	var output []string
+	output := &lineCollector{}
 	collecting := func(line string) {
-		output = append(output, line)
+		output.add(line)
 		if logFn != nil {
 			logFn(line)
 		}
@@ -247,9 +247,9 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 	// runs third-party engine jars from the sync box, not our
 	// AixfyXtend driver.
 	if err := pr.RunExecutable(javaExe, args, nil); err != nil {
-		return nil, fmt.Errorf("Xtend compiler failed: %w%s", err, failureTail("compiler output", strings.Join(output, "\n")))
+		return nil, fmt.Errorf("Xtend compiler failed: %w%s", err, failureTail("compiler output", output.joined()))
 	}
-	return output, nil
+	return output.snapshot(), nil
 }
 
 // aixfyXtendDriverArgs builds the AixfyXtend driver arguments
@@ -344,9 +344,9 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 		services.AixfyXtendMainClass,
 		"@"+getShortPath(argsFile),
 	)
-	var output []string
+	output := &lineCollector{}
 	collecting := func(line string) {
-		output = append(output, line)
+		output.add(line)
 		if logFn != nil {
 			logFn(line)
 		}
@@ -355,9 +355,9 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 	// Token "xtend-driver": the AixfyXtend driver validates it on
 	// startup.
 	if err := pr.RunExecutableWithToken(javaExe, args, nil, jarsecurity.JarIDXtendDriver); err != nil {
-		return nil, fmt.Errorf("Xtend compiler failed: %w%s", err, failureTail("compiler output", strings.Join(output, "\n")))
+		return nil, fmt.Errorf("Xtend compiler failed: %w%s", err, failureTail("compiler output", output.joined()))
 	}
-	return output, nil
+	return output.snapshot(), nil
 }
 
 // xtendSrcDirs is the list of source roots the Xtend batch

@@ -454,16 +454,16 @@ func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 	os.Remove(tmpName)
 	defer os.Remove(tmpName)
 
-	var jetifierOut []string
+	jetifierOut := &lineCollector{}
 	pr := &utils.ProcessRunner{LogCallback: func(line string) {
 		if strings.Contains(line, "You don't need to run Jetifier") {
 			return
 		}
-		jetifierOut = append(jetifierOut, line)
+		jetifierOut.add(line)
 		j.lgr.Dbg("  - " + line)
 	}}
 	if err := pr.RunExecutable(javaExe, []string{"-jar", jetifierJar, "-i", f, "-o", tmpName}, nil); err != nil {
-		return fmt.Errorf("Jetifier failed for %s: %w%s", f, err, failureTail("Jetifier output", strings.Join(jetifierOut, "\n")))
+		return fmt.Errorf("Jetifier failed for %s: %w%s", f, err, failureTail("Jetifier output", jetifierOut.joined()))
 	}
 	// Gradle-cache jars are read-only, and on Windows replacing a
 	// read-only file fails with access denied (on Unix the

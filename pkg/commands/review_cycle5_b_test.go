@@ -182,21 +182,21 @@ func TestCycle5B_JetifyRefusesWhileBuildRunning(t *testing.T) {
 
 	cleanup := cycle4BLiveMarker(t, home)
 	var code int
-	out := captureStdout(t, func() { code = j.Run(false, false) })
+	_, errOut := captureStdoutStderr(t, func() { code = j.Run(false, false) })
 	cleanup()
 	if code == 0 {
 		t.Fatal("jetify succeeded while a build ran in another project, want a loud refusal")
 	}
-	if !strings.Contains(out, "build is already running") {
-		t.Fatalf("locked jetify did not say a build is running: %q", out)
+	if !strings.Contains(errOut, "build is already running") {
+		t.Fatalf("locked jetify did not say a build is running: %q", errOut)
 	}
 
 	// With no build running, jetify gets past the marker check —
 	// it then fails on the missing jetifier jar in this bare
 	// fixture, but never with a build-running refusal.
-	out = captureStdout(t, func() { code = j.Run(false, false) })
-	if strings.Contains(out, "build is already running") {
-		t.Fatalf("jetify with no build running still refused on a marker: %q", out)
+	out, errOut2 := captureStdoutStderr(t, func() { code = j.Run(false, false) })
+	if strings.Contains(out+errOut2, "build is already running") {
+		t.Fatalf("jetify with no build running still refused on a marker: stdout %q stderr %q", out, errOut2)
 	}
 }
 

@@ -13,8 +13,9 @@ import (
 )
 
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns
-// everything fn printed. The logger writes to stdout, so this is how a
-// test sees what a failing build would show the user.
+// everything fn printed there. Normal log lines go to stdout, but
+// Logger.Err goes to stderr — a test asserting an error message must
+// use captureStdoutStderr and check the stderr half.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
 	old := os.Stdout

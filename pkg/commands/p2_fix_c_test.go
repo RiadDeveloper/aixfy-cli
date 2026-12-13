@@ -29,24 +29,24 @@ func TestP2C_JetifyConfigErrorDistinguishesParseError(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := NewJetifyCommand(fs, services.NewLogger(), nil)
-	out := captureStdout(t, func() {
+	_, errOut := captureStdoutStderr(t, func() {
 		if code := j.Run(false, false); code != 1 {
 			t.Errorf("jetify with no aixfy.yml: exit %d, want 1", code)
 		}
 	})
-	if !strings.Contains(out, "absent") {
-		t.Fatalf("jetify with no aixfy.yml: %q, want it to say absent", out)
+	if !strings.Contains(errOut, "absent") {
+		t.Fatalf("jetify with no aixfy.yml: %q, want it to say absent", errOut)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: [unclosed\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	out = captureStdout(t, func() {
+	out, errOut2 := captureStdoutStderr(t, func() {
 		if code := j.Run(false, false); code != 1 {
 			t.Errorf("jetify with a broken aixfy.yml: exit %d, want 1", code)
 		}
 	})
-	if strings.Contains(out, "absent") || !strings.Contains(out, "Invalid aixfy.yml") {
-		t.Fatalf("jetify with a broken aixfy.yml: %q, want 'Invalid aixfy.yml', not 'absent'", out)
+	if strings.Contains(out+errOut2, "absent") || !strings.Contains(errOut2, "Invalid aixfy.yml") {
+		t.Fatalf("jetify with a broken aixfy.yml: stdout %q stderr %q, want 'Invalid aixfy.yml', not 'absent'", out, errOut2)
 	}
 }
 

@@ -111,13 +111,13 @@ func TestCycle1D_TestTakesBuildLock(t *testing.T) {
 	defer unlock()
 
 	tc := NewTestCommand(fs, services.NewLogger(), nil)
-	out := captureStdout(t, func() {
+	_, errOut := captureStdoutStderr(t, func() {
 		if code := tc.Run("", false, false, false, false); code != 1 {
 			t.Errorf("aixfy test with the build lock held: exit %d, want 1", code)
 		}
 	})
-	if !strings.Contains(out, "already running") {
-		t.Errorf("aixfy test with the build lock held: %q, want it to say another build is already running", out)
+	if !strings.Contains(errOut, "already running") {
+		t.Errorf("aixfy test with the build lock held: %q, want it to say another build is already running", errOut)
 	}
 }
 

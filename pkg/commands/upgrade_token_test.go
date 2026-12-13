@@ -65,12 +65,12 @@ func TestUpgradeUsesEnvToken(t *testing.T) {
 			// fetching the release. The fetch must have carried
 			// the resolved token.
 			var code int
-			out := captureStdout(t, func() { code = u.Run(false, tc.flagToken, "1.0.1") })
+			_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, tc.flagToken, "1.0.1") })
 			if code == 0 {
-				t.Fatalf("upgrade succeeded, want failure (fake release has no binary asset); output %q", out)
+				t.Fatalf("upgrade succeeded, want failure (fake release has no binary asset); stderr %q", errOut)
 			}
-			if !strings.Contains(out, "Could not find release asset") {
-				t.Fatalf("unexpected output %q", out)
+			if !strings.Contains(errOut, "Could not find release asset") {
+				t.Fatalf("unexpected stderr %q", errOut)
 			}
 			if !api.sawAuth(tc.wantAuth) {
 				t.Errorf("release lookup did not send Authorization %q; headers seen: %v", tc.wantAuth, api.authsSnapshot())

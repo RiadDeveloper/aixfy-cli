@@ -430,13 +430,13 @@ func TestCycle4B_UpgradeRefusesWhileBuildRunning(t *testing.T) {
 
 	cleanup := cycle4BLiveMarker(t, home)
 	var code int
-	out := captureStdout(t, func() { code = u.Run(false, "", "9.9.9") })
+	_, errOut := captureStdoutStderr(t, func() { code = u.Run(false, "", "9.9.9") })
 	cleanup()
 	if code == 0 {
 		t.Fatal("upgrade succeeded while a build was running, want a loud refusal")
 	}
-	if !strings.Contains(out, "build is already running") {
-		t.Errorf("locked upgrade did not say a build is running: %q", out)
+	if !strings.Contains(errOut, "build is already running") {
+		t.Errorf("locked upgrade did not say a build is running: %q", errOut)
 	}
 	if len(api.pathsSnapshot()) != 0 {
 		t.Errorf("locked upgrade made API calls; paths seen: %v", api.pathsSnapshot())
