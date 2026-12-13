@@ -19,7 +19,10 @@ Java, no Kotlin, no engine jars:
   (javax.tools.JavaCompiler). The two passes stay separate
   COMPILE requests; the processor pass runs with the daemon's
   spawn env (see pkg/commands/javac_daemon.go for the
-  env-fingerprint restart rule).
+  env-fingerprint restart rule). `--one-shot <args-file>...`
+  runs each args file as its own invocation in one cold JVM,
+  sequentially, then exits — the desktop no-daemon path's two
+  passes in one spawn (see pkg/commands/javac_oneshot.go).
 - `AixfyD8Daemon` — D8 via the public `D8.run(D8Command)`
   library API (no System.exit anywhere on that path).
 - `AixfyR8Daemon` — R8 via the public `R8.run(R8Command)`

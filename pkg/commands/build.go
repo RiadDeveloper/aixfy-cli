@@ -2867,23 +2867,16 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		bc.lgr.Info(fmt.Sprintf("Kotlin compiled %d file(s) in %s", len(ktFiles), time.Since(ktT0).Round(time.Millisecond)))
 	}
 
-	if len(javaFiles) > 0 {
-		javaT0 := time.Now()
-		if err := bc.compileJavaFiles(cfg, compileClasspath, javaFiles); err != nil {
-			return err
-		}
-		bc.lgr.Info(fmt.Sprintf("Java compiled %d file(s) in %s", len(javaFiles), time.Since(javaT0).Round(time.Millisecond)))
-	}
-
-	// The annotation processor runs once, here, over the Java
-	// sources plus the kapt stubs — see runProcessorPass. It must
-	// run after both compiles, never inside kapt and never as a
-	// second full javac pass over the Java files alone.
-	procT0 := time.Now()
-	if err := bc.runProcessorPass(cfg, compileClasspath, javaFiles); err != nil {
+	// The Java pre-pass, then the annotation processor exactly
+	// once over the Java sources plus the kapt stubs — see
+	// runProcessorPass. It must run after both compiles, never
+	// inside kapt and never as a second full javac pass over the
+	// Java files alone. When no warm daemon may serve the passes
+	// (desktop default), both run sequentially in one cold JVM
+	// (javac_oneshot.go) — still two separate logical passes.
+	if err := bc.compileJavaAndProcessor(cfg, compileClasspath, javaFiles); err != nil {
 		return err
 	}
-	bc.lgr.Info(fmt.Sprintf("Annotation processor ran in %s", time.Since(procT0).Round(time.Millisecond)))
 
 	return nil
 }
@@ -3126,17 +3119,15 @@ func (bc *BuildCommand) processorEnv() []string {
 	}, bc.fs)
 }
 
-func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string, files []string) error {
-	javacT0 := time.Now()
-	served := false
-	defer func() {
-		if !served {
-			bc.profile("javac pre-pass", javacT0)
-		}
-	}()
+// prepareJavacPrePass writes the pre-pass args files
+// (javac_pre.args + javac.args) and returns the args file and the
+// spawn env. Shared by compileJavaFiles and the one-shot
+// two-pass spawn (javac_oneshot.go), so both run the identical
+// invocation.
+func (bc *BuildCommand) prepareJavacPrePass(cfg *config.Config, classpath []string, files []string) (string, []string, error) {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	// Java 8 is the floor: -source 1.7 was removed in JDK 20 (JDK 21 minimum
@@ -3176,7 +3167,7 @@ func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string,
 
 	preArgsFile := filepath.Join(bc.fs.BuildFilesDir(), "javac_pre.args")
 	if err := writeArgsFile(preArgsFile, preArgsList); err != nil {
-		return err
+		return "", nil, err
 	}
 	// The pre-compile args are also the javac.args the classpath
 	// check reads (see check_classpath.sh): its -cp — the compile
@@ -3186,6 +3177,21 @@ func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string,
 	// (javac_proc.args): its -cp additionally carries the classes
 	// dir, which is not an editor library.
 	if err := writeArgsFile(bc.fs.JavacArgsFile(), preArgsList); err != nil {
+		return "", nil, err
+	}
+	return preArgsFile, env, nil
+}
+
+func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string, files []string) error {
+	javacT0 := time.Now()
+	served := false
+	defer func() {
+		if !served {
+			bc.profile("javac pre-pass", javacT0)
+		}
+	}()
+	preArgsFile, env, err := bc.prepareJavacPrePass(cfg, classpath, files)
+	if err != nil {
 		return err
 	}
 
@@ -3286,31 +3292,29 @@ func (bc *BuildCommand) collectKaptStubs() ([]string, error) {
 // HTp/Hlp.tryFrom with Elements). The workarounds in the old comment
 // (a setter, or returning the enum type directly) still work, but are
 // no longer needed.
-func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string, javaFiles []string) error {
-	procT0 := time.Now()
-	served := false
-	defer func() {
-		if !served {
-			bc.profile("javac processor pass", procT0)
-		}
-	}()
+// prepareProcessorPass writes the processor-pass args file
+// (javac_proc.args) and returns it with the spawn env. An empty
+// args file means there is nothing to process (no Java sources
+// and no kapt stubs). Shared by runProcessorPass and the
+// one-shot two-pass spawn (javac_oneshot.go).
+func (bc *BuildCommand) prepareProcessorPass(cfg *config.Config, classpath []string, javaFiles []string) (string, []string, error) {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	stubs, err := bc.collectKaptStubs()
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	files := append(append([]string(nil), javaFiles...), stubs...)
 	if len(files) == 0 {
-		return nil
+		return "", nil, nil
 	}
 
 	// -proc:only writes no classes; point -d at a scratch dir.
 	procOnlyDir := filepath.Join(bc.fs.BuildFilesDir(), "proc-only")
 	if err := os.MkdirAll(procOnlyDir, 0755); err != nil {
-		return fmt.Errorf("failed to create processor scratch dir: %w", err)
+		return "", nil, fmt.Errorf("failed to create processor scratch dir: %w", err)
 	}
 
 	langArgs := bc.javaLangArgs(cfg)
@@ -3332,7 +3336,25 @@ func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string,
 
 	argsFile := filepath.Join(bc.fs.BuildFilesDir(), "javac_proc.args")
 	if err := writeArgsFile(argsFile, argsList); err != nil {
+		return "", nil, err
+	}
+	return argsFile, env, nil
+}
+
+func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string, javaFiles []string) error {
+	procT0 := time.Now()
+	served := false
+	defer func() {
+		if !served {
+			bc.profile("javac processor pass", procT0)
+		}
+	}()
+	argsFile, env, err := bc.prepareProcessorPass(cfg, classpath, javaFiles)
+	if err != nil {
 		return err
+	}
+	if argsFile == "" {
+		return nil
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Running the annotation processor"}
