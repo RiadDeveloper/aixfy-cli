@@ -1125,6 +1125,150 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		cfg.MinSDK = minSdk
 	}
 
+	// Fingerprint-skip decision FIRST, before any validation,
+	// CMake compile, sync or IDE refresh: the fingerprint already
+	// hashes every input those steps check or produce from —
+	// aixfy.yml, src/, assets/, deps/, res/, cpp/ (sources +
+	// CMakeLists), the xmls/app_assets/native file contents,
+	// last_sync.json + the cached artifact bytes, the tool jars,
+	// the runtime/platform trees, the staging dir and the
+	// NDK/CMake/strip/aidl versions — so when it matches the
+	// recorded build, re-running the checks can only re-derive
+	// the same verdict, and a repeat build goes straight to
+	// "up to date" with no long pre-checks. Anything those steps
+	// would catch changes a hashed input first (a deleted xmls
+	// file, an edited CMakeLists, a new dependency in the yml, a
+	// missing cached jar), which changes the fingerprint and
+	// lands on the rebuild path below, where every validation
+	// still runs fail-fast before compile, exactly as before.
+	// The one side effect a skip now also skips is the
+	// auto-sync's IDE-file refresh when the sync state drifted
+	// without changing any hashed input — the .aix is still
+	// correct, and `aixfy sync`/`aixfy ide` refresh the editor
+	// files. Cheap warnings (non-XML res, unlisted deps/,
+	// armeabi, cpp/ without native:) still print on the skip
+	// path via emitSkipPathWarnings.
+	// Apply the resolver override before the fingerprint: it is a
+	// fingerprint input (cfg.Resolver), so --maven/--gradle must
+	// be visible to the skip decision, not applied after it.
+	if useGradle {
+		cfg.Resolver = "gradle"
+	} else if useMaven {
+		cfg.Resolver = "maven"
+	}
+
+	// Sweep stale scratch files out of the staging dir BEFORE the
+	// fingerprint is computed: a build killed mid-relocation (or
+	// mid-copy, mid-normalize) leaves a temp file in
+	// .AIXFY/build/raw/ — the relocator's
+	// `.AndroidRuntime.jar.relocated.*.tmp`, Go's `.aixfy-copy-*` /
+	// `.aixfy-jar-*` — and no step ever recreates or removes it.
+	// Sweeping here means the fingerprint below sees the cleaned
+	// staging dir, so a leftover alone never forces a rebuild: the
+	// previous .aix is still valid and the skip stays correct.
+	// The sweep runs on every build, including one that ends up
+	// skipping — a poisoned staging dir is healed even when
+	// nothing else changed. assemble() sweeps again and skips
+	// scratch files while packing, so a stray that appears
+	// mid-build still cannot ship.
+	bc.sweepStaleScratchFiles()
+
+	// Round 6 — incremental build + pre-compile source checks.
+	// The fingerprint covers sources, assets, local deps, the last sync
+	// (which remote versions were resolved) and the build flags. Two
+	// builds with the same fingerprint produce byte-identical output
+	// (reproducible builds), so when nothing changed the previous .aix
+	// is still valid and the whole build can be skipped.
+	// The native toolchain versions are fingerprint inputs
+	// (D-P2-3): a different NDK recompiles the C/C++ sources, a
+	// different CMake reconfigures them, a different strip tool
+	// restrips the staged .so files — all three change the .aix
+	// bytes while every project input stays identical. The aidl
+	// build-tools version is one too (R2-B5): a build-tools
+	// upgrade regenerates the AIDL Stubs. Resolved here, where
+	// NDK/CMake/strip/aidl discovery lives; an absent tool
+	// yields "" and contributes nothing.
+	ndkPath := ""
+	if cfg.Native != nil {
+		ndkPath = cfg.Native.NdkPath
+	}
+	ndkDir, ndkVersion := findNDKWithPath(ndkPath)
+	// One fingerprint memo for this build's two ComputeFingerprint
+	// calls (pre-build + post-build): the `java -version` probe
+	// and a remote license fetch then run once per build instead
+	// of twice — on the phone the probe alone is a cold JVM start.
+	fpMemo := &buildstate.FingerprintMemo{}
+	bc.fpMemo = fpMemo
+	fpOpts := buildstate.FingerprintOptions{
+		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
+		ZipOptimize: zipOptimize, Blocks: blocks,
+		Kt:           kt,
+		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
+		Alphabetical: alphabetical,
+		NDKVersion:   ndkVersion,
+		CMakeVersion: cachedToolVersion(bc.fs, findCMake(ndkDir)),
+		StripVersion: cachedToolVersion(bc.fs, findStripTool(ndkPath)),
+		AidlVersion:  aidlToolVersion(bc.fs),
+		Memo:         fpMemo,
+	}
+	fpT0 := time.Now()
+	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
+	bc.profile("fingerprint", fpT0)
+	// auto_version defeats the skip on purpose: the feature's whole
+	// point is that every build ships a NEW version, so "nothing
+	// changed" can never be true for it — skipping would freeze the
+	// version at the first bumped value forever (P1-1). The
+	// incremental skip only applies to builds whose output is a
+	// pure function of the inputs.
+	if fpErr == nil && !bc.forceRebuild && !cfg.AutoVersion {
+		if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil && st.Fingerprint == fp {
+			// A fingerprint match is not enough on its own: the
+			// recorded .aix may have been deleted, truncated or
+			// replaced since the last build. Verify what is actually
+			// on disk (size + SHA-256 when recorded) before skipping.
+			// The verification is project-scoped (A8R8-03): a
+			// copied project dir carries its record with it, still
+			// pointing at the original project's out/ — the
+			// fingerprint matches (identical inputs) and the
+			// foreign .aix would verify, so the copy's first build
+			// would "succeed" without compiling anything and
+			// report another project's file as its output. A
+			// record pointing outside this project is stale.
+			if ok, why := buildstate.VerifyLastBuildAixForProject(st, bc.fs.Cwd); ok {
+				bc.emitSkipPathWarnings(cfg)
+				// And re-check the size on the file as it is
+				// now, to WARN (not rebuild): an oversize
+				// recorded .aix is still valid output — the
+				// build succeeded — but the Designer cannot
+				// import it until it is under 4 MB. The skip
+				// still applies; the warning just says so.
+				// The skip path has no validated native list, so
+				// re-derive it from the .aix itself — otherwise
+				// the warning omits the native itemisation the
+				// full-build warning carries.
+				if w := aixSizeWarning(st.AixFile, nativeLibsFromAix(st.AixFile), false); w != "" {
+					bc.lgr.Warn(w)
+				}
+				bc.outputAix = st.AixFile
+				// One self-contained line: the old form passed
+				// "up to date " as the log prefix AND said "is
+				// up to date" in the message, so it printed as
+				// "up to date Nothing changed since the last
+				// build — … is up to date."
+				bc.lgr.Log(color.GreenString(fmt.Sprintf("✓ Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile))))
+				bc.logFinalLine(true)
+				return 0
+			} else if why != "" {
+				bc.lgr.Dbg("Ignoring stale last-build record: " + why)
+			}
+		}
+	}
+
+	// Rebuild path: every up-front validation, the CMake native
+	// compile, the auto-sync and the shared/override checks run
+	// here, fail-fast before compile, in the same order as
+	// before the skip decision moved up. The validated lists
+	// land on bc for their downstream staging/cross-check uses.
 	// Validate `xmls:` up front: a missing, malformed, duplicate or
 	// escaping XML file must fail the build here with the file named,
 	// not halfway through compilation with a processor stack trace.
@@ -1266,13 +1410,6 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	nativeLibs = append(nativeLibs, compiledNative...)
 	bc.validatedNative = nativeLibs
 
-	// Apply command line overrides
-	if useGradle {
-		cfg.Resolver = "gradle"
-	} else if useMaven {
-		cfg.Resolver = "maven"
-	}
-
 	// Resolve compile_sdk up front: a level that cannot be obtained
 	// must fail the build here, loudly, instead of dying halfway
 	// through compilation with a confusing javac error. (No task is
@@ -1331,8 +1468,8 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			bc.warnedMessages = make(map[string]bool)
 		}
 		dc.warned = bc.warnedMessages
-		// The build already ran checkLocalDeps up front (see the
-		// validation block above), so the sync must not warn
+		// The build already ran checkLocalDeps on the rebuild
+		// path above, so the sync must not warn
 		// about the same unlisted files a second time. It also
 		// runs under the build lock this command already holds
 		// (B2-L1: LockHeld), so it must not take the lock again.
@@ -1392,112 +1529,6 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Err(err.Error())
 		bc.logFinalLine(false)
 		return 1
-	}
-
-	// Sweep stale scratch files out of the staging dir BEFORE the
-	// fingerprint is computed: a build killed mid-relocation (or
-	// mid-copy, mid-normalize) leaves a temp file in
-	// .AIXFY/build/raw/ — the relocator's
-	// `.AndroidRuntime.jar.relocated.*.tmp`, Go's `.aixfy-copy-*` /
-	// `.aixfy-jar-*` — and no step ever recreates or removes it.
-	// Sweeping here means the fingerprint below sees the cleaned
-	// staging dir, so a leftover alone never forces a rebuild: the
-	// previous .aix is still valid and the skip stays correct.
-	// The sweep runs on every build, including one that ends up
-	// skipping — a poisoned staging dir is healed even when
-	// nothing else changed. assemble() sweeps again and skips
-	// scratch files while packing, so a stray that appears
-	// mid-build still cannot ship.
-	bc.sweepStaleScratchFiles()
-
-	// Round 6 — incremental build + pre-compile source checks.
-	// The fingerprint covers sources, assets, local deps, the last sync
-	// (which remote versions were resolved) and the build flags. Two
-	// builds with the same fingerprint produce byte-identical output
-	// (reproducible builds), so when nothing changed the previous .aix
-	// is still valid and the whole build can be skipped.
-	// The native toolchain versions are fingerprint inputs
-	// (D-P2-3): a different NDK recompiles the C/C++ sources, a
-	// different CMake reconfigures them, a different strip tool
-	// restrips the staged .so files — all three change the .aix
-	// bytes while every project input stays identical. The aidl
-	// build-tools version is one too (R2-B5): a build-tools
-	// upgrade regenerates the AIDL Stubs. Resolved here, where
-	// NDK/CMake/strip/aidl discovery lives; an absent tool
-	// yields "" and contributes nothing.
-	ndkPath := ""
-	if cfg.Native != nil {
-		ndkPath = cfg.Native.NdkPath
-	}
-	ndkDir, ndkVersion := findNDKWithPath(ndkPath)
-	// One fingerprint memo for this build's two ComputeFingerprint
-	// calls (pre-build + post-build): the `java -version` probe
-	// and a remote license fetch then run once per build instead
-	// of twice — on the phone the probe alone is a cold JVM start.
-	fpMemo := &buildstate.FingerprintMemo{}
-	bc.fpMemo = fpMemo
-	fpOpts := buildstate.FingerprintOptions{
-		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
-		ZipOptimize: zipOptimize, Blocks: blocks,
-		Kt:           kt,
-		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
-		Alphabetical: alphabetical,
-		NDKVersion:   ndkVersion,
-		CMakeVersion: cachedToolVersion(bc.fs, findCMake(ndkDir)),
-		StripVersion: cachedToolVersion(bc.fs, findStripTool(ndkPath)),
-		AidlVersion:  aidlToolVersion(bc.fs),
-		Memo:         fpMemo,
-	}
-	fpT0 := time.Now()
-	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
-	bc.profile("fingerprint", fpT0)
-	// auto_version defeats the skip on purpose: the feature's whole
-	// point is that every build ships a NEW version, so "nothing
-	// changed" can never be true for it — skipping would freeze the
-	// version at the first bumped value forever (P1-1). The
-	// incremental skip only applies to builds whose output is a
-	// pure function of the inputs.
-	if fpErr == nil && !bc.forceRebuild && !cfg.AutoVersion {
-		if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil && st.Fingerprint == fp {
-			// A fingerprint match is not enough on its own: the
-			// recorded .aix may have been deleted, truncated or
-			// replaced since the last build. Verify what is actually
-			// on disk (size + SHA-256 when recorded) before skipping.
-			// The verification is project-scoped (A8R8-03): a
-			// copied project dir carries its record with it, still
-			// pointing at the original project's out/ — the
-			// fingerprint matches (identical inputs) and the
-			// foreign .aix would verify, so the copy's first build
-			// would "succeed" without compiling anything and
-			// report another project's file as its output. A
-			// record pointing outside this project is stale.
-			if ok, why := buildstate.VerifyLastBuildAixForProject(st, bc.fs.Cwd); ok {
-				// And re-check the size on the file as it is
-				// now, to WARN (not rebuild): an oversize
-				// recorded .aix is still valid output — the
-				// build succeeded — but the Designer cannot
-				// import it until it is under 4 MB. The skip
-				// still applies; the warning just says so.
-				// The skip path has no validated native list, so
-				// re-derive it from the .aix itself — otherwise
-				// the warning omits the native itemisation the
-				// full-build warning carries.
-				if w := aixSizeWarning(st.AixFile, nativeLibsFromAix(st.AixFile), false); w != "" {
-					bc.lgr.Warn(w)
-				}
-				bc.outputAix = st.AixFile
-				// One self-contained line: the old form passed
-				// "up to date " as the log prefix AND said "is
-				// up to date" in the message, so it printed as
-				// "up to date Nothing changed since the last
-				// build — … is up to date."
-				bc.lgr.Log(color.GreenString(fmt.Sprintf("✓ Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile))))
-				bc.logFinalLine(true)
-				return 0
-			} else if why != "" {
-				bc.lgr.Dbg("Ignoring stale last-build record: " + why)
-			}
-		}
 	}
 
 	// The build will run (not fingerprint-skipped): arrange
@@ -7121,6 +7152,68 @@ func nonXMLResFiles(entries []ResFile) []string {
 		}
 	}
 	return out
+}
+
+// emitSkipPathWarnings prints, on the fingerprint-skip path,
+// the cheap warnings a full build prints during its up-front
+// validations — without running those validations. Each check
+// here is a directory listing or a config read, never a file
+// parse, a CMake run or a sync: the fingerprint already proved
+// the inputs identical to the last successful build, so these
+// warnings describe that same state. The rebuild path does not
+// call this — its validations emit the same warnings (with the
+// same text) as part of failing fast.
+func (bc *BuildCommand) emitSkipPathWarnings(cfg *config.Config) {
+	// Non-XML res/ files (see ValidateResDir warning in Run).
+	var nonXML []string
+	resDir := filepath.Join(bc.fs.Cwd, "res")
+	_ = filepath.WalkDir(resDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if rel, err := filepath.Rel(resDir, path); err == nil && !services.HasExtFold(rel, ".xml") {
+			nonXML = append(nonXML, "res/"+filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	sort.Strings(nonXML)
+	if len(nonXML) > 0 {
+		bc.lgr.Warn(fmt.Sprintf("res files %s are not XML: MIT's build server has no way to merge non-XML extension resources into the app, so they ship in the .aix at <package>/res/... for reference only and never reach the app's res/ or assets/", strings.Join(nonXML, ", ")))
+	}
+	// Unlisted deps/ files (see checkLocalDeps).
+	listed := listedLocalDepEntries(cfg)
+	listedSet := make(map[string]bool, len(listed))
+	for norm := range listed {
+		listedSet[norm] = true
+	}
+	if unlisted := unlistedLocalDepFiles(bc.fs, listedSet); len(unlisted) > 0 {
+		bc.lgr.Warn(fmt.Sprintf("deps/ file(s) ignored — not listed in aixfy.yml, so the build will not use them: %s — add each under dependencies: (or shared_deps:/provided_dependencies:/compile_time:/override:) or delete it", strings.Join(unlisted, ", ")))
+	}
+	// cpp/CMakeLists.txt with no native: key, and armeabi with
+	// no prebuilt .so (see the native block in Run).
+	if cfg.Native == nil {
+		if _, err := os.Stat(filepath.Join(bc.fs.Cwd, "cpp", "CMakeLists.txt")); err == nil {
+			bc.lgr.Warn("cpp/CMakeLists.txt exists but aixfy.yml has no `native:` key — the C/C++ sources are ignored; add a `native:` key (with `compile: true`) to compile them")
+		}
+		return
+	}
+	hasArmeabi := false
+	for _, abi := range cfg.NativeTargetABIs() {
+		if abi == "armeabi" {
+			hasArmeabi = true
+		}
+	}
+	if hasArmeabi {
+		hasPrebuiltArmeabi := false
+		for _, entry := range cfg.Native.JniLibs {
+			if filepath.Base(filepath.Dir(filepath.ToSlash(entry))) == "armeabi" {
+				hasPrebuiltArmeabi = true
+			}
+		}
+		if !hasPrebuiltArmeabi {
+			bc.lgr.Warn("target_abis includes armeabi, but the NDK cannot compile armeabi (ARMv5) — support was removed in NDK r17 — so no armeabi .so is compiled; ship it prebuilt via native.jni_libs, or drop armeabi from target_abis")
+		}
+	}
 }
 
 // mergeResXmls appends the validated `res/` XML files to the
