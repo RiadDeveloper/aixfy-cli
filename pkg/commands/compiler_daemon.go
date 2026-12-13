@@ -139,7 +139,10 @@ var (
 	// orphaned it — nothing could reach it to stop it later).
 	// 120s covers a phone warmup/first compile; a daemon still
 	// busy after that keeps its state file and stop reports the
-	// failure, so a later stop can still reach it.
+	// failure, so a later stop can still reach it. The Android
+	// app caps one stop CLI run at 150s (STOP_TIMEOUT_MS in
+	// DaemonPrewarm.java) — keep that above this budget, or the
+	// app kills a stop the CLI would have completed.
 	daemonStopTimeout = 120 * time.Second
 )
 

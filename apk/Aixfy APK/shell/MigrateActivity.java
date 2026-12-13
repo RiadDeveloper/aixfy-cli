@@ -61,6 +61,8 @@ public class MigrateActivity extends Activity {
     private View successCard;
     private TextView savedToView;
     private File destProjectDir;
+    /** Picker already launched (survives recreation — see onCreate). */
+    private boolean pickerLaunched;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -100,10 +102,40 @@ public class MigrateActivity extends Activity {
             }
         });
         setConvertProgress(0);
-        openPicker();
+        // Recreation guard: a process death while the picker (or
+        // the migration) is in flight recreates this activity;
+        // launching the picker again would stack a second one
+        // and lose the first result. Restore the finished state
+        // when there is one, and only auto-open the picker on a
+        // genuinely fresh start.
+        if (savedInstanceState != null) {
+            pickerLaunched = savedInstanceState.getBoolean("pickerLaunched");
+            String dest = savedInstanceState.getString("destProjectDir");
+            if (dest != null) {
+                destProjectDir = new File(dest);
+                savedToView.setText(getString(R.string.migrate_saved_to,
+                        destProjectDir.getName()));
+                successCard.setVisibility(View.VISIBLE);
+                setConvertProgress(100);
+            }
+        }
+        if (!pickerLaunched && destProjectDir == null) {
+            openPicker();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean("pickerLaunched", pickerLaunched);
+        if (destProjectDir != null) {
+            outState.putString("destProjectDir",
+                    destProjectDir.getAbsolutePath());
+        }
     }
 
     private void openPicker() {
+        pickerLaunched = true;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/zip");
@@ -130,6 +162,7 @@ public class MigrateActivity extends Activity {
             File tmpZip = null;
             File stageDir = null;
             File destDir = null;
+            File importedDir = null;
             ProjectImport.Format format = null;
             try {
                 tmpZip = new File(getCacheDir(),
@@ -170,6 +203,7 @@ public class MigrateActivity extends Activity {
                     if (format == ProjectImport.Format.AIXFY) {
                         error = ProjectImport.importAixfy(root, destDir);
                         if (error == null) {
+                            importedDir = destDir;
                             destDir = null; // imported — keep it
                             setStepDone(step2View, true);
                             setStepDone(step3View, true);
@@ -178,6 +212,7 @@ public class MigrateActivity extends Activity {
                     } else if (format == ProjectImport.Format.SOURCE_TREE) {
                         error = ProjectImport.importSourceTree(root, destDir, name);
                         if (error == null) {
+                            importedDir = destDir;
                             destDir = null; // imported — keep it
                             setStepDone(step2View, true);
                             setStepDone(step3View, true);
@@ -192,6 +227,7 @@ public class MigrateActivity extends Activity {
                             error = getString(R.string.migrate_failed);
                         } else {
                             final File projectDir = destDir;
+                            importedDir = destDir;
                             destDir = null; // owned by the migrate run now
                             setStepDone(step2View, true);
                             setConvertProgress(66);
@@ -207,10 +243,11 @@ public class MigrateActivity extends Activity {
                         }
                     }
                     if (error == null) {
-                        // uniqueDir may have suffixed the name (-2, -3,
-                        // …) — find the newest matching dir instead of
-                        // guessing which suffix it picked.
-                        destProjectDir = findImportedDir(name);
+                        // The exact folder uniqueDir picked (it may
+                        // have suffixed the name) — kept directly,
+                        // never re-guessed by prefix + newest mtime,
+                        // which could name somebody else's project.
+                        destProjectDir = importedDir;
                     }
                 }
             } catch (IOException e) {
@@ -244,22 +281,6 @@ public class MigrateActivity extends Activity {
                 }
             });
         }, "aixfy-migrate").start();
-    }
-
-    /** The newest project dir whose name starts with the suggested name. */
-    private File findImportedDir(String name) {
-        File[] children = projectsDir.listFiles();
-        File best = null;
-        if (children != null) {
-            for (File child : children) {
-                if (child.isDirectory() && child.getName().startsWith(name)
-                        && (best == null
-                                || child.lastModified() > best.lastModified())) {
-                    best = child;
-                }
-            }
-        }
-        return best;
     }
 
     /**

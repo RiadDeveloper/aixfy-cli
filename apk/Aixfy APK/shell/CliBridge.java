@@ -402,6 +402,15 @@ public final class CliBridge {
         }
         pb.redirectErrorStream(false);
 
+        // Re-validate the loopback proxy before reading its URL
+        // from the environment store: the published URL survives
+        // process death in SharedPreferences, so a process
+        // restored straight into the editor/terminal would
+        // otherwise hand the CLI a dead port. This restarts and
+        // republishes when the accept thread is gone; a live
+        // proxy returns at once.
+        LoopbackProxy.startAndPublish(ctx);
+
         Map<String, String> env = pb.environment();
         // Termux environment first (PREFIX, PATH, proxies, TERMUX_VERSION,
         // and AIXFY_HOME pointing at the extracted tool tree).

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -938,6 +939,115 @@ func verifyAppRegexIcuSafe(appDir string) (int, error) {
 	return checked, nil
 }
 
+// shellMinSdkDenylist is the API-26+ (and later) Java surface the
+// app shell must never use: minSdk is 24 (Android 7, universal
+// compat), javac here compiles against android-36 so these all
+// compile cleanly, and each one is a NoSuchMethodError /
+// NoClassDefFoundError crash on Android 7. The 2026-12-13 review
+// found the nio.file helpers in the editor doing exactly that.
+// FileIo holds the API-24-safe spellings.
+var shellMinSdkDenylist = []struct {
+	pattern *regexp.Regexp
+	what    string
+}{
+	{regexp.MustCompile(`java\.nio\.file`), "java.nio.file (API 26+)"},
+	{regexp.MustCompile(`\bFiles\s*\.`), "Files.* (API 26+)"},
+	{regexp.MustCompile(`\.toPath\s*\(`), "File.toPath() (API 26+)"},
+	{regexp.MustCompile(`\bString\s*\.\s*join\s*\(`), "String.join (API 26+)"},
+	{regexp.MustCompile(`java\.time\.`), "java.time (API 26+)"},
+	{regexp.MustCompile(`java\.util\.Base64|\bBase64\s*\.`), "java.util.Base64 (API 26+; use android.util.Base64)"},
+	{regexp.MustCompile(`\b(?:List|Map|Set)\s*\.\s*(?:of|copyOf)\s*\(`), "List/Map/Set.of/copyOf (API 30+)"},
+	{regexp.MustCompile(`\.isBlank\s*\(|\.strip(?:Leading|Trailing)?\s*\(|\.repeat\s*\(|\.lines\s*\(`), "String.isBlank/strip/repeat/lines (API 33+)"},
+	{regexp.MustCompile(`requireNonNullElse`), "Objects.requireNonNullElse (API 30+)"},
+	{regexp.MustCompile(`\.readAllBytes\s*\(|\.readNBytes\s*\(|\.transferTo\s*\(`), "InputStream.readAllBytes/readNBytes/transferTo (API 33+)"},
+	{regexp.MustCompile(`java\.net\.http`), "java.net.http (not on Android)"},
+}
+
+// verifyShellMinSdkApis scans every .java file under appDir for
+// the denylisted API-26+ spellings above and fails the build
+// naming the file and line, the same way verifyAppRegexIcuSafe
+// guards the ICU regex split. Comments and string/char literals
+// are blanked first (line numbers preserved), so documenting a
+// banned API in a comment does not trip the gate. Returns the
+// number of files scanned, so a caller can tell a clean tree
+// from one the scanner silently missed.
+func verifyShellMinSdkApis(appDir string) (int, error) {
+	scanned := 0
+	err := filepath.WalkDir(appDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".java") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v", path, err)
+		}
+		scanned++
+		code := blankJavaCommentsAndLiterals(string(src))
+		for i, line := range strings.Split(code, "\n") {
+			for _, banned := range shellMinSdkDenylist {
+				if banned.pattern.MatchString(line) {
+					return fmt.Errorf("minSdk-24 violation in %s:%d: %s — the app runs on Android 7 (API 24), where this crashes with NoSuchMethodError; use the API-24-safe spelling in FileIo", path, i+1, banned.what)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return scanned, err
+	}
+	return scanned, nil
+}
+
+// blankJavaCommentsAndLiterals replaces comments and string/char
+// literal contents with spaces, preserving newlines (and so line
+// numbers). It is a scanner, not a parser: good enough to keep
+// the denylist from matching prose.
+func blankJavaCommentsAndLiterals(src string) string {
+	out := []byte(src)
+	blank := func(from, to int) {
+		for i := from; i < to && i < len(out); i++ {
+			if out[i] != '\n' {
+				out[i] = ' '
+			}
+		}
+	}
+	for i := 0; i < len(src); i++ {
+		switch {
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '/':
+			j := strings.IndexByte(src[i:], '\n')
+			if j < 0 {
+				blank(i, len(src))
+				return string(out)
+			}
+			blank(i, i+j)
+			i += j
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '*':
+			j := strings.Index(src[i+2:], "*/")
+			if j < 0 {
+				blank(i, len(src))
+				return string(out)
+			}
+			blank(i, i+2+j+2)
+			i += 2 + j + 1
+		case src[i] == '"' || src[i] == '\'':
+			quote := src[i]
+			j := i + 1
+			for j < len(src) && src[j] != quote && src[j] != '\n' {
+				if src[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			blank(i, min(j+1, len(src)))
+			i = j
+		}
+	}
+	return string(out)
+}
+
 // patternLiteral is one string-literal segment of a
 // Pattern.compile(...) first argument, with its line number.
 type patternLiteral struct {
@@ -1649,6 +1759,18 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	} else if n == 0 {
 		return "", fmt.Errorf("no Pattern.compile literal found under %s — the ICU regex check scanned nothing", template.dir)
+	}
+
+	// 2c. minSdk-24 APIs: the shell compiles against android-36
+	// but runs on Android 7, where the API-26+ Java surface
+	// (nio.file, String.join, java.time, ...) crashes with
+	// NoSuchMethodError. Scan for the denylist and fail loudly
+	// instead of shipping an editor that cannot open on
+	// Android 7.
+	if n, err := verifyShellMinSdkApis(template.dir); err != nil {
+		return "", err
+	} else if n == 0 {
+		return "", fmt.Errorf("no shell Java found under %s — the minSdk API check scanned nothing", template.dir)
 	}
 
 	javacArgs := []string{"-encoding", "UTF-8", "-cp", tools.androidJar, "-d", classesDir}

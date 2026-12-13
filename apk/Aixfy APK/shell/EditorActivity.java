@@ -33,7 +33,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -314,7 +313,7 @@ public class EditorActivity extends Activity {
         autosave.attach();
 
         requireView(R.id.btn_back).setOnClickListener(v -> onBackPressed());
-        saveButton.setOnClickListener(v -> saveOpenFile());
+        saveButton.setOnClickListener(v -> saveOpenFileManual());
         requireView(R.id.btn_build).setOnClickListener(v -> startBuild());
         requireView(R.id.btn_terminal_toggle).setOnClickListener(v -> toggleTerminalPanel());
         requireView(R.id.btn_editor_menu).setOnClickListener(v -> showEditorMenu(v));
@@ -488,7 +487,7 @@ public class EditorActivity extends Activity {
         }
         String text;
         try {
-            text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            text = new String(FileIo.readFileBytes(file), StandardCharsets.UTF_8);
         } catch (IOException e) {
             Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
             return;
@@ -585,28 +584,130 @@ public class EditorActivity extends Activity {
         persistTabs();
     }
 
-    /** Writes the active tab to disk. Returns true on success. */
+    /**
+     * Writes the active tab to disk (autosave). Returns true on
+     * success. A file changed on disk since it was loaded is
+     * never silently overwritten: autosave stops with a warning,
+     * and the manual Save button asks overwrite-or-reload (see
+     * {@link #saveOpenFileManual()}).
+     */
     private boolean saveOpenFile() {
         if (activeTab == null) {
             return false;
         }
-        try {
-            Files.write(activeTab.file.toPath(),
-                    codeEdit.getText().toString().getBytes(StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_LONG).show();
+        saveActiveTabState();
+        if (!saveTab(activeTab, false)) {
             return false;
         }
-        activeTab.dirty = false;
-        activeTab.text = codeEdit.getText().toString();
-        saveButton.setVisibility(View.GONE);
+        afterSave();
+        Toast.makeText(this, R.string.editor_saved, Toast.LENGTH_SHORT).show();
+        return true;
+    }
+
+    /** The Save button: a changed-on-disk file gets a choice, not a refusal. */
+    private void saveOpenFileManual() {
+        if (activeTab == null) {
+            return;
+        }
+        saveActiveTabState();
+        if (changedOnDisk(activeTab)) {
+            final OpenTab tab = activeTab;
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.editor_changed_title)
+                    .setMessage(getString(R.string.editor_changed_body,
+                            tab.file.getName()))
+                    .setPositiveButton(R.string.editor_overwrite, (dialog, which) -> {
+                        if (saveTab(tab, true)) {
+                            afterSave();
+                            Toast.makeText(this, R.string.editor_saved,
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    })
+                    .setNegativeButton(R.string.editor_reload, (dialog, which) -> {
+                        try {
+                            tab.text = new String(FileIo.readFileBytes(tab.file),
+                                    StandardCharsets.UTF_8);
+                            tab.loadedMtime = tab.file.lastModified();
+                            tab.dirty = false;
+                            if (tab == activeTab) {
+                                loading = true;
+                                codeEdit.setText(tab.text);
+                                loading = false;
+                                if (autosave != null) {
+                                    autosave.markSaved();
+                                }
+                            }
+                            afterSave();
+                        } catch (IOException e) {
+                            Toast.makeText(this, R.string.editor_open_failed,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    })
+                    .show();
+            return;
+        }
+        saveOpenFile();
+    }
+
+    /** True when the file's disk mtime moved since load/last save. */
+    private boolean changedOnDisk(OpenTab tab) {
+        return tab.loadedMtime != 0 && tab.file.isFile()
+                && tab.file.lastModified() != tab.loadedMtime;
+    }
+
+    /**
+     * Atomically writes one tab. Refuses (with a warning) when
+     * the file changed on disk and {@code force} is false.
+     */
+    private boolean saveTab(OpenTab tab, boolean force) {
+        if (!force && changedOnDisk(tab)) {
+            Toast.makeText(this, getString(R.string.editor_changed_on_disk,
+                    tab.file.getName()), Toast.LENGTH_LONG).show();
+            return false;
+        }
+        try {
+            FileIo.writeAtomically(tab.file,
+                    tab.text.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Toast.makeText(this, R.string.editor_save_failed,
+                    Toast.LENGTH_LONG).show();
+            return false;
+        }
+        tab.dirty = false;
+        tab.loadedMtime = tab.file.lastModified();
+        return true;
+    }
+
+    private void afterSave() {
+        saveButton.setVisibility(
+                activeTab != null && activeTab.dirty ? View.VISIBLE : View.GONE);
         if (autosave != null) {
             autosave.markSaved();
         }
-        Toast.makeText(this, R.string.editor_saved, Toast.LENGTH_SHORT).show();
         refreshTabs();
         refreshTree();
-        return true;
+    }
+
+    /**
+     * Saves every dirty tab (the build must compile what is on
+     * screen, in every tab — not just the active one). Returns
+     * false when any save failed or was refused, so the caller
+     * can stop instead of building stale sources.
+     */
+    private boolean saveAllDirtyTabs() {
+        saveActiveTabState();
+        boolean ok = true;
+        for (OpenTab tab : tabs) {
+            if (tab.dirty && !saveTab(tab, false)) {
+                ok = false;
+            }
+        }
+        if (ok) {
+            afterSave();
+        } else {
+            refreshTabs();
+        }
+        return ok;
     }
 
     /** Open tabs survive the editor closing: paths + active tab in prefs. */
@@ -651,7 +752,7 @@ public class EditorActivity extends Activity {
             }
             OpenTab tab = new OpenTab(file);
             try {
-                tab.text = new String(Files.readAllBytes(file.toPath()),
+                tab.text = new String(FileIo.readFileBytes(file),
                         StandardCharsets.UTF_8);
             } catch (IOException | RuntimeException e) {
                 // One unreadable tab must never abort the whole restore.
@@ -1295,7 +1396,7 @@ public class EditorActivity extends Activity {
                 }
                 String content;
                 try {
-                    content = new String(Files.readAllBytes(file.toPath()),
+                    content = new String(FileIo.readFileBytes(file),
                             StandardCharsets.UTF_8);
                 } catch (IOException e) {
                     continue;
@@ -1439,12 +1540,18 @@ public class EditorActivity extends Activity {
                     File target = new File(selectedDir, name);
                     try {
                         if (folder) {
-                            Files.createDirectories(target.toPath());
-                        } else {
-                            if (target.getParentFile() != null) {
-                                Files.createDirectories(target.getParentFile().toPath());
+                            if (!target.isDirectory() && !target.mkdirs()) {
+                                throw new IOException("mkdirs failed");
                             }
-                            Files.createFile(target.toPath());
+                        } else {
+                            File parent = target.getParentFile();
+                            if (parent != null && !parent.isDirectory()
+                                    && !parent.mkdirs()) {
+                                throw new IOException("mkdirs failed");
+                            }
+                            if (!target.createNewFile()) {
+                                throw new IOException("create failed");
+                            }
                         }
                         refreshTree();
                         if (!folder) {
@@ -1529,12 +1636,10 @@ public class EditorActivity extends Activity {
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
-                    OpenTab tab = tabFor(file);
-                    if (tab != null) {
-                        tab.file = dest;
-                    }
-                    if (selectedDir.equals(file)) {
-                        selectedDir = dest;
+                    retargetOpenTabs(file, dest);
+                    if (selectedDir != null
+                            && isAtOrUnder(selectedDir, file)) {
+                        selectedDir = retargeted(selectedDir, file, dest);
                     }
                     refreshTree();
                     refreshTabs();
@@ -1571,7 +1676,9 @@ public class EditorActivity extends Activity {
 
     private void copyRecursively(File src, File dest) throws IOException {
         if (src.isDirectory()) {
-            Files.createDirectories(dest.toPath());
+            if (!dest.isDirectory() && !dest.mkdirs()) {
+                throw new IOException("mkdirs failed");
+            }
             File[] children = src.listFiles();
             if (children != null) {
                 for (File child : children) {
@@ -1623,15 +1730,45 @@ public class EditorActivity extends Activity {
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
-                    OpenTab tab = tabFor(file);
-                    if (tab != null) {
-                        tab.file = dest;
+                    retargetOpenTabs(file, dest);
+                    if (selectedDir != null
+                            && isAtOrUnder(selectedDir, file)) {
+                        selectedDir = retargeted(selectedDir, file, dest);
                     }
                     refreshTree();
                     refreshTabs();
                     persistTabs();
                 })
                 .show();
+    }
+
+    private static boolean isAtOrUnder(File file, File dir) {
+        String path = file.getAbsolutePath();
+        String base = dir.getAbsolutePath();
+        return path.equals(base) || path.startsWith(base + File.separator);
+    }
+
+    private static File retargeted(File file, File oldBase, File newBase) {
+        String suffix = file.getAbsolutePath()
+                .substring(oldBase.getAbsolutePath().length());
+        return suffix.isEmpty() ? newBase
+                : new File(newBase.getAbsolutePath() + suffix);
+    }
+
+    /**
+     * After a rename/move, every open tab at or under the old
+     * path points at the new one — renaming a folder must not
+     * leave its open files saving to the old location. The
+     * loaded mtime is refreshed: the rename itself is not an
+     * external edit.
+     */
+    private void retargetOpenTabs(File oldFile, File newFile) {
+        for (OpenTab tab : tabs) {
+            if (isAtOrUnder(tab.file, oldFile)) {
+                tab.file = retargeted(tab.file, oldFile, newFile);
+                tab.loadedMtime = tab.file.lastModified();
+            }
+        }
     }
 
     private void collectDirs(File dir, List<File> out) {
@@ -1697,16 +1834,10 @@ public class EditorActivity extends Activity {
     }
 
     private void deleteRecursively(File file) {
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteRecursively(child);
-                }
-            }
-        }
+        // Never follow symlinks: deleting a linked folder unlinks
+        // the link, it does not empty the folder it points at.
         // Best effort — a failed delete just leaves the file in the tree.
-        file.delete();
+        FileIo.deleteTreeNoFollow(file);
     }
 
     // ------------------------------------------------------------------
@@ -1739,7 +1870,7 @@ public class EditorActivity extends Activity {
             if (dir == root && HIDDEN_DIRS.contains(child.getName())) {
                 continue;
             }
-            String rel = root.toPath().relativize(child.toPath()).toString();
+            String rel = FileIo.relativePath(root, child);
             if (child.isDirectory()) {
                 zipDir(root, child, out);
             } else {
@@ -1905,10 +2036,13 @@ public class EditorActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void startBuild() {
-        saveActiveTabState();
-        // Build what is on screen, not what was last saved.
-        if (activeTab != null && activeTab.dirty) {
-            saveOpenFile();
+        // Build what is on screen, in every tab, not what was
+        // last saved — and stop when a save fails instead of
+        // quietly building stale sources.
+        if (!saveAllDirtyTabs()) {
+            Toast.makeText(this, R.string.editor_build_save_failed,
+                    Toast.LENGTH_LONG).show();
+            return;
         }
         AixfyBuildService.start(this, projectDir.getName());
         TerminalActivity.start(this, projectDir, new String[]{"build"});
@@ -1925,9 +2059,12 @@ public class EditorActivity extends Activity {
         int cursor;
         int scrollY;
         boolean dirty;
+        /** Disk mtime when the text was loaded/last saved (0 = unknown). */
+        long loadedMtime;
 
         OpenTab(File file) {
             this.file = file;
+            this.loadedMtime = file.lastModified();
         }
     }
 

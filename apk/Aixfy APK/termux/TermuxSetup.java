@@ -1054,6 +1054,9 @@ public final class TermuxSetup {
         env.put("TERM", "xterm-256color");
         env.put("TERMUX_VERSION", BOOTSTRAP_VERSION);
         env.put("AIXFY_TERMUX_ENV", "1");
+        // No sync-time upgrade check in the app (nothing to act
+        // on; the CLI also skips it on AIXFY_TERMUX_ENV alone).
+        env.put("AIXFY_NO_UPGRADE_CHECK", "1");
         env.put("AIXFY_HOME", ctx.getFilesDir().getAbsolutePath());
         // Where `aixfy package-apk` finds the template on-device
         // (extracted by installTemplate); missing dir fails loudly
@@ -1360,17 +1363,9 @@ public final class TermuxSetup {
     }
 
     private static void deleteRecursively(File f) {
-        if (f == null || !f.exists()) {
-            return;
-        }
-        if (f.isDirectory()) {
-            File[] children = f.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteRecursively(child);
-                }
-            }
-        }
-        f.delete();
+        // Never follow symlinks: the extracted trees contain
+        // links (the Termux prefix is full of them), and emptying
+        // a link's target would delete outside the tree.
+        FileIo.deleteTreeNoFollow(f);
     }
 }

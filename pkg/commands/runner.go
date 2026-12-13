@@ -534,8 +534,8 @@ func newRootCmd() *cobra.Command {
 	// honored for all of them.
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		// Inside the Android app (AIXFY_TERMUX_ENV=1) upgrade,
-		// uninstall, ide and package-apk refuse here, on the
-		// resolved command — the app terminal's own check only
+		// uninstall, ide and the hidden APK command refuse here,
+		// on the resolved command — the terminal's own check only
 		// saw the first typed word, so `-v uninstall --force`
 		// used to slip past it.
 		if !refuseAppDisabledCommand(cmd) {

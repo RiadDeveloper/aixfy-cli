@@ -134,8 +134,17 @@ final class DaemonPrewarm {
      */
     private static final long START_TIMEOUT_MS = 7 * 60 * 1000L;
 
-    /** Hard cap on one {@code <tool>-daemon stop} CLI run. */
-    private static final long STOP_TIMEOUT_MS = 30 * 1000L;
+    /**
+     * Hard cap on one {@code <tool>-daemon stop} CLI run. The CLI
+     * bounds its own stop wait at 120s (daemonStopTimeout in
+     * pkg/commands/compiler_daemon.go — keep the two in step):
+     * the STOP request queues behind a running compile/warmup, so
+     * a legitimate stop can take that long. This cap sits above
+     * it (150s) so the app never kills a stop the CLI would have
+     * completed, which used to leave the daemon running past
+     * app exit.
+     */
+    private static final long STOP_TIMEOUT_MS = 150 * 1000L;
 
     /** Pool size: one worker per daemon, all five can start at once. */
     private static final int POOL_SIZE = 5;
@@ -594,7 +603,7 @@ final class DaemonPrewarm {
             SharedPreferences.Editor editor = ctx
                     .getSharedPreferences(AppSettings.PREFS_NAME, Context.MODE_PRIVATE)
                     .edit();
-            editor.putString(PREF_LAST_LANGUAGES, String.join(",", languages));
+            editor.putString(PREF_LAST_LANGUAGES, joinComma(languages));
             editor.apply();
         } catch (Throwable t) {
             Log.w(TAG, "Could not save last-used languages", t);
@@ -1248,4 +1257,17 @@ final class DaemonPrewarm {
                 return false;
         }
     }
+
+    /** Comma-joins (the String.join spelling needs API 26; minSdk is 24). */
+    private static String joinComma(java.util.Collection<String> parts) {
+        StringBuilder out = new StringBuilder();
+        for (String part : parts) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append(part);
+        }
+        return out.toString();
+    }
+
 }

@@ -65,6 +65,12 @@
     <string name="editor_save">Save</string>
     <string name="editor_saved">Saved</string>
     <string name="editor_save_failed">Could not save the file.</string>
+    <string name="editor_changed_on_disk">%1$s changed on disk — not overwritten. Save again to choose.</string>
+    <string name="editor_changed_title">Changed on disk</string>
+    <string name="editor_changed_body">%1$s was changed outside the editor since you opened it. Overwrite those changes, or reload the file from disk?</string>
+    <string name="editor_overwrite">Overwrite</string>
+    <string name="editor_reload">Reload</string>
+    <string name="editor_build_save_failed">Build stopped — a file could not be saved.</string>
     <string name="editor_build">Build</string>
     <string name="editor_add_file">New file</string>
     <string name="editor_add_folder">New folder</string>

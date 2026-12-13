@@ -65,8 +65,10 @@ public final class ProjectMeta {
 
     private static final Pattern COMPONENT_ANNOTATION =
             Pattern.compile("@(DesignerComponent|Component)\\b");
+    // Semicolon optional: Java requires it, Kotlin and Xtend
+    // forbid/omit it ("package com.example.foo" then a newline).
     private static final Pattern PACKAGE_DECL =
-            Pattern.compile("^\\s*package\\s+([A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*)\\s*;",
+            Pattern.compile("^\\s*package\\s+([A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*)(?:\\s*;|\\s*(?://[^\\n]*)?$)",
                     Pattern.MULTILINE);
     private static final Pattern ICON_NAME =
             Pattern.compile("iconName\\s*=\\s*\"([^\"]+)\"");
@@ -233,7 +235,7 @@ public final class ProjectMeta {
         }
     }
 
-    /** The {@code package ...;} declaration of a source file, or "" when none. */
+    /** The package declaration of a source file (Java/Kotlin/Xtend), or "" when none. */
     static String packageOf(File source) {
         String text = readHead(source);
         if (text == null) {

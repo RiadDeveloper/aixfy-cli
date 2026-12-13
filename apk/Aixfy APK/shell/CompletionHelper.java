@@ -3,7 +3,6 @@ package com.riaddeveloper.aixfy;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -126,7 +125,7 @@ public final class CompletionHelper {
         }
         String json;
         try {
-            json = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            json = new String(FileIo.readFileBytes(file), StandardCharsets.UTF_8);
         } catch (IOException e) {
             return out;
         }

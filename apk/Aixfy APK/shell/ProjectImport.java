@@ -88,6 +88,21 @@ public final class ProjectImport {
         }
     }
 
+    /** Config file names the CLI accepts, in its own priority order. */
+    static final String[] CONFIG_NAMES =
+            {"aixfy.yml", "aixfy.yaml", "AIXFY.yml", "AIXFY.yaml"};
+
+    /** The project's config file under {@code root}, or null. */
+    static File configFile(File root) {
+        for (String name : CONFIG_NAMES) {
+            File f = new File(root, name);
+            if (f.isFile()) {
+                return f;
+            }
+        }
+        return null;
+    }
+
     private static final int MAX_ENTRIES = 5000;
     private static final long MAX_TOTAL_BYTES = 200L * 1024 * 1024;
     private static final long MAX_FILE_BYTES = 50L * 1024 * 1024;
@@ -101,9 +116,6 @@ public final class ProjectImport {
     private static final Set<String> SKIP_SOURCE_DIRS = new HashSet<>(Arrays.asList(
             ".git", ".AIXFY", "out", "build", ".idea", ".vscode", ".gradle", "deps"));
 
-    private static final Pattern PACKAGE_DECL =
-            Pattern.compile("^\\s*package\\s+([A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*)\\s*;",
-                    Pattern.MULTILINE);
 
     // ------------------------------------------------------------------
     // Unzip + unwrap
@@ -193,7 +205,7 @@ public final class ProjectImport {
         if (root == null || !root.isDirectory()) {
             return new Detection(Format.UNKNOWN, "Nothing to import.");
         }
-        if (new File(root, "aixfy.yml").isFile()) {
+        if (configFile(root) != null) {
             return new Detection(Format.AIXFY, null);
         }
         if (new File(root, "rush.yml").isFile()) {
@@ -273,7 +285,7 @@ public final class ProjectImport {
      * exist yet). Returns null on success, else a human error.
      */
     public static String importAixfy(File srcRoot, File destDir) {
-        if (!new File(srcRoot, "aixfy.yml").isFile()) {
+        if (configFile(srcRoot) == null) {
             return "No aixfy.yml in this ZIP.";
         }
         List<File> sources = new ArrayList<>();
@@ -350,19 +362,9 @@ public final class ProjectImport {
                 }
                 copyFile(source, target);
             }
-            // Scaffold files — same contents aixfy create writes
-            // (minus the comment block), so the project builds as usual.
-            writeText(new File(new File(destDir, "src"), "AndroidManifest.xml"),
-                    androidManifestXml(pkg));
-            writeText(new File(new File(destDir, "src"), "proguard-rules.pro"),
-                    proguardRules(pkg));
-            writeText(new File(destDir, "aixfy.yml"), scaffoldYml(language, destDir));
-            writeText(new File(destDir, "README.md"),
-                    "# " + projectName + "\n\nImported into Aixfy from a source-tree ZIP.\n");
-            writeText(new File(destDir, ".gitignore"), "/out\n/.AIXFY\n");
-            writeText(new File(new File(destDir, "deps"), ".placeholder"),
-                    "This directory stores your extension's local dependencies.");
-            // Carried over when present: assets, res, local jars/aars.
+            // Carried over FIRST, before the yml is written:
+            // scaffoldYml lists the carried assets, so they must
+            // already be in destDir when it looks.
             copyDirIfPresent(new File(srcRoot, "assets"), new File(destDir, "assets"));
             copyDirIfPresent(new File(srcRoot, "res"), new File(destDir, "res"));
             copyDepsIfPresent(new File(srcRoot, "deps"), new File(destDir, "deps"));
@@ -371,6 +373,26 @@ public final class ProjectImport {
             if (rootIcon.isFile() && !new File(destDir, "assets/icon.png").isFile()) {
                 copyFile(rootIcon, new File(new File(destDir, "assets"), "icon.png"));
             }
+            boolean hasXtend = false;
+            for (File source : sources) {
+                if ("xtend".equals(ProjectMeta.extensionOf(source))) {
+                    hasXtend = true;
+                    break;
+                }
+            }
+            // Scaffold files — same contents aixfy create writes
+            // (minus the comment block), so the project builds as usual.
+            writeText(new File(new File(destDir, "src"), "AndroidManifest.xml"),
+                    androidManifestXml(pkg));
+            writeText(new File(new File(destDir, "src"), "proguard-rules.pro"),
+                    proguardRules(pkg));
+            writeText(new File(destDir, "aixfy.yml"),
+                    scaffoldYml(language, destDir, hasXtend));
+            writeText(new File(destDir, "README.md"),
+                    "# " + projectName + "\n\nImported into Aixfy from a source-tree ZIP.\n");
+            writeText(new File(destDir, ".gitignore"), "/out\n/.AIXFY\n");
+            writeText(new File(new File(destDir, "deps"), ".placeholder"),
+                    "This directory stores your extension's local dependencies.");
         } catch (IOException e) {
             return "Could not write the project: " + e.getMessage();
         }
@@ -378,7 +400,7 @@ public final class ProjectImport {
     }
 
     /** Minimal aixfy.yml for a scaffolded project (create's effective values). */
-    static String scaffoldYml(String language, File destDir) {
+    static String scaffoldYml(String language, File destDir, boolean hasXtend) {
         boolean kotlin = "Kotlin".equals(language);
         StringBuilder yml = new StringBuilder();
         yml.append("# aixfy.yml — imported into Aixfy from a source-tree ZIP.\n");
@@ -398,6 +420,10 @@ public final class ProjectImport {
         yml.append("gen_docs: true\n\n");
         yml.append("auto_version: false\n\n");
         yml.append("versioned_aix: true\n\n");
+        if (hasXtend) {
+            // Without this the build refuses .xtend sources.
+            yml.append("xtend: true\n\n");
+        }
         if (kotlin) {
             yml.append("dependencies:\n");
             yml.append("  - 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'\n\n");
@@ -560,20 +586,13 @@ public final class ProjectImport {
         }
     }
 
-    /** Deletes a tree (best effort — failures are swallowed). */
+    /**
+     * Deletes a tree (best effort — failures are swallowed),
+     * never following symlinks: a link inside the tree is
+     * unlinked itself, its target is never emptied.
+     */
     public static void deleteTree(File dir) {
-        if (dir == null || !dir.exists()) {
-            return;
-        }
-        if (dir.isDirectory()) {
-            File[] children = dir.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteTree(child);
-                }
-            }
-        }
-        dir.delete();
+        FileIo.deleteTreeNoFollow(dir);
     }
 
     // ------------------------------------------------------------------

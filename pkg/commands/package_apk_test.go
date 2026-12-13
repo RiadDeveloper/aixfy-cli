@@ -772,6 +772,13 @@ func TestPackageApkSeam(t *testing.T) {
 		if rel == "scripts/release.sh" {
 			return true
 		}
+		// The in-app command refusal (app_env.go) must name the
+		// hidden command to refuse it inside the app; it is part
+		// of the seam — removing the APK means removing that one
+		// map entry with it.
+		if rel == "pkg/commands/app_env.go" || rel == "pkg/commands/app_env_test.go" {
+			return true
+		}
 		if strings.HasPrefix(rel, "apk/") {
 			return true
 		}
@@ -992,5 +999,37 @@ func packageApkRepoRoot(t *testing.T) string {
 			t.Fatal("cannot find the repo root (no go.mod above the test directory)")
 		}
 		dir = parent
+	}
+}
+
+// TestVerifyShellMinSdkApis: API-26+ spellings fail the gate
+// naming the file; the same words in comments/strings and the
+// API-24-safe spellings pass.
+func TestVerifyShellMinSdkApis(t *testing.T) {
+	dir := t.TempDir()
+	good := "package x;\n" +
+		"// java.nio.file and String.join are banned here (minSdk 24)\n" +
+		"class A { String s = \"Files.readAllBytes\"; byte[] b = FileIo.readFileBytes(f); }\n"
+	if err := os.WriteFile(filepath.Join(dir, "A.java"), []byte(good), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := verifyShellMinSdkApis(dir); err != nil || n != 1 {
+		t.Fatalf("clean tree: n=%d err=%v", n, err)
+	}
+	for name, src := range map[string]string{
+		"B.java": "package x;\nimport java.nio.file.Files;\nclass B {}\n",
+		"C.java": "package x;\nclass C { String s = String.join(\",\", parts); }\n",
+		"D.java": "package x;\nclass D { Object o = List.of(1); }\n",
+		"E.java": "package x;\nclass E { boolean b = s.isBlank(); }\n",
+	} {
+		sub := t.TempDir()
+		if err := os.WriteFile(filepath.Join(sub, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := verifyShellMinSdkApis(sub); err == nil {
+			t.Errorf("%s: gate passed, want minSdk-24 violation", name)
+		} else if !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: error %q does not name the file", name, err)
+		}
 	}
 }
