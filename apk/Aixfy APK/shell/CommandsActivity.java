@@ -29,8 +29,10 @@ import java.util.List;
  * toolbar (back + "Commands"), a search field, a "CLI REFERENCE"
  * label with the matching count, and one card per command — mono
  * teal command name, description, and a copy icon button (which
- * turns into a green check on copy). All 24 commands from
- * {@link CommandCatalog} are kept, with the search filter.
+ * turns into a green check on copy). Every command from
+ * {@link CommandCatalog} is kept, with the search filter; the
+ * count beside the label is the catalogue size, never a
+ * hardcoded number.
  *
  * <p>Data comes from {@link CommandCatalog} (curated from the CLI's
  * own help text — no invented commands). Tapping a row still inserts
@@ -357,7 +359,7 @@ public class CommandsActivity extends Activity {
             }
             final CommandCatalog.Entry entry = (CommandCatalog.Entry) row;
             // Cards are rebuilt (no convertView reuse): the copy button
-            // carries per-row state and the list is small (24 rows).
+            // carries per-row state and the list is small.
             LinearLayout layout = new LinearLayout(context);
             layout.setOrientation(LinearLayout.VERTICAL);
             layout.setBackgroundResource(R.drawable.bg_card);

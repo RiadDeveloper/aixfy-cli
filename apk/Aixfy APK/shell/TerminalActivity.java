@@ -510,8 +510,8 @@ public class TerminalActivity extends Activity {
                 return;
             }
         }
-        if (CliBridge.isDisabledInApp(args[0])) {
-            terminalView.appendLine(CliBridge.disabledMessage(args[0]));
+        if (CliBridge.isDisabledInApp(trimmed)) {
+            terminalView.appendLine(CliBridge.disabledMessage(trimmed));
             return;
         }
         runArgs(args);
@@ -542,14 +542,18 @@ public class TerminalActivity extends Activity {
             terminalView.appendLine("A command is already running — tap Stop to cancel it.");
             return;
         }
-        if (CliBridge.isDisabledInApp(args[0])) {
-            terminalView.appendLine(CliBridge.disabledMessage(args[0]));
+        // The command word, not args[0]: a global flag typed in
+        // front ("-v uninstall --force") must not bypass the
+        // disabled check or the copy/build handling below.
+        final String command = CliBridge.commandWord(args);
+        if (command != null && CliBridge.isDisabledInApp(command)) {
+            terminalView.appendLine(CliBridge.disabledMessage(command));
             running.set(false);
             return;
         }
         final String[] effectiveArgs = applySettings(args);
-        final boolean isCopy = args[0].equals("copy");
-        if (args[0].equals("build") || args[0].equals("check")) {
+        final boolean isCopy = "copy".equals(command);
+        if ("build".equals(command) || "check".equals(command)) {
             // Typed builds never start the foreground build
             // service; tell DaemonPrewarm directly so no new
             // prewarm start launches against this build.
@@ -595,8 +599,9 @@ public class TerminalActivity extends Activity {
                 AppSettings.getVerbosity(this));
         boolean gradle = AppSettings.RESOLVER_GRADLE.equals(
                 AppSettings.getResolver(this));
-        boolean takesResolver = args[0].equals("build") || args[0].equals("sync")
-                || args[0].equals("jetify");
+        String command = CliBridge.commandWord(args);
+        boolean takesResolver = "build".equals(command) || "sync".equals(command)
+                || "jetify".equals(command);
         int extra = (verbose ? 1 : 0) + (gradle && takesResolver ? 1 : 0);
         if (extra == 0) {
             return args;
@@ -674,20 +679,28 @@ public class TerminalActivity extends Activity {
             return;
         }
         if (isCopy && stdoutCapture != null) {
-            final String message = CliBridge.copyWithMessage(
-                    TerminalActivity.this, stdoutCapture.toString(), workDir);
-            postLine(message);
+            if (exitCode == 0) {
+                final String message = CliBridge.copyWithMessage(
+                        TerminalActivity.this, stdoutCapture.toString(), workDir);
+                postLine(message);
+            } else {
+                // A failed copy must not put its partial stdout on
+                // the clipboard and call it copied.
+                postLine("Copy failed — nothing copied (exit code "
+                        + exitCode + ").");
+            }
         }
         double seconds = (System.currentTimeMillis() - runStartedAtMs) / 1000.0;
         postLine("Exit code: " + exitCode + " (" + formatSeconds(seconds) + ")");
         // Build/check results feed the editor's Problems panel (hook
         // documented in ProblemStore's javadoc): a clean run publishes
         // an empty list, clearing the panel.
-        if (shownArgs[0].equals("build") || shownArgs[0].equals("check")) {
+        String shownCommand = CliBridge.commandWord(shownArgs);
+        if ("build".equals(shownCommand) || "check".equals(shownCommand)) {
             final List<ProblemParser.Problem> problems =
                     ProblemParser.parse(runOutput.toString(), workDir);
             ProblemStore.publish(workDir, problems);
-            if (shownArgs[0].equals("build")) {
+            if ("build".equals(shownCommand)) {
                 if (exitCode == 0) {
                     File built = postBuildResult();
                     if (built != null) {
@@ -709,7 +722,7 @@ public class TerminalActivity extends Activity {
                 }
             }
         }
-        final boolean wasBuild = shownArgs[0].equals("build");
+        final boolean wasBuild = "build".equals(shownCommand);
         final int finalExit = exitCode;
         final double finalSeconds = seconds;
         runOnUiThread(new Runnable() {

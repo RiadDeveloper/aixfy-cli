@@ -533,6 +533,14 @@ func newRootCmd() *cobra.Command {
 	// subcommands): the one place --color and --format can be
 	// honored for all of them.
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		// Inside the Android app (AIXFY_TERMUX_ENV=1) upgrade,
+		// uninstall, ide and package-apk refuse here, on the
+		// resolved command — the app terminal's own check only
+		// saw the first typed word, so `-v uninstall --force`
+		// used to slip past it.
+		if !refuseAppDisabledCommand(cmd) {
+			os.Exit(1)
+		}
 		if !colorFlag {
 			color.NoColor = true
 		}

@@ -123,6 +123,12 @@ func writeUpgradeCheckCache(path string, c *upgradeCheckCache) {
 // --no-upgrade-check flag is the same opt-out, checked by the
 // command wiring before this is even called.
 func upgradeCheckDisabled() bool {
+	// Inside the Android app there is no upgrade the user can
+	// act on (the app updates through Android), so the sync-time
+	// check never runs there — no network call, no notice.
+	if isAppTermuxEnv() {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIXFY_NO_UPGRADE_CHECK"))) {
 	case "1", "true", "yes":
 		return true
@@ -146,6 +152,9 @@ func upgradeCheckDisabled() bool {
 // verbose logging can say so.
 func checkForNewerVersion(cachePath string) (latest string, newer bool, skipped string, cached bool) {
 	if upgradeCheckDisabled() {
+		if isAppTermuxEnv() {
+			return "", false, "upgrade check skipped inside the Aixfy app", false
+		}
 		return "", false, "upgrade check disabled (AIXFY_NO_UPGRADE_CHECK=1)", false
 	}
 	if c, ok := readUpgradeCheckCache(cachePath); ok {

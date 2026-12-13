@@ -42,9 +42,15 @@ public final class CliBridge {
 
     /**
      * Commands that exist in the CLI but must never run inside the app.
-     * Exact match against the first word of the typed line.
+     * Matched against the command word of the typed line (see
+     * {@link #commandWord(String[])}), so a global flag in front —
+     * {@code -v uninstall --force}, {@code --dir=x upgrade} — cannot
+     * slip past the way it slipped past a first-word check. The CLI
+     * enforces the same refusal itself when AIXFY_TERMUX_ENV=1; this
+     * is the friendly first line, not the only one.
      */
-    public static final String[] DISABLED_COMMANDS = {"upgrade", "uninstall", "ide"};
+    public static final String[] DISABLED_COMMANDS =
+            {"upgrade", "uninstall", "ide", "package-apk"};
 
     private static final Set<String> DISABLED_SET =
             new HashSet<>(Arrays.asList(DISABLED_COMMANDS));
@@ -68,13 +74,55 @@ public final class CliBridge {
     // ------------------------------------------------------------------
 
     /**
-     * Returns true when the first word of the typed line is a command that
-     * is disabled inside the app. Matching is exact and case-sensitive.
-     * Blank or null input is never disabled.
+     * Returns true when the command word of the typed line (or of a
+     * bare command name) is disabled inside the app. Matching is
+     * exact and case-sensitive. Blank or null input is never
+     * disabled.
      */
     public static boolean isDisabledInApp(String cmd) {
-        String first = firstWord(cmd);
-        return first != null && DISABLED_SET.contains(first);
+        String word = commandWord(splitArgs(cmd));
+        return word != null && DISABLED_SET.contains(word);
+    }
+
+    /**
+     * The command word of an argument list: the first non-flag
+     * token, skipping the CLI's global flags wherever they sit
+     * ({@code -v}, {@code --verbose}, {@code --color[=..]},
+     * {@code --dir <path>} / {@code --dir=<path>},
+     * {@code --format <fmt>} / {@code --format=<fmt>}, and a
+     * leading {@code aixfy}). Unknown flag-looking tokens are
+     * skipped too — Cobra would reject them anyway, and erring
+     * towards "that is the command" keeps the disabled check
+     * airtight. Returns null when there is no command word.
+     */
+    public static String commandWord(String[] args) {
+        if (args == null) {
+            return null;
+        }
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (arg == null || arg.isEmpty()) {
+                continue;
+            }
+            if (i == 0 && arg.equals("aixfy")) {
+                continue;
+            }
+            if (arg.equals("--")) {
+                return i + 1 < args.length ? args[i + 1] : null;
+            }
+            if (arg.startsWith("-") && arg.length() > 1) {
+                // Flags that take a separate value swallow the
+                // next token, which must not be read as the
+                // command ("--dir uninstall build" builds).
+                if ((arg.equals("--dir") || arg.equals("--format"))
+                        && i + 1 < args.length) {
+                    i++;
+                }
+                continue;
+            }
+            return arg;
+        }
+        return null;
     }
 
     /**
@@ -88,7 +136,7 @@ public final class CliBridge {
      * </ul>
      */
     public static String disabledMessage(String cmd) {
-        String first = firstWord(cmd);
+        String first = commandWord(splitArgs(cmd));
         if (first == null) {
             return "That command is not available in the app";
         }
@@ -99,6 +147,8 @@ public final class CliBridge {
                 return "uninstall is not available in the app — remove the app from your device settings instead";
             case "ide":
                 return "ide is not available in the app — use the in-app editor instead";
+            case "package-apk":
+                return "package-apk is not available in the app — the app cannot rebuild itself on-device";
             default:
                 return first + " is not available in the app";
         }
@@ -374,6 +424,10 @@ public final class CliBridge {
             env.put("AIXFY_HOME", filesDir.getAbsolutePath());
         }
         env.put("AIXFY_TERMUX_ENV", "1");
+        // No sync-time upgrade check in the app: there is no
+        // upgrade here the user could act on (the CLI also skips
+        // it on AIXFY_TERMUX_ENV alone — belt and braces).
+        env.put("AIXFY_NO_UPGRADE_CHECK", "1");
 
         Process proc = pb.start();
 
@@ -564,19 +618,6 @@ public final class CliBridge {
     // Small helpers
     // ------------------------------------------------------------------
 
-    /** First whitespace-separated word, or null for blank input. */
-    private static String firstWord(String line) {
-        if (line == null) {
-            return null;
-        }
-        String trimmed = line.trim();
-        if (trimmed.isEmpty()) {
-            return null;
-        }
-        int space = trimmed.indexOf(' ');
-        return space < 0 ? trimmed : trimmed.substring(0, space);
-    }
-
     /** Last whitespace-separated word, or "" for blank input. */
     private static String lastWord(String partial) {
         if (partial == null) {
@@ -590,13 +631,72 @@ public final class CliBridge {
         return space < 0 ? trimmed : trimmed.substring(space + 1);
     }
 
-    /** Splits a typed line on whitespace (no quote handling — the CLI has none either). */
+    /**
+     * Splits a typed line the way a shell would, so paths with
+     * spaces work: single quotes are literal, double quotes keep
+     * spaces and let backslash escape {@code " \ $ `}, and a
+     * backslash outside quotes escapes the next character. An
+     * unterminated quote simply runs to the end of the line.
+     * Empty quotes ({@code ''}) produce an empty argument.
+     */
     static String[] splitArgs(String line) {
-        String trimmed = line == null ? "" : line.trim();
-        if (trimmed.isEmpty()) {
+        List<String> out = new ArrayList<>();
+        if (line == null) {
             return new String[0];
         }
-        return trimmed.split("\\s+");
+        StringBuilder cur = new StringBuilder();
+        boolean inArg = false;
+        int i = 0;
+        while (i < line.length()) {
+            char c = line.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                if (inArg) {
+                    out.add(cur.toString());
+                    cur.setLength(0);
+                    inArg = false;
+                }
+                i++;
+            } else if (c == '\'') {
+                inArg = true;
+                i++;
+                while (i < line.length() && line.charAt(i) != '\'') {
+                    cur.append(line.charAt(i));
+                    i++;
+                }
+                if (i < line.length()) {
+                    i++; // closing quote
+                }
+            } else if (c == '"') {
+                inArg = true;
+                i++;
+                while (i < line.length() && line.charAt(i) != '"') {
+                    char d = line.charAt(i);
+                    if (d == '\\' && i + 1 < line.length()
+                            && "\"\\$`".indexOf(line.charAt(i + 1)) >= 0) {
+                        cur.append(line.charAt(i + 1));
+                        i += 2;
+                    } else {
+                        cur.append(d);
+                        i++;
+                    }
+                }
+                if (i < line.length()) {
+                    i++; // closing quote
+                }
+            } else if (c == '\\' && i + 1 < line.length()) {
+                inArg = true;
+                cur.append(line.charAt(i + 1));
+                i += 2;
+            } else {
+                inArg = true;
+                cur.append(c);
+                i++;
+            }
+        }
+        if (inArg) {
+            out.add(cur.toString());
+        }
+        return out.toArray(new String[0]);
     }
 
     /** All known command names, minus the disabled ones, in CLI order. */

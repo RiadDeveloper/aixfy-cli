@@ -11,7 +11,7 @@ import java.util.List;
  *
  * <p>Source of truth: the CLI itself — descriptions are the Short
  * texts from {@code aixfy --help} / {@code aixfy &lt;cmd&gt; --help}
- * (verified 2026-12-08 against the repo binary and
+ * (verified 2026-12-13 against the repo binary and
  * {@code pkg/commands/runner.go}'s AddCommand list). Flags are the
  * most useful ones per command, examples are real invocations.
  * Nothing here is invented: {@code package-apk} is deliberately
@@ -73,7 +73,7 @@ public final class CommandCatalog {
         List<Entry> out = new ArrayList<>();
         out.add(new Entry("create", GROUP_PROJECT,
                 "Scaffolds a new extension project in the current working directory.",
-                "--package, --author, --language, --all",
+                "--package, --author, --language, --ide, --case-sensitive, --all",
                 "create MyExtension --package com.example.myextension --author YourName"));
         out.add(new Entry("add", GROUP_PROJECT,
                 "Adds a new component to this project, in the same package and language as the existing one.",
@@ -81,7 +81,7 @@ public final class CommandCatalog {
                 "add MyComponent"));
         out.add(new Entry("build", GROUP_BUILD,
                 "Builds the extension project in current working directory.",
-                "--r8, --proguard, --force, --maven / --gradle, --watch, --debug",
+                "--r8, --proguard, --optimize, --blocks, --force, --maven / --gradle, --minSdk, --kt, --no-daemon, --watch, --debug, --yml",
                 "build --r8"));
         out.add(new Entry("check", GROUP_BUILD,
                 "Validates a built .aix the way the Designer would — descriptor, build info, classes, size — before you upload it.",
@@ -117,11 +117,11 @@ public final class CommandCatalog {
                 "clean --all"));
         out.add(new Entry("sync", GROUP_TOOLING,
                 "Syncs dev and project dependencies. Subcommand: sync build (sync, then build).",
-                "--force, --maven / --gradle, --project-deps, --dev-deps",
+                "--force, --maven / --gradle, --project-deps, --dev-deps, --self, --manifest, --no-sources, --del-remote, --del-local, --yml (subcommand sync build takes the build flags too)",
                 "sync --force"));
         out.add(new Entry("deps", GROUP_TOOLING,
                 "Work with project dependencies. Subcommands: tree, outdated, clean.",
-                "",
+                "tree --yml; outdated --update, --yml; clean --dry-run, --yml",
                 "deps tree"));
         out.add(new Entry("ci", GROUP_TOOLING,
                 "Generates a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
@@ -143,6 +143,26 @@ public final class CommandCatalog {
                 "Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor.",
                 "--component, --type, --print",
                 "copy --print"));
+        out.add(new Entry("kotlin-daemon", GROUP_SYSTEM,
+                "Manage the warm Kotlin compiler daemon. Subcommands: start, stop, status.",
+                "start / stop / status (no flags)",
+                "kotlin-daemon status"));
+        out.add(new Entry("xtend-daemon", GROUP_SYSTEM,
+                "Manage the warm Xtend compiler daemon. Subcommands: start, stop, status.",
+                "start / stop / status (no flags)",
+                "xtend-daemon status"));
+        out.add(new Entry("javac-daemon", GROUP_SYSTEM,
+                "Manage the warm javac compiler daemon. Subcommands: start, stop, status.",
+                "start / stop / status (no flags)",
+                "javac-daemon status"));
+        out.add(new Entry("d8-daemon", GROUP_SYSTEM,
+                "Manage the warm D8 dexer daemon. Subcommands: start, stop, status.",
+                "start / stop / status (no flags)",
+                "d8-daemon status"));
+        out.add(new Entry("r8-daemon", GROUP_SYSTEM,
+                "Manage the warm R8 shrinker daemon. Subcommands: start, stop, status.",
+                "start / stop / status (no flags)",
+                "r8-daemon status"));
         out.add(new Entry("version", GROUP_SYSTEM,
                 "Prints the current version name.",
                 "",
@@ -157,23 +177,28 @@ public final class CommandCatalog {
                 "help build"));
         out.add(new Entry("upgrade", GROUP_DISABLED,
                 "Upgrades AIXFY to the latest available version, or to a specific version with --to.",
-                "--to",
+                "--to, --force, --access-token",
                 "upgrade",
                 true,
                 "upgrade is not available in the app — use the app updater instead"));
         out.add(new Entry("uninstall", GROUP_DISABLED,
                 "Removes the entire Aixfy installation.",
-                "",
+                "--force, --dry-run",
                 "uninstall",
                 true,
                 "uninstall is not available in the app — remove the app from your device settings instead"));
         out.add(new Entry("ide", GROUP_DISABLED,
                 "Regenerates the IntelliJ, Eclipse and VS Code editor files for this project.",
-                "",
+                "--ide, --yml",
                 "ide",
                 true,
                 "ide is not available in the app — use the in-app editor instead"));
         return Collections.unmodifiableList(out);
+    }
+
+    /** How many commands the catalogue lists (the page count). */
+    public static int count() {
+        return ALL.size();
     }
 
     /** All entries in CLI help order, disabled ones last. */
