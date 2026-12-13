@@ -207,7 +207,7 @@ func TestInstallPs1C8R13GateListsThreeJarsPresenceOnly(t *testing.T) {
 		`"tools/aixfy-category-check.jar"`,
 		`"tools/desugar_jdk_libs-2.1.5.jar"`,
 		`"tools/desugar_jdk_libs_configuration-2.1.5.jar"`,
-		`if (-not (Test-Path $full)) { $missingJars += $jar }`,
+		`if (-not (Test-Path -LiteralPath $full)) { $missingJars += $jar }`,
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("install.ps1 C8R13-01 gate block is missing %q", want)
@@ -233,7 +233,7 @@ func TestInstallPs1C8R13GateListsThreeJarsPresenceOnly(t *testing.T) {
 	// -FromDir block, so the refusal happens before anything is
 	// installed.
 	fromDirIdx := strings.Index(text, "if ($FromDir) {")
-	copyIdx := strings.Index(text, "Copy-Item $exe")
+	copyIdx := strings.Index(text, "Copy-Item -LiteralPath $exe")
 	if fromDirIdx < 0 || copyIdx < 0 || !(fromDirIdx < blockIdx && blockIdx < copyIdx) {
 		t.Error("install.ps1 C8R13-01 gate block must sit inside the -FromDir block, before the copy")
 	}

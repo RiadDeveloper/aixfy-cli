@@ -224,7 +224,7 @@ func TestInstallPs1C8R12LfsPointerFilterAndSwapRollbackPhrase(t *testing.T) {
 	// C8R12-02 tool-dir swap failure: the Move-Item $newTarget
 	// $target catch must throw with Get-RollbackPhrase, not
 	// rethrow the raw Move-Item error.
-	swapIdx := strings.Index(text, "Move-Item $newTarget $target")
+	swapIdx := strings.Index(text, "Move-Item -LiteralPath $newTarget $target")
 	if swapIdx < 0 {
 		t.Fatal("install.ps1 has no tool-dir swap Move-Item")
 	}

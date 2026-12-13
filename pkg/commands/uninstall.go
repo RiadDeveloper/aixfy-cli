@@ -893,9 +893,11 @@ func filterPathSegments(path, dir string) string {
 }
 
 // installerPathLine reports whether a shell rc line is exactly
-// the PATH line install.sh wrote for this install dir — the sh
-// form (export PATH="<dir>:$PATH") or the fish form
-// (set -gx PATH "<dir>" $PATH), with the dir literal, in its
+// the PATH line install.sh wrote for this install dir — the
+// current single-quoted sh form (export PATH='<dir>':"$PATH",
+// "$HOME" concatenated with the quoted remainder under home)
+// or fish form (set -gx PATH '<dir>' $PATH), the legacy
+// double-quoted forms, with the dir literal, in its
 // $HOME form, or with forward slashes — each also in its legacy
 // slashed spelling (a trailing slash before :$PATH / $PATH,
 // C8-04). Only exact matches: no
@@ -955,8 +957,48 @@ func installerPathLine(line, installDir string) bool {
 			line == `set -gx PATH "`+dir+`" $PATH` || line == `set -gx PATH "`+dir+`/" $PATH` {
 			return true
 		}
+		// Current single-quoted spelling: sh closes and reopens
+		// around an escaped quote (export PATH='<dir>':"$PATH");
+		// fish escapes backslash and quote
+		// (set -gx PATH '<dir>' $PATH) — a dir carrying $() or a
+		// quote can no longer break out of the rc line. The
+		// $HOME form concatenates "$HOME" with the single-quoted
+		// remainder (export PATH="$HOME"'/.aixfy':"$PATH"); the
+		// fish line always carries the literal dir. Slashed
+		// variants of each are accepted like the legacy ones.
+		if strings.HasPrefix(dir, "$HOME/") {
+			rest := strings.TrimPrefix(dir, "$HOME")
+			sq := shSingleQuoteEscape(rest)
+			if line == `export PATH="$HOME"'`+sq+`':"$PATH"` ||
+				line == `export PATH="$HOME"'`+sq+`/':"$PATH"` {
+				return true
+			}
+			continue
+		}
+		sq := shSingleQuoteEscape(dir)
+		fq := fishSingleQuoteEscape(dir)
+		if line == `export PATH='`+sq+`':"$PATH"` || line == `export PATH='`+sq+`/':"$PATH"` ||
+			line == `set -gx PATH '`+fq+`' $PATH` || line == `set -gx PATH '`+fq+`/' $PATH` {
+			return true
+		}
 	}
 	return false
+}
+
+// shSingleQuoteEscape escapes a string for POSIX sh single
+// quotes, where nothing escapes: a quote becomes close-quote,
+// escaped quote, reopen-quote. install.sh's _sh_sq is the
+// writing side; the two must agree byte for byte.
+func shSingleQuoteEscape(s string) string {
+	return strings.ReplaceAll(s, "'", `'\''`)
+}
+
+// fishSingleQuoteEscape escapes a string for fish single
+// quotes, where \' and \\ are the only escapes. install.sh's
+// _fish_sq is the writing side.
+func fishSingleQuoteEscape(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	return strings.ReplaceAll(s, "'", `\'`)
 }
 
 // uninstallRcFiles lists the shell rc files the installer may

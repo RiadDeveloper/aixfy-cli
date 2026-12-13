@@ -184,7 +184,7 @@ func TestInstallPs1C8R7FromDirGateAndFinalCheck(t *testing.T) {
 	}
 	fromDir := text[fromDirIdx : fromDirIdx+fromDirEnd]
 	for _, want := range []string{
-		"$exeItem = Get-Item $exe",
+		"$exeItem = Get-Item -LiteralPath $exe",
 		"if ($exeItem.LinkType) {",
 		`throw "$exe is a symlink`,
 		"if ($exeItem.Length -eq 0) {",
@@ -196,8 +196,8 @@ func TestInstallPs1C8R7FromDirGateAndFinalCheck(t *testing.T) {
 	}
 	// The gate sits before the copy, so a dead binary is refused
 	// before anything lands.
-	gateIdx := strings.Index(fromDir, "$exeItem = Get-Item $exe")
-	copyIdx := strings.Index(fromDir, "Copy-Item $exe")
+	gateIdx := strings.Index(fromDir, "$exeItem = Get-Item -LiteralPath $exe")
+	copyIdx := strings.Index(fromDir, "Copy-Item -LiteralPath $exe")
 	if gateIdx < 0 || copyIdx < 0 || gateIdx > copyIdx {
 		t.Error("install.ps1 --from-dir binary gate must sit before the copy (C8R7-01)")
 	}
@@ -207,7 +207,7 @@ func TestInstallPs1C8R7FromDirGateAndFinalCheck(t *testing.T) {
 	if !strings.Contains(text, "$installedExeCheck = Join-Path $InstallDir \"aixfy.exe\"") {
 		t.Error("install.ps1 post-swap check (C8R7-01) is missing the installed-exe variable")
 	}
-	if !strings.Contains(text, "(Get-Item $installedExeCheck).Length -eq 0") {
+	if !strings.Contains(text, "(Get-Item -LiteralPath $installedExeCheck).Length -eq 0") {
 		t.Error("install.ps1 post-swap check (C8R7-01) must treat a zero-byte aixfy.exe as missing")
 	}
 

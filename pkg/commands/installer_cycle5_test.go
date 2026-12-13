@@ -264,7 +264,7 @@ func TestInstallShC5L2SystemDirs(t *testing.T) {
 	if !strings.Contains(text, `for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var /private/etc; do`) {
 		t.Error("install.sh must refuse an exact system-root denylist (/usr, /usr/local, /opt, /var, /etc, /bin, /sbin, /lib, /lib64, /System, /Library, /private, /private/var, /private/etc)")
 	}
-	if !strings.Contains(text, `[ "$_resolved_install_dir" = "$_sys" ]`) {
+	if !strings.Contains(text, `[ "$_cmp_install_dir" = "$(_guard_fold "$_sys")" ]`) {
 		t.Error("install.sh system-dir denylist must compare for exact equality (a subdirectory of a system dir stays allowed)")
 	}
 }
@@ -451,8 +451,8 @@ func TestInstallShC5L11ParentIsFile(t *testing.T) {
 // left uncapped.
 func TestInstallShC5L6ReleaseJsonCapped(t *testing.T) {
 	fn := installShGuardFunc(t, "github_api")
-	if strings.Count(fn, "--max-filesize 10485760") != 2 {
-		t.Errorf("github_api must cap both its curl calls at 10 MiB (--max-filesize 10485760), found %d in:\n%s", strings.Count(fn, "--max-filesize 10485760"), fn)
+	if strings.Count(fn, "--max-filesize 10485760") != 1 {
+		t.Errorf("github_api must cap its curl_github call at 10 MiB (--max-filesize 10485760), found %d in:\n%s", strings.Count(fn, "--max-filesize 10485760"), fn)
 	}
 }
 

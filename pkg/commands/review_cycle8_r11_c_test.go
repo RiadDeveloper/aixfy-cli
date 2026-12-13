@@ -555,7 +555,7 @@ func TestInstallPs1C8R11DeepGateAndSwapRollback(t *testing.T) {
 	}
 	fromDir := text[fromDirIdx : fromDirIdx+fromDirEnd]
 	deepIdx := strings.Index(fromDir, "Test-DeepValidJarFile $full")
-	copyIdx := strings.Index(fromDir, "Copy-Item $exe")
+	copyIdx := strings.Index(fromDir, "Copy-Item -LiteralPath $exe")
 	if deepIdx < 0 || copyIdx < 0 || deepIdx > copyIdx {
 		t.Error("install.ps1 --from-dir deep gate must sit before the copy (C8R11-01)")
 	}

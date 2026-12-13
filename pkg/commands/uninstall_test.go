@@ -991,6 +991,14 @@ func TestInstallerPathLine(t *testing.T) {
 		{`export PATH="` + dir + `/bin:$PATH"`, false},
 		{`# export PATH="` + dir + `:$PATH"`, false},
 		{`export PATH=$HOME/.aixfy:$PATH`, false},
+		// Current single-quoted spelling (literal, $HOME-concat,
+		// fish literal, and slashed variants).
+		{`export PATH='` + dir + `':"$PATH"`, true},
+		{`export PATH="$HOME"'/.aixfy':"$PATH"`, true},
+		{`export PATH="$HOME"'/.aixfy/':"$PATH"`, true},
+		{`set -gx PATH '` + dir + `' $PATH`, true},
+		{`set -gx PATH '` + dir + `/' $PATH`, true},
+		{`export PATH='/usr/local/bin':"$PATH"`, false},
 		{``, false},
 	}
 	for _, tc := range cases {

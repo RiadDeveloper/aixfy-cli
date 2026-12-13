@@ -320,7 +320,7 @@ func TestInstallPs1C8R8GateR22AndRollback(t *testing.T) {
 	}
 	fromDir := text[fromDirIdx : fromDirIdx+fromDirEnd]
 	gateIdx := strings.Index(fromDir, "$invalidJars = @()")
-	copyIdx := strings.Index(fromDir, "Copy-Item $exe")
+	copyIdx := strings.Index(fromDir, "Copy-Item -LiteralPath $exe")
 	if gateIdx < 0 || copyIdx < 0 || gateIdx > copyIdx {
 		t.Error("install.ps1 --from-dir jar-validity gate must sit before the copy (C8R8-02)")
 	}
@@ -352,7 +352,7 @@ func TestInstallPs1C8R8GateR22AndRollback(t *testing.T) {
 	if verifyIdx < 0 {
 		t.Fatal("install.ps1 has no final-verification success line")
 	}
-	deleteIdx := strings.Index(text, `Remove-Item (Join-Path $InstallDir "aixfy.exe.old")`)
+	deleteIdx := strings.Index(text, `Remove-Item -LiteralPath (Join-Path $InstallDir "aixfy.exe.old")`)
 	if deleteIdx < 0 {
 		t.Fatal("install.ps1 has no aixfy.exe.old deletion")
 	}

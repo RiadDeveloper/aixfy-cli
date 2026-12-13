@@ -68,6 +68,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Force TLS 1.2+ for the downloads below: Windows PowerShell 5.1
+# on older Windows defaults to TLS 1.0, which GitHub refuses --
+# the install died with a connection-closed error that named
+# neither TLS nor the fix. Tls13 exists only on newer .NET, so
+# it is OR-ed in under try/catch.
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls13 } catch { }
+} catch { }
 $Repo = "RiadDeveloper/aixfy-cli-go"
 
 if (-not $InstallDir) {
@@ -258,7 +267,7 @@ function Test-Checksum {
         }
         throw "No checksum found for $Label -- refusing to install an unverified download. Re-run with -Force to install it anyway."
     }
-    $actual = (Get-FileHash -Algorithm SHA256 -Path $File).Hash
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash
     if ($actual -ne $Expected.Trim().ToUpper()) {
         throw "SHA-256 mismatch for ${Label}: expected $Expected, got $actual."
     }
@@ -266,7 +275,7 @@ function Test-Checksum {
 
 function Test-DownloadSize {
     param([string]$File, [long]$MaxBytes, [string]$Label)
-    $len = (Get-Item $File).Length
+    $len = (Get-Item -LiteralPath $File).Length
     if ($len -gt $MaxBytes) {
         throw "Downloaded $Label is $len bytes, over the $MaxBytes-byte limit -- refusing to install."
     }
@@ -301,7 +310,7 @@ function Test-ZipSize {
 # check and the R-22 doctor gate below are the deeper checks.
 function Test-ValidJarFile {
     param([string]$Path)
-    $item = Get-Item $Path -ErrorAction SilentlyContinue
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $item -or $item.Length -eq 0) { return $false }
     $stream = $null
     try {
@@ -365,7 +374,7 @@ function Test-DeepValidJarFile {
 # the stage after extraction (download path).
 function Test-NoStageSymlinks {
     param([string]$Path, [string]$Label)
-    $links = Get-ChildItem -Path $Path -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.LinkType }
+    $links = Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.LinkType }
     if ($links) {
         throw "Refusing to install -- $Label contains symlinks, which the installer never installs: $(($links | ForEach-Object { $_.FullName }) -join ', ')"
     }
@@ -423,20 +432,20 @@ $IconInstalled = $false
 # not a stale lock.
 function Get-InstallLockPid {
     $pidFile = Join-Path $InstallLockDir "pid"
-    if (-not (Test-Path $pidFile)) { return $null }
-    $first = (Get-Content $pidFile -TotalCount 1 -ErrorAction SilentlyContinue)
+    if (-not (Test-Path -LiteralPath $pidFile)) { return $null }
+    $first = (Get-Content -LiteralPath $pidFile -TotalCount 1 -ErrorAction SilentlyContinue)
     if ($first -match '^\d+$') { return $first }
     return $null
 }
 function Get-InstallLockAge {
-    $dir = Get-Item $InstallLockDir -ErrorAction SilentlyContinue
+    $dir = Get-Item -LiteralPath $InstallLockDir -ErrorAction SilentlyContinue
     if (-not $dir) { return [TimeSpan]::Zero }
     return (Get-Date) - $dir.LastWriteTime
 }
 function Release-InstallLock {
     if ($InstallLockOwned) {
         if ((Get-InstallLockPid) -eq "$PID") {
-            Remove-Item $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
         }
         $script:InstallLockOwned = $false
     }
@@ -451,15 +460,15 @@ function Release-InstallLock {
 # pass their probes, so the probes catch sequential overlap, not
 # a simultaneous start (see the contract in install.sh).
 $upgradeLock = Join-Path $InstallDir "upgrade.lock"
-if (Test-Path $upgradeLock) {
-    $upPid = (Get-Content $upgradeLock -TotalCount 1 -ErrorAction SilentlyContinue)
+if (Test-Path -LiteralPath $upgradeLock) {
+    $upPid = (Get-Content -LiteralPath $upgradeLock -TotalCount 1 -ErrorAction SilentlyContinue)
     if ($upPid -match '^\d+$' -and ($null -ne (Get-Process -Id ([int]$upPid) -ErrorAction SilentlyContinue))) {
         # C7-L4: a live pid on a lock older than 7 days is a
         # recycled pid, not a running upgrade -- the same bound
         # the install lock below already applies (and the Go
         # locks' liveLockMaxAge in pkg/commands/buildlock.go).
         # An unreadable age (no item) reads as fresh -- held.
-        $upLockItem = Get-Item $upgradeLock -ErrorAction SilentlyContinue
+        $upLockItem = Get-Item -LiteralPath $upgradeLock -ErrorAction SilentlyContinue
         $upLockAge = if ($upLockItem) { (Get-Date) - $upLockItem.LastWriteTime } else { [TimeSpan]::Zero }
         if ($upLockAge -le (New-TimeSpan -Days 7)) {
             throw "Another aixfy upgrade is already running (lock $upgradeLock, pid $upPid) -- refusing to install while it runs."
@@ -472,13 +481,13 @@ if (Test-Path $upgradeLock) {
         # is HELD; only an empty lock older than the 10 s grace
         # is a torn write from a crashed upgrade. A numeric but
         # dead pid falls through above and proceeds (stale).
-        $upLockItem = Get-Item $upgradeLock -ErrorAction SilentlyContinue
+        $upLockItem = Get-Item -LiteralPath $upgradeLock -ErrorAction SilentlyContinue
         if ($upLockItem -and ((Get-Date) - $upLockItem.LastWriteTime) -lt (New-TimeSpan -Seconds 10)) {
             throw "Another aixfy upgrade is already running or just starting (lock $upgradeLock, no owner pid yet) -- refusing to install while it runs."
         }
     }
 }
-foreach ($marker in Get-ChildItem -Path (Join-Path $InstallDir "aixfy-build-*.lock") -ErrorAction SilentlyContinue) {
+foreach ($marker in Get-ChildItem -LiteralPath $InstallDir -Filter "aixfy-build-*.lock" -ErrorAction SilentlyContinue) {
     $mPid = $marker.BaseName -replace '^aixfy-build-', ''
     if ($mPid -match '^\d+$' -and ($null -ne (Get-Process -Id ([int]$mPid) -ErrorAction SilentlyContinue))) {
         # C7-L4: same 7-day recycled-pid bound as the upgrade
@@ -490,12 +499,12 @@ foreach ($marker in Get-ChildItem -Path (Join-Path $InstallDir "aixfy-build-*.lo
     }
 }
 $lockParent = Split-Path $InstallDir -Parent
-if ($lockParent) { New-Item -ItemType Directory -Path $lockParent -Force | Out-Null }
+if ($lockParent) { New-Item -ItemType Directory -Path ([System.Management.Automation.WildcardPattern]::Escape($lockParent)) -Force | Out-Null }
 $lockAttempts = 0
 while ($true) {
     try {
-        New-Item -ItemType Directory -Path $InstallLockDir -ErrorAction Stop | Out-Null
-        Set-Content -Path (Join-Path $InstallLockDir "pid") -Value "$PID`n$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" -NoNewline
+        New-Item -ItemType Directory -Path ([System.Management.Automation.WildcardPattern]::Escape($InstallLockDir)) -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath (Join-Path $InstallLockDir "pid") -Value "$PID`n$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" -NoNewline
         $InstallLockOwned = $true
         break
     } catch {
@@ -544,15 +553,15 @@ while ($true) {
         # locks do the same re-read in acquirePidLock).
         $currentPid = Get-InstallLockPid
         if ($currentPid -ne $ownerPid) { continue }
-        Remove-Item $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
 # Stage next to the install root (same volume, so moves are cheap)
 # and remove any leftover stage from an interrupted run.
 $Stage = "$InstallDir.tmp"
-if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
-New-Item -ItemType Directory -Path $Stage | Out-Null
+if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+New-Item -ItemType Directory -Path ([System.Management.Automation.WildcardPattern]::Escape($Stage)) | Out-Null
 # FIMP-20: a failed download/install used to leave $Stage (~300 MB)
 # behind -- nothing cleaned it up. Remove it on any terminating
 # error (break rethrows, so the failure still surfaces); the
@@ -573,7 +582,7 @@ trap {
     # definition runs would otherwise make the trap itself fail
     # on an unknown command.
     if (Get-Command Restore-Install -ErrorAction SilentlyContinue) { Restore-Install }
-    if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force -ErrorAction SilentlyContinue }
     Release-InstallLock
     break
 }
@@ -582,7 +591,7 @@ if ($FromDir) {
     # Local install: the dist\ tree package.bat builds (aixfy.exe +
     # tool dirs + icon.png). No download, no version to resolve.
     $exe = Join-Path $FromDir "aixfy.exe"
-    if (-not (Test-Path $exe)) {
+    if (-not (Test-Path -LiteralPath $exe)) {
         throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
     }
     # C8R7-01: existence alone proves nothing -- a zero-byte
@@ -591,14 +600,14 @@ if ($FromDir) {
     # caught by Test-NoStageSymlinks below, but refuse it here at
     # the gate so the error names the binary.) Refuse both here,
     # before any copy happens.
-    $exeItem = Get-Item $exe
+    $exeItem = Get-Item -LiteralPath $exe
     if ($exeItem.LinkType) {
         throw "$exe is a symlink ($($exeItem.LinkType)) -- -FromDir needs the real aixfy.exe binary in the dist\ tree, not a link to another program."
     }
     if ($exeItem.Length -eq 0) {
         throw "$exe is empty (zero bytes) -- -FromDir needs a real aixfy.exe binary in the dist\ tree (run package.bat first, or point at a complete dist\)."
     }
-    $missingDirs = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $FromDir $_)) }
+    $missingDirs = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path -LiteralPath (Join-Path $FromDir $_)) }
     if ($missingDirs) {
         throw "Missing tool dirs under ${FromDir}: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
     }
@@ -627,8 +636,8 @@ if ($FromDir) {
     # AAR passed the 2-byte check and installed with exit 0.
     foreach ($jar in @("tools/aixfy-processor.jar", "tools/aixfy-desugar.jar", "tools/aixfy-relocator.jar", "tools/aixfy-gradle-9.9.3.jar", "optimizers/r8/d8.jar", "tools/jetifier.jar", "tools/asm-9.11.1.jar", "optimizers/proguard/proguard-7.10.0.jar", "tools/rt.jar", "platform/android-36/android.jar")) {
         $full = Join-Path $FromDir $jar
-        if (-not (Test-Path $full)) { $missingJars += $jar }
-        elseif ((Get-Item $full).Length -eq 0) { $invalidJars += "$jar (empty)" }
+        if (-not (Test-Path -LiteralPath $full)) { $missingJars += $jar }
+        elseif ((Get-Item -LiteralPath $full).Length -eq 0) { $invalidJars += "$jar (empty)" }
         elseif (-not (Test-ValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
         elseif (-not (Test-DeepValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
     }
@@ -649,27 +658,27 @@ if ($FromDir) {
     # content. Only absence is the gate's business here.
     foreach ($jar in @("tools/aixfy-category-check.jar", "tools/desugar_jdk_libs-2.1.5.jar", "tools/desugar_jdk_libs_configuration-2.1.5.jar")) {
         $full = Join-Path $FromDir $jar
-        if (-not (Test-Path $full)) { $missingJars += $jar }
+        if (-not (Test-Path -LiteralPath $full)) { $missingJars += $jar }
     }
     # The kotlin-compiler jar is checked by glob, not by versioned
     # name, and the Xtend driver jar by glob too -- same as
     # package.bat step 6. runtime\ is a whole tree: require at
     # least one jar in it, and validity-check every jar it holds.
-    $kotlinJars = @(Get-ChildItem (Join-Path $FromDir "compilers/kotlin-compiler") -Filter "kotlin-compiler-*.jar" -File -ErrorAction SilentlyContinue)
+    $kotlinJars = @(Get-ChildItem -LiteralPath (Join-Path $FromDir "compilers/kotlin-compiler") -Filter "kotlin-compiler-*.jar" -File -ErrorAction SilentlyContinue)
     if (-not $kotlinJars) { $missingJars += "compilers/kotlin-compiler/kotlin-compiler-*.jar" }
     foreach ($j in $kotlinJars) {
         if ($j.Length -eq 0) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (empty)" }
         elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (not a valid jar file)" }
         elseif (-not (Test-DeepValidJarFile $j.FullName)) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (not a valid jar file)" }
     }
-    $xtendJars = @(Get-ChildItem (Join-Path $FromDir "compilers/xtend-compiler") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
+    $xtendJars = @(Get-ChildItem -LiteralPath (Join-Path $FromDir "compilers/xtend-compiler") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
     if (-not $xtendJars) { $missingJars += "compilers/xtend-compiler/*.jar" }
     foreach ($j in $xtendJars) {
         if ($j.Length -eq 0) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (empty)" }
         elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (not a valid jar file)" }
         elseif (-not (Test-DeepValidJarFile $j.FullName)) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (not a valid jar file)" }
     }
-    $runtimeJars = @(Get-ChildItem (Join-Path $FromDir "runtime") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
+    $runtimeJars = @(Get-ChildItem -LiteralPath (Join-Path $FromDir "runtime") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
     if (-not $runtimeJars) { $missingJars += "runtime/*.jar" }
     foreach ($j in $runtimeJars) {
         if ($j.Length -eq 0) { $invalidJars += "runtime/$($j.Name) (empty)" }
@@ -685,7 +694,7 @@ if ($FromDir) {
     # refused at the gate; doctor's deep check and the R-22
     # invalid-jar filter below stay the backstop for the jars
     # this gate does not list.
-    $aarFiles = @(Get-ChildItem (Join-Path $FromDir "tools/apk-aars") -Filter "*.aar" -File -ErrorAction SilentlyContinue)
+    $aarFiles = @(Get-ChildItem -LiteralPath (Join-Path $FromDir "tools/apk-aars") -Filter "*.aar" -File -ErrorAction SilentlyContinue)
     if (-not $aarFiles) { $missingJars += "tools/apk-aars/*.aar" }
     foreach ($j in $aarFiles) {
         if ($j.Length -eq 0) { $invalidJars += "tools/apk-aars/$($j.Name) (empty)" }
@@ -702,19 +711,19 @@ if ($FromDir) {
     # copying -- Copy-Item -Recurse dereferences symlinks, so a
     # scan after the copy would see nothing.
     Test-NoStageSymlinks -Path $FromDir -Label "the local dist tree"
-    Copy-Item $exe (Join-Path $Stage "aixfy.exe")
+    Copy-Item -LiteralPath $exe (Join-Path $Stage "aixfy.exe")
     foreach ($toolDir in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         $src = Join-Path $FromDir $toolDir
-        if (Test-Path $src) { Copy-Item $src (Join-Path $Stage $toolDir) -Recurse }
+        if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src (Join-Path $Stage $toolDir) -Recurse }
     }
     $icon = Join-Path $FromDir "icon.png"
-    if (Test-Path $icon) { Copy-Item $icon (Join-Path $Stage "icon.png") }
+    if (Test-Path -LiteralPath $icon) { Copy-Item -LiteralPath $icon (Join-Path $Stage "icon.png") }
     # FP1-3: the signed tools manifest (+sig), when the local dist
     # tree carries it (same names as the installed files).
     $manifest = Join-Path $FromDir ".aixfy-tools-manifest.json"
-    if (Test-Path $manifest) { Copy-Item $manifest (Join-Path $Stage ".aixfy-tools-manifest.json") }
+    if (Test-Path -LiteralPath $manifest) { Copy-Item -LiteralPath $manifest (Join-Path $Stage ".aixfy-tools-manifest.json") }
     $manifestSig = Join-Path $FromDir ".aixfy-tools-manifest.json.sig"
-    if (Test-Path $manifestSig) { Copy-Item $manifestSig (Join-Path $Stage ".aixfy-tools-manifest.json.sig") }
+    if (Test-Path -LiteralPath $manifestSig) { Copy-Item -LiteralPath $manifestSig (Join-Path $Stage ".aixfy-tools-manifest.json.sig") }
     $Version = "local"
 } else {
     # The releases live on both private repos (aixfy-cli-go and the
@@ -749,7 +758,7 @@ if ($FromDir) {
             Invoke-WebRequest -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile $releaseFile
             Test-DownloadSize -File $releaseFile -MaxBytes 10485760 -Label "release JSON"
             $script:GetReleaseStatus = 200
-            return Get-Content -Path $releaseFile -Raw | ConvertFrom-Json
+            return Get-Content -LiteralPath $releaseFile -Raw | ConvertFrom-Json
         } catch {
             # C8R4-02: record the HTTP status before returning
             # $null -- every failure used to look the same, so a
@@ -762,7 +771,7 @@ if ($FromDir) {
             }
             return $null
         } finally {
-            if (Test-Path $releaseFile) { Remove-Item $releaseFile -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $releaseFile) { Remove-Item -LiteralPath $releaseFile -Force -ErrorAction SilentlyContinue }
         }
     }
     if (-not $Version) {
@@ -816,7 +825,7 @@ if ($FromDir) {
         # release-JSON cap: a checksum or a manifest is kilobytes.
         Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$archive.sha256")
         Test-DownloadSize -File (Join-Path $Stage "$archive.sha256") -MaxBytes 10485760 -Label "$archive.sha256"
-        $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
+        $binSum = ((Get-Content -LiteralPath (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
     Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
@@ -826,7 +835,7 @@ if ($FromDir) {
     if ($toolsSumAsset) {
         Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$toolsArchive.sha256")
         Test-DownloadSize -File (Join-Path $Stage "$toolsArchive.sha256") -MaxBytes 10485760 -Label "$toolsArchive.sha256"
-        $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
+        $toolsSum = ((Get-Content -LiteralPath (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
     # FP1-3: the signed tools manifest (+sig) are release assets
@@ -853,17 +862,17 @@ if ($FromDir) {
     # sums the entries' uncompressed lengths, like utils.Unzip's
     # 1 GiB cap on the upgrade path).
     Test-ZipSize -ZipPath (Join-Path $Stage $archive) -Label $archive
-    Expand-Archive -Path (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
+    Expand-Archive -LiteralPath (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
     # The tools archive holds the tool dirs at its top level
     # (platform\, runtime\, compilers\, optimizers\, tools\).
     Test-ZipSize -ZipPath (Join-Path $Stage $toolsArchive) -Label $toolsArchive
-    Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath $Stage -Force
+    Expand-Archive -LiteralPath (Join-Path $Stage $toolsArchive) -DestinationPath $Stage -Force
     # C5-L12: refuse a symlinked entry in the extracted stage,
     # like install.sh's check_stage_symlinks after extraction.
     Test-NoStageSymlinks -Path $Stage -Label "the release archive"
-    Move-Item (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
-    Remove-Item (Join-Path $Stage "bin-extract") -Recurse -Force
-    Remove-Item (Join-Path $Stage $archive), (Join-Path $Stage $toolsArchive) -Force
+    Move-Item -LiteralPath (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
+    Remove-Item -LiteralPath (Join-Path $Stage "bin-extract") -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $Stage $archive), (Join-Path $Stage $toolsArchive) -Force
 }
 
 # Install into place. Only the distribution's own files are replaced
@@ -871,7 +880,7 @@ if ($FromDir) {
 # the install root is left alone -- including a legacy portable
 # dependency store (dependencies\ or repository\) and cache\, which
 # are user data.
-if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
+if (-not (Test-Path -LiteralPath $InstallDir)) { New-Item -ItemType Directory -Path ([System.Management.Automation.WildcardPattern]::Escape($InstallDir)) | Out-Null }
 # M-3 rollback state. Whether this run backed the old
 # manifest/.sig up (.bak) or installed a new one: the rollback
 # below restores only what this run touched -- a .bak left by an
@@ -890,15 +899,15 @@ function Restore-ManifestBackup {
     $installedManifestSig = Join-Path $InstallDir ".aixfy-tools-manifest.json.sig"
     if ($ManifestBakCreated) {
         $manifestBak = "$installedManifest.bak"
-        if (Test-Path $manifestBak) { Move-Item $manifestBak $installedManifest -Force }
+        if (Test-Path -LiteralPath $manifestBak) { Move-Item -LiteralPath $manifestBak $installedManifest -Force }
     } elseif ($ManifestInstalled) {
-        Remove-Item $installedManifest -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $installedManifest -Force -ErrorAction SilentlyContinue
     }
     if ($ManifestSigBakCreated) {
         $manifestSigBak = "$installedManifestSig.bak"
-        if (Test-Path $manifestSigBak) { Move-Item $manifestSigBak $installedManifestSig -Force }
+        if (Test-Path -LiteralPath $manifestSigBak) { Move-Item -LiteralPath $manifestSigBak $installedManifestSig -Force }
     } elseif ($ManifestSigInstalled) {
-        Remove-Item $installedManifestSig -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $installedManifestSig -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -907,11 +916,11 @@ function Restore-ManifestBackup {
 # was swapped, and as part of Restore-Install below).
 function Restore-Exe {
     $oldExe = Join-Path $InstallDir "aixfy.exe.old"
-    if (Test-Path $oldExe) {
+    if (Test-Path -LiteralPath $oldExe) {
         $exe = Join-Path $InstallDir "aixfy.exe"
-        if (Test-Path $exe) { Remove-Item $exe -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue }
         try {
-            Move-Item $oldExe $exe
+            Move-Item -LiteralPath $oldExe $exe
         } catch {
             Write-Host "Error: ROLLBACK FAILED -- could not restore the previous aixfy.exe from aixfy.exe.old."
         }
@@ -960,11 +969,11 @@ function Restore-Install {
             # Restore-Install call already restored it -- leave
             # the restored dir alone.
             $oldTarget = Join-Path $InstallDir "$sub.old"
-            if (Test-Path $oldTarget) {
+            if (Test-Path -LiteralPath $oldTarget) {
                 $target = Join-Path $InstallDir $sub
-                if (Test-Path $target) { Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue }
                 try {
-                    Move-Item $oldTarget $target
+                    Move-Item -LiteralPath $oldTarget $target
                 } catch {
                     Write-Host "Error: ROLLBACK FAILED -- could not restore the previous $sub from $sub.old. The install under $InstallDir is incomplete; restore $sub.old by hand or reinstall."
                 }
@@ -973,7 +982,7 @@ function Restore-Install {
             # No previous copy of this dir existed -- this run
             # installed it fresh, so take it back (C8R10-02).
             $target = Join-Path $InstallDir $sub
-            if (Test-Path $target) { Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
     Restore-ManifestBackup
@@ -983,9 +992,9 @@ function Restore-Install {
         # No previous exe existed -- the exe in place is this
         # run's, so take it back (C8R10-02).
         $exeTarget = Join-Path $InstallDir "aixfy.exe"
-        if (Test-Path $exeTarget) { Remove-Item $exeTarget -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $exeTarget) { Remove-Item -LiteralPath $exeTarget -Force -ErrorAction SilentlyContinue }
     }
-    if ($script:IconInstalled) { Remove-Item (Join-Path $InstallDir "icon.png") -Force -ErrorAction SilentlyContinue }
+    if ($script:IconInstalled) { Remove-Item -LiteralPath (Join-Path $InstallDir "icon.png") -Force -ErrorAction SilentlyContinue }
 }
 
 # Get-RefusalTail: the closing sentence of a refusal message
@@ -1032,23 +1041,23 @@ function Get-RollbackPhrase {
 # binary -- same rule as the tool dirs below -- so refuse loudly
 # instead of deleting it.
 $oldExe = Join-Path $InstallDir "aixfy.exe.old"
-if (Test-Path $oldExe) {
+if (Test-Path -LiteralPath $oldExe) {
     throw "A previous install left $oldExe behind (its rollback backup) -- refusing to delete the only copy of the previous binary. Restore it by hand (move it back to aixfy.exe) or remove it once you have checked it, then reinstall."
 }
 $newExe = Join-Path $InstallDir "aixfy.exe.new"
-Copy-Item (Join-Path $Stage "aixfy.exe") $newExe -Force
+Copy-Item -LiteralPath (Join-Path $Stage "aixfy.exe") $newExe -Force
 $exeTarget = Join-Path $InstallDir "aixfy.exe"
 # Back the old binary up before replacing it, so a refused install
 # below can restore it along with the tool tree (M-3). The backup
 # is deleted only once the final --help verification passes
 # (C8R8-01), not after the R-22 gate -- so a final-check refusal can
 # still restore the previous binary.
-if (Test-Path $exeTarget) { Move-Item $exeTarget $oldExe; $script:PreviousBinary = $true }
+if (Test-Path -LiteralPath $exeTarget) { Move-Item -LiteralPath $exeTarget $oldExe; $script:PreviousBinary = $true }
 try {
-    Move-Item $newExe $exeTarget -Force
+    Move-Item -LiteralPath $newExe $exeTarget -Force
     $script:SwapStarted = $true
 } catch {
-    Remove-Item $newExe -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue
     Restore-Exe
     throw "Could not replace aixfy.exe -- is another aixfy process running? Close it and run the installer again. ($($_.Exception.Message))"
 }
@@ -1056,10 +1065,10 @@ try {
 # portable install the user's own default icon lives at this same
 # path (<install root>\icon.png), and reinstalling must not clobber it.
 $stageIcon = Join-Path $Stage "icon.png"
-if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force; $script:IconInstalled = $true }
+if ((Test-Path -LiteralPath $stageIcon) -and (-not (Test-Path -LiteralPath (Join-Path $InstallDir "icon.png")))) { Copy-Item -LiteralPath $stageIcon (Join-Path $InstallDir "icon.png") -Force; $script:IconInstalled = $true }
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $oldTarget = Join-Path $InstallDir "$sub.old"
-    if (Test-Path $oldTarget) {
+    if (Test-Path -LiteralPath $oldTarget) {
         # FIMP-20: a leftover .old is the ONLY copy of the previous
         # tree -- a previous run failed after moving $sub aside (its
         # rollback failed). Deleting it here would destroy the
@@ -1077,7 +1086,7 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $target = Join-Path $InstallDir $sub
     $source = Join-Path $Stage $sub
-    if (Test-Path $source) {
+    if (Test-Path -LiteralPath $source) {
         # Copy to a temp name first and only then swap it in: the old
         # code deleted the installed dir BEFORE copying, so a failed
         # copy (disk full, I/O error) left the install broken with no
@@ -1086,19 +1095,19 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         # install.sh).
         $newTarget = "$target.new"
         $oldTarget = "$target.old"
-        if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+        if (Test-Path -LiteralPath $newTarget) { Remove-Item -LiteralPath $newTarget -Recurse -Force }
         try {
-            Copy-Item $source $newTarget -Recurse
+            Copy-Item -LiteralPath $source $newTarget -Recurse
         } catch {
-            if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+            if (Test-Path -LiteralPath $newTarget) { Remove-Item -LiteralPath $newTarget -Recurse -Force }
             Restore-Install
             throw
         }
-        if (Test-Path $target) {
+        if (Test-Path -LiteralPath $target) {
             try {
-                Move-Item $target $oldTarget
+                Move-Item -LiteralPath $target $oldTarget
             } catch {
-                if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+                if (Test-Path -LiteralPath $newTarget) { Remove-Item -LiteralPath $newTarget -Recurse -Force }
                 Restore-Install
                 throw
             }
@@ -1106,9 +1115,9 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
             $script:BackedUpToolDirs += $sub
         }
         try {
-            Move-Item $newTarget $target
+            Move-Item -LiteralPath $newTarget $target
         } catch {
-            if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+            if (Test-Path -LiteralPath $newTarget) { Remove-Item -LiteralPath $newTarget -Recurse -Force }
             Restore-Install
             # C8R12-02: name the rollback outcome like the sh half
             # does ("failed to install $sub/ -- <rollback action>")
@@ -1143,7 +1152,7 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
 # manifest (or vice versa). A fresh install without a manifest
 # still never activates layer-1 jar enforcement.
 $stageManifest = Join-Path $Stage ".aixfy-tools-manifest.json"
-if (Test-Path $stageManifest) {
+if (Test-Path -LiteralPath $stageManifest) {
     $installedManifest = Join-Path $InstallDir ".aixfy-tools-manifest.json"
     $installedManifestSig = Join-Path $InstallDir ".aixfy-tools-manifest.json.sig"
     $manifestBak = "$installedManifest.bak"
@@ -1153,14 +1162,14 @@ if (Test-Path $stageManifest) {
     # tools under the old manifest (or vice versa). The .bak files
     # are kept until the final --help verification passes (M-3,
     # C8R8-01), not deleted here.
-    if (Test-Path $installedManifest) { Copy-Item $installedManifest $manifestBak -Force; $ManifestBakCreated = $true }
-    if (Test-Path $installedManifestSig) { Copy-Item $installedManifestSig $manifestSigBak -Force; $ManifestSigBakCreated = $true }
+    if (Test-Path -LiteralPath $installedManifest) { Copy-Item -LiteralPath $installedManifest $manifestBak -Force; $ManifestBakCreated = $true }
+    if (Test-Path -LiteralPath $installedManifestSig) { Copy-Item -LiteralPath $installedManifestSig $manifestSigBak -Force; $ManifestSigBakCreated = $true }
     try {
-        Copy-Item $stageManifest $installedManifest -Force
+        Copy-Item -LiteralPath $stageManifest $installedManifest -Force
         $ManifestInstalled = $true
         $stageManifestSig = Join-Path $Stage ".aixfy-tools-manifest.json.sig"
-        if (Test-Path $stageManifestSig) {
-            Copy-Item $stageManifestSig $installedManifestSig -Force
+        if (Test-Path -LiteralPath $stageManifestSig) {
+            Copy-Item -LiteralPath $stageManifestSig $installedManifestSig -Force
             $ManifestSigInstalled = $true
         } else {
             # D-04: the staged manifest ships no .sig -- remove a
@@ -1170,7 +1179,7 @@ if (Test-Path $stageManifest) {
             # applyToolUpdateWithSig handles). The old .sig is
             # backed up above, so a refused install below restores
             # it.
-            Remove-Item $installedManifestSig -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $installedManifestSig -Force -ErrorAction SilentlyContinue
         }
     } catch {
         Restore-Install
@@ -1179,16 +1188,16 @@ if (Test-Path $stageManifest) {
 }
 # Verify the install actually landed: a partial copy must fail loudly
 # here, not surface later as a mysterious build failure.
-$missingInstalled = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $InstallDir $_)) }
+$missingInstalled = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path -LiteralPath (Join-Path $InstallDir $_)) }
 # C8R7-01: a zero-byte exe is not a landed binary -- treat it as
 # missing, the same as an absent one.
 $installedExeCheck = Join-Path $InstallDir "aixfy.exe"
-if (-not (Test-Path $installedExeCheck) -or (Get-Item $installedExeCheck).Length -eq 0) { $missingInstalled += "aixfy.exe" }
+if (-not (Test-Path -LiteralPath $installedExeCheck) -or (Get-Item -LiteralPath $installedExeCheck).Length -eq 0) { $missingInstalled += "aixfy.exe" }
 if ($missingInstalled) {
     Restore-Install
     throw "Install incomplete -- missing under ${InstallDir}: $($missingInstalled -join ', ')."
 }
-Remove-Item $Stage -Recurse -Force
+Remove-Item -LiteralPath $Stage -Recurse -Force
 
 # R-22: verify the signed tools manifest against the installed
 # tree with the tool's own verifier -- `aixfy doctor` checks the
@@ -1376,20 +1385,39 @@ Write-Host "Installed AIXFY $Version to $InstallDir"
 
 # --- PATH (user level, no admin) ---
 $exePath = Join-Path $InstallDir "aixfy.exe"
-if (-not $NoPathUpdate) {
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    if (-not $userPath) { $userPath = "" }
-    $entries = $userPath -split ';' | Where-Object { $_ }
+if ($InstallDir.Contains(';')) {
+    # A semicolon in the install dir can never be one PATH entry --
+    # appending it would silently add two wrong directories.
+    Write-Host "WARNING: skipping PATH setup -- the install dir contains a semicolon, which PATH cannot represent as one entry."
+    Write-Host "  Run aixfy by its full path: $exePath"
+} elseif (-not $NoPathUpdate) {
+    # Read and write the RAW registry value with its kind preserved.
+    # [Environment]::GetEnvironmentVariable expands %USERPROFILE%-style
+    # entries, and SetEnvironmentVariable writes REG_SZ -- together
+    # they used to bake every expandable entry in the user PATH into
+    # a literal and downgrade REG_EXPAND_SZ, breaking entries that
+    # must track the profile location. DoNotExpandEnvironmentNames +
+    # GetValueKind/SetValue with the same kind leaves every existing
+    # entry byte-identical; only the new entry is appended.
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+    try {
+    $rawPath = $envKey.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    if ($null -eq $rawPath) { $rawPath = "" }
+    $rawPath = [string]$rawPath
+    try { $pathKind = $envKey.GetValueKind("Path") } catch { $pathKind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+    $entries = $rawPath -split ';' | Where-Object { $_ }
     # -contains is case-insensitive, but a trailing '\' still differs:
     # an existing entry like C:\tools\aixfy\ would not match
     # C:\tools\aixfy and the dir would be appended a second time.
     # ($InstallDir itself is already TrimEnd'd at the top of the file.)
-    $normEntries = $entries | ForEach-Object { $_.TrimEnd('\', '/') }
+    # Entries are compared raw AND expanded, so an existing
+    # %USERPROFILE%\.aixfy entry counts as this install already.
+    $normEntries = @($entries | ForEach-Object { $_.TrimEnd('\', '/') }) + @($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\', '/') })
     if ($normEntries -contains $InstallDir) {
         Write-Host "aixfy is already on PATH."
     } else {
-        $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
-        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        $newPath = if (-not $rawPath) { $InstallDir } elseif ($rawPath.EndsWith(';')) { "$rawPath$InstallDir" } else { "$rawPath;$InstallDir" }
+        $envKey.SetValue("Path", $newPath, $pathKind)
         # Current session too, so `aixfy` works right away in this shell.
         # FIMP-24: the old substring check ($env:Path -notlike
         # "*$InstallDir*") matched any entry merely CONTAINING the
@@ -1414,6 +1442,9 @@ public static class EnvBroadcast {
         $result = [UIntPtr]::Zero
         [void][EnvBroadcast]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result)
         Write-Host "Added $InstallDir to the user PATH (new terminals will pick it up)."
+    }
+    } finally {
+        if ($envKey) { $envKey.Close() }
     }
 } else {
     Write-Host "Skipped PATH setup. To add aixfy to PATH yourself: Win+R, type sysdm.cpl, Advanced > Environment Variables, edit the User PATH and add:"
@@ -1457,11 +1488,11 @@ Write-Host "Verified: $exePath runs."
 # backups still in place.
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $oldTarget = Join-Path $InstallDir "$sub.old"
-    if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+    if (Test-Path -LiteralPath $oldTarget) { Remove-Item -LiteralPath $oldTarget -Recurse -Force }
 }
-Remove-Item (Join-Path $InstallDir "aixfy.exe.old") -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.bak") -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig.bak") -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $InstallDir "aixfy.exe.old") -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $InstallDir ".aixfy-tools-manifest.json.bak") -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig.bak") -Force -ErrorAction SilentlyContinue
 # C5-L9: the session-PATH add above was fixed in FIMP-24 to split
 # on ';' and compare entries exactly, because the substring check
 # matched any entry merely containing the dir (e.g.

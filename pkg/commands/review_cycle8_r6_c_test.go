@@ -249,7 +249,7 @@ func TestInstallPs1C8R6FromDirGateAndDoctorCwd(t *testing.T) {
 	// The jar gate sits before the copy (and before the symlink
 	// scan), so a partial dist is refused before anything lands.
 	gateIdx := strings.Index(fromDir, "$missingJars")
-	copyIdx := strings.Index(fromDir, "Copy-Item $exe")
+	copyIdx := strings.Index(fromDir, "Copy-Item -LiteralPath $exe")
 	if gateIdx < 0 || copyIdx < 0 || gateIdx > copyIdx {
 		t.Error("install.ps1 --from-dir jar gate must sit before the copy (C8R6-01)")
 	}

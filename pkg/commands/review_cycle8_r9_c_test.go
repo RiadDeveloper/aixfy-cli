@@ -326,7 +326,7 @@ func TestInstallPs1C8R9GateAarsAndFreshRollback(t *testing.T) {
 	// C8R9-02 gate: the apk-aars glob is required and every AAR
 	// it matches is validity-checked, like the runtime/ glob.
 	for _, want := range []string{
-		`$aarFiles = @(Get-ChildItem (Join-Path $FromDir "tools/apk-aars") -Filter "*.aar" -File -ErrorAction SilentlyContinue)`,
+		`$aarFiles = @(Get-ChildItem -LiteralPath (Join-Path $FromDir "tools/apk-aars") -Filter "*.aar" -File -ErrorAction SilentlyContinue)`,
 		`if (-not $aarFiles) { $missingJars += "tools/apk-aars/*.aar" }`,
 		`elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "tools/apk-aars/$($j.Name) (not a valid jar file)" }`,
 	} {
@@ -346,7 +346,7 @@ func TestInstallPs1C8R9GateAarsAndFreshRollback(t *testing.T) {
 	}
 	fromDir := text[fromDirIdx : fromDirIdx+fromDirEnd]
 	aarIdx := strings.Index(fromDir, "$aarFiles = @(")
-	copyIdx := strings.Index(fromDir, "Copy-Item $exe")
+	copyIdx := strings.Index(fromDir, "Copy-Item -LiteralPath $exe")
 	if aarIdx < 0 || copyIdx < 0 || aarIdx > copyIdx {
 		t.Error("install.ps1 --from-dir AAR gate must sit before the copy (C8R9-02)")
 	}

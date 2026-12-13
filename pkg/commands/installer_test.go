@@ -907,12 +907,14 @@ func TestInstallShInstallerTimeouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	// 30s bound: github_api (2 calls) + github_small (2 calls).
-	if strings.Count(text, "--connect-timeout 30 --max-time 30") < 4 {
-		t.Error("install.sh github_api and github_small must bound all four small calls with --connect-timeout 30 --max-time 30 (like upgrade's 30s httpClient)")
+	// 30s bound: one curl_github call each in github_api and
+	// github_small (the token rides the -K config, so the old
+	// token/no-token call pairs collapsed into one call each).
+	if strings.Count(text, "--connect-timeout 30 --max-time 30") < 2 {
+		t.Error("install.sh github_api and github_small must bound their calls with --connect-timeout 30 --max-time 30 (like upgrade's 30s httpClient)")
 	}
-	if strings.Count(text, "--connect-timeout 30 --max-time 1800") < 2 {
-		t.Error("install.sh github_asset must bound both calls with --connect-timeout 30 --max-time 1800 (like upgrade's 30-minute httpDownloadClient)")
+	if strings.Count(text, "--connect-timeout 30 --max-time 1800") < 1 {
+		t.Error("install.sh github_asset must bound its call with --connect-timeout 30 --max-time 1800 (like upgrade's 30-minute httpDownloadClient)")
 	}
 	// C4-L4: the small downloads go through github_small, not the
 	// archive helper.
@@ -981,7 +983,7 @@ func TestInstallShLegacySlashedPathLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slashed := strings.ReplaceAll(string(rcData), `"$HOME/.aixfy:$PATH"`, `"$HOME/.aixfy/:$PATH"`)
+	slashed := strings.ReplaceAll(string(rcData), `export PATH="$HOME"'/.aixfy':"$PATH"`, `export PATH="$HOME/.aixfy/:$PATH"`)
 	if slashed == string(rcData) {
 		t.Fatalf("rc file has no $HOME-form PATH line to slash:\n%s", rcData)
 	}
@@ -1360,7 +1362,7 @@ func TestInstallPs1Cycle3Guards(t *testing.T) {
 	// C3-L3 (ps1 half): the registry PATH checks already normalise
 	// trailing slashes on both sides, so a legacy slashed entry
 	// matches — guard against a regression here.
-	if !strings.Contains(text, "$normEntries = $entries | ForEach-Object { $_.TrimEnd('\\', '/') }") {
+	if !strings.Contains(text, "$normEntries = @($entries | ForEach-Object { $_.TrimEnd('\\', '/') })") {
 		t.Error("install.ps1 registry PATH check must keep its trailing-slash normalisation (C3-L3)")
 	}
 	if !strings.Contains(text, "$sessionEntries = ($env:Path -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\', '/') })") {
@@ -1432,9 +1434,9 @@ func TestInstallPs1Cycle4Guards(t *testing.T) {
 		}
 	}
 	binCheck := strings.Index(text, "Test-ZipSize -ZipPath (Join-Path $Stage $archive)")
-	binExpand := strings.Index(text, `Expand-Archive -Path (Join-Path $Stage $archive)`)
+	binExpand := strings.Index(text, `Expand-Archive -LiteralPath (Join-Path $Stage $archive)`)
 	toolsCheck := strings.Index(text, "Test-ZipSize -ZipPath (Join-Path $Stage $toolsArchive)")
-	toolsExpand := strings.Index(text, `Expand-Archive -Path (Join-Path $Stage $toolsArchive)`)
+	toolsExpand := strings.Index(text, `Expand-Archive -LiteralPath (Join-Path $Stage $toolsArchive)`)
 	if binCheck < 0 || binExpand < 0 || binCheck > binExpand {
 		t.Error("install.ps1 must call Test-ZipSize on the binary archive before expanding it")
 	}

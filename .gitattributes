@@ -52,7 +52,11 @@ install.ps1 text eol=lf
 # now, so running scripts/release.sh from a Windows checkout is
 # a live path, not a hypothetical one. Force LF; the test
 # helper normalizes CRLF too, so the text-level tests stay
-# green on a checkout that ignored this. Batch files are
-# deliberately NOT listed — they want CRLF on Windows.
+# green on a checkout that ignored this.
 scripts/*.sh text eol=lf
 package.sh text eol=lf
+
+# Batch files want CRLF on Windows (cmd.exe misparses labels and
+# parenthesised blocks in LF-only .bat files) -- force it so a
+# checkout with core.autocrlf=false still yields runnable files.
+*.bat text eol=crlf

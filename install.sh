@@ -365,6 +365,24 @@ resolve_install_path() {
   fi
 }
 
+# Guard comparisons fold case on Darwin: the default APFS volume
+# is case-insensitive, so /USR, /Private/Var or a case-differing
+# spelling of $HOME name the same directory the guard refuses --
+# an exact-string compare let an install scatter into them (and a
+# later uninstall, which folds on darwin, then refused to remove
+# it). On a case-sensitive APFS volume folding only errs toward
+# refusing a look-alike spelling, the safe side. Linux stays
+# exact: /USR and /usr are different directories there.
+_GUARD_FOLD=""
+[ "$(uname -s)" = "Darwin" ] && _GUARD_FOLD=1
+_guard_fold() {
+  if [ -n "$_GUARD_FOLD" ]; then
+    printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+  else
+    printf '%s' "$1"
+  fi
+}
+
 _home_no_slash="$HOME"
 while [ "${#_home_no_slash}" -gt 1 ] && [ "${_home_no_slash%/}" != "$_home_no_slash" ]; do _home_no_slash="${_home_no_slash%/}"; done
 # The guard compares canonical forms on both sides: the install
@@ -375,7 +393,9 @@ while [ "${#_home_no_slash}" -gt 1 ] && [ "${_home_no_slash%/}" != "$_home_no_sl
 # canonicaliser cannot see through a link).
 _resolved_install_dir="$(resolve_install_path "$INSTALL_DIR")" || { echo "Error: cannot verify the install dir '$INSTALL_DIR' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
 _resolved_home="$(resolve_install_path "$_home_no_slash")" || { echo "Error: cannot verify your home directory '$_home_no_slash' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
-if [ "$_resolved_install_dir" = "/" ] || [ "$_resolved_install_dir" = "$_resolved_home" ]; then
+_cmp_install_dir="$(_guard_fold "$_resolved_install_dir")"
+_cmp_home="$(_guard_fold "$_resolved_home")"
+if [ "$_cmp_install_dir" = "/" ] || [ "$_cmp_install_dir" = "$_cmp_home" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — aixfy uninstall can never remove \$HOME, the filesystem root, or an ancestor of home; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
 fi
@@ -403,7 +423,7 @@ fi
 # defect for /etc (a symlink to private/etc on macOS): the
 # resolved dir never matched the /etc entry.
 for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var /private/etc; do
-  if [ "$_resolved_install_dir" = "$_sys" ]; then
+  if [ "$_cmp_install_dir" = "$(_guard_fold "$_sys")" ]; then
     echo "Error: refusing to install into '$INSTALL_DIR' — it is a system directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy), or a subdirectory of the system dir (e.g. /usr/local/aixfy)."
     exit 1
   fi
@@ -411,8 +431,8 @@ done
 # An ancestor of home: home starts with the install dir + "/".
 # (Quoted prefix removal, not a case pattern, so a dir name
 # carrying glob characters still compares literally.)
-_rest="${_resolved_home#"$_resolved_install_dir"/}"
-if [ "$_rest" != "$_resolved_home" ]; then
+_rest="${_cmp_home#"$_cmp_install_dir"/}"
+if [ "$_rest" != "$_cmp_home" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — it is an ancestor of your home directory ($_home_no_slash), and aixfy uninstall can never remove it; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
 fi
@@ -430,7 +450,7 @@ if [ -n "${TMPDIR:-}" ]; then
   _shared_tmpdir="$(resolve_install_path "$TMPDIR")" || { echo "Error: cannot verify \$TMPDIR '$TMPDIR' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
 fi
 for _shared in /tmp /var/tmp /private/tmp /private/var/tmp /dev/shm; do
-  if [ "$_resolved_install_dir" = "$_shared" ]; then
+  if [ "$_cmp_install_dir" = "$(_guard_fold "$_shared")" ]; then
     echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
     exit 1
   fi
@@ -439,7 +459,7 @@ done
 # into the loop list — a $TMPDIR containing a space used to be
 # word-split there ("/tmp/my dir" became "/tmp/my" and "dir"),
 # so installing into exactly $TMPDIR proceeded.
-if [ -n "$_shared_tmpdir" ] && [ "$_resolved_install_dir" = "$_shared_tmpdir" ]; then
+if [ -n "$_shared_tmpdir" ] && [ "$_cmp_install_dir" = "$(_guard_fold "$_shared_tmpdir")" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
 fi
@@ -448,6 +468,16 @@ fi
 # GH_TOKEN wins over GITHUB_TOKEN. Fold them into one variable
 # here so the download helpers below need no change.
 GITHUB_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+# The token reaches curl through a config file on a descriptor
+# (curl_github below), one header line -- a token carrying a
+# newline could inject extra config directives, so refuse it
+# here instead of letting it reach the config.
+case "$GITHUB_TOKEN" in
+  *$'\n'*|*$'\r'*)
+    echo "Error: GH_TOKEN/GITHUB_TOKEN contains a newline -- refusing to use it."
+    exit 1
+    ;;
+esac
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -529,6 +559,23 @@ verify_checksum() {
   fi
 }
 
+# curl_github <curl-args...>: curl with the Authorization header
+# when a token is set. The header travels in a curl config read
+# from a process-substitution descriptor (-K <(...)), never in
+# argv: a -H "Authorization: token ..." argument is visible to
+# every local user in ps output for the whole download. The
+# config value escapes backslash and double-quote (curl config
+# syntax); newlines were refused where the token was folded.
+curl_github() {
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    local _esc="${GITHUB_TOKEN//\\/\\\\}"
+    _esc="${_esc//\"/\\\"}"
+    curl -K <(printf 'header = "Authorization: token %s"\n' "$_esc") "$@"
+  else
+    curl "$@"
+  fi
+}
+
 # github_api <path>: GET the GitHub API, with a token when one is set
 # (the repo is private). C3-L2: a hung connection used to hang the
 # install forever (curl has no timeout by default) — bound the
@@ -549,11 +596,7 @@ github_api() {
   GITHUB_API_STATUS=000
   local _tmp _code _rc
   _tmp="$(mktemp)" || return 1
-  if [ -n "${GITHUB_TOKEN:-}" ]; then
-    _code=$(curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" -o "$_tmp" -w '%{http_code}' "https://api.github.com$1"); _rc=$?
-  else
-    _code=$(curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/vnd.github+json" -o "$_tmp" -w '%{http_code}' "https://api.github.com$1"); _rc=$?
-  fi
+  _code=$(curl_github -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/vnd.github+json" -o "$_tmp" -w '%{http_code}' "https://api.github.com$1"); _rc=$?
   GITHUB_API_STATUS="${_code:-000}"
   if [ -s "$_tmp" ]; then cat "$_tmp"; fi
   rm -f "$_tmp"
@@ -593,11 +636,7 @@ github_fetch_error() {
 # limitation the upgrade's old check had — so it is a bound, not
 # a streaming cap.)
 github_asset() {
-  if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
-  else
-    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Accept: application/octet-stream" -o "$2" "$1"
-  fi
+  curl_github -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Accept: application/octet-stream" -o "$2" "$1"
 }
 
 # github_small <api-asset-url> <dest>: the small downloads — the
@@ -609,11 +648,7 @@ github_asset() {
 # 10 MiB, matching upgrade's release-JSON cap — a checksum or a
 # manifest is kilobytes, never megabytes.
 github_small() {
-  if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
-  else
-    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/octet-stream" -o "$2" "$1"
-  fi
+  curl_github -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/octet-stream" -o "$2" "$1"
 }
 
 # check_zip_size <zip> <label>: refuse an archive whose total
@@ -635,6 +670,73 @@ check_zip_size() {
   esac
   if [ "$total" -gt "$MAX_UNZIP_BYTES" ]; then
     echo "Error: refusing to extract $label — its uncompressed size ($total bytes) exceeds the $MAX_UNZIP_BYTES-byte limit."
+    exit 1
+  fi
+}
+
+# check_zip_entries <zip> <label>: refuse an archive BEFORE
+# extraction when any entry is a symlink (or another special
+# file), an absolute path, or carries a ".." component. The
+# post-extraction check_stage_symlinks used to be the only
+# guard, but plain `unzip -q -o` restores a symlink entry and
+# then writes THROUGH it for a later entry under the link, so a
+# crafted archive could write outside the stage before the
+# check ever ran (the same shape pkg/utils Unzip refuses).
+# Entry names come from `unzip -Z -1` (one per line) and entry
+# types from the mode column of `unzip -Z -l`; the two counts
+# must agree, so a name carrying a newline (which would split
+# into two listing lines and hide its real components) fails
+# closed. Backslash counts as a separator too: an entry named
+# "..\\evil" is a traversal on Windows-shaped extractors and
+# never a legitimate release file here. The post-extraction
+# symlink check still runs as belt-and-braces.
+check_zip_entries() {
+  local zip="$1" label="$2" names listing name mode _rest
+  local name_count=0 mode_count=0 bad=""
+  if ! names="$(unzip -Z -1 "$zip" 2>/dev/null)"; then
+    echo "Error: could not list the entries of $label -- refusing to extract an unverified archive."
+    exit 1
+  fi
+  if ! listing="$(unzip -Z -l "$zip" 2>/dev/null)"; then
+    echo "Error: could not list the entries of $label -- refusing to extract an unverified archive."
+    exit 1
+  fi
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    name_count=$((name_count + 1))
+    case "$name" in
+      /*|\\*|[A-Za-z]:*)
+        bad="$bad
+  $name (absolute path)"
+        continue
+        ;;
+    esac
+    case "/${name//\\//}/" in
+      */../*)
+        bad="$bad
+  $name (parent-directory component)"
+        ;;
+    esac
+  done <<< "$names"
+  while read -r mode _rest; do
+    case "$mode" in
+      [-dlbcps?][rwxStTs-]*)
+        mode_count=$((mode_count + 1))
+        case "$mode" in
+          l*) bad="$bad
+  (symlink entry)" ;;
+          b*|c*|p*|s*) bad="$bad
+  (special-file entry: $mode)" ;;
+        esac
+        ;;
+    esac
+  done <<< "$listing"
+  if [ "$name_count" -ne "$mode_count" ]; then
+    echo "Error: refusing to extract $label -- its entry listing is inconsistent ($name_count names, $mode_count entries); an entry name may contain a newline."
+    exit 1
+  fi
+  if [ -n "$bad" ]; then
+    echo "Error: refusing to extract $label -- the release archive contains entries the installer never installs:$bad"
     exit 1
   fi
 }
@@ -1217,10 +1319,12 @@ else
     echo "Warning: release $VERSION ships no $MANIFEST_NAME — jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
   fi
   check_zip_size "$STAGE/$ARCHIVE" "$ARCHIVE"
+  check_zip_entries "$STAGE/$ARCHIVE" "$ARCHIVE"
   unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
   # The tools archive holds the tool dirs at its top level
   # (platform/, runtime/, compilers/, optimizers/, tools/).
   check_zip_size "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_ARCHIVE"
+  check_zip_entries "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_ARCHIVE"
   unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE"
   # C3-L5: plain `unzip -q -o` restores symlink entries into the
   # stage, and the stage is copied into place with `cp -R` next —
@@ -1722,17 +1826,43 @@ echo "Installed AIXFY $VERSION to $INSTALL_DIR"
 USER_SHELL="$(basename "${SHELL:-bash}")"
 RC_FILE=""
 PATH_LINE=""
+# The install dir lands in the rc file single-quoted with the
+# quote itself escaped, never inside double quotes: a dir named
+# with a $(), backtick or " used to break out of the old
+# double-quoted line and run as shell code at every login.
+# sh/bash/zsh single quotes escape nothing, so ' becomes '\''
+# (close, escaped quote, reopen). fish single quotes DO escape
+# \' and \\ (and only those), so fish gets its own escaping.
+# The $HOME form keeps the line valid if the home dir moves:
+# sh concatenates "$HOME" with the single-quoted remainder.
+# fish has no such concatenation guarantee across versions, so
+# the fish line carries the literal dir. LEGACY_PATH_LINE is
+# the old double-quoted spelling, kept only so reinstall
+# recognises (and does not duplicate) a line an older
+# installer wrote; uninstall removes both spellings.
+_sh_sq() {
+  local _s="$1"
+  _s=${_s//\'/\'\\\'\'}
+  printf '%s' "$_s"
+}
+_fish_sq() {
+  local _s="$1"
+  _s=${_s//\\/\\\\}
+  _s=${_s//\'/\\\'}
+  printf '%s' "$_s"
+}
+LEGACY_PATH_LINE=""
 case "$USER_SHELL" in
   fish)
     # C5-L10: fish follows the XDG base directory — with
     # $XDG_CONFIG_HOME set elsewhere, $HOME/.config/fish is a
     # file fish never reads, so the PATH line landed nowhere.
     RC_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
-    PATH_LINE="set -gx PATH \"$INSTALL_DIR\" \$PATH"
+    PATH_LINE="set -gx PATH '$(_fish_sq "$INSTALL_DIR")' \$PATH"
+    LEGACY_PATH_LINE="set -gx PATH \"$INSTALL_DIR\" \$PATH"
     ;;
   zsh)
     RC_FILE="${ZDOTDIR:-$HOME}/.zshrc"
-    PATH_LINE="export PATH=\"$INSTALL_DIR:\$PATH\""
     ;;
   *)
     if [ -f "$HOME/.bash_profile" ] || [ "$OS_NAME" = "apple-darwin" ]; then
@@ -1740,13 +1870,37 @@ case "$USER_SHELL" in
     else
       RC_FILE="$HOME/.bashrc"
     fi
-    PATH_LINE="export PATH=\"$INSTALL_DIR:\$PATH\""
     ;;
 esac
-
-# A literal $HOME prefix keeps the line valid if the home dir moves.
+if [ "$USER_SHELL" != "fish" ]; then
+  case "$INSTALL_DIR" in
+    "$HOME"/*)
+      PATH_LINE="export PATH=\"\$HOME\"'$(_sh_sq "${INSTALL_DIR#$HOME}")':\"\$PATH\""
+      ;;
+    *)
+      PATH_LINE="export PATH='$(_sh_sq "$INSTALL_DIR")':\"\$PATH\""
+      ;;
+  esac
+  LEGACY_PATH_LINE="export PATH=\"$INSTALL_DIR:\$PATH\""
+fi
+# The legacy line carried the $HOME substitution too.
 case "$INSTALL_DIR" in
-  "$HOME"/*) PATH_LINE="${PATH_LINE//$INSTALL_DIR/\$HOME${INSTALL_DIR#$HOME}}" ;;
+  "$HOME"/*) LEGACY_PATH_LINE="${LEGACY_PATH_LINE//$INSTALL_DIR/\$HOME${INSTALL_DIR#$HOME}}" ;;
+esac
+
+# A colon in the install dir can never be one PATH segment --
+# writing the line would silently add two wrong directories.
+# A newline would split the rc line and defeat the exact-line
+# uninstall match. Refuse PATH setup for both, loudly; the
+# install itself is fine and aixfy runs by full path.
+PATH_SETUP_BLOCKED=""
+case "$INSTALL_DIR" in
+  *:*)
+    PATH_SETUP_BLOCKED="the install dir contains a colon, which PATH cannot represent as one entry"
+    ;;
+  *$'\n'*|*$'\r'*)
+    PATH_SETUP_BLOCKED="the install dir contains a newline, which cannot go in a shell rc line"
+    ;;
 esac
 
 already_on_path() {
@@ -1776,14 +1930,26 @@ already_on_path() {
 # fish). The old exact grep missed the slashed line and appended a
 # duplicate block on reinstall (C3-L3).
 path_line_present() {
-  grep -qF "$PATH_LINE" "$1" && return 0
-  local _slashed
-  _slashed="$(printf '%s' "$PATH_LINE" | sed -e 's|:\$PATH|/:$PATH|' -e 's|" \$PATH|/" $PATH|')"
-  [ -n "$_slashed" ] && [ "$_slashed" != "$PATH_LINE" ] && grep -qF "$_slashed" "$1"
+  local _line _slashed
+  for _line in "$PATH_LINE" "$LEGACY_PATH_LINE"; do
+    [ -n "$_line" ] || continue
+    grep -qF "$_line" "$1" && return 0
+    # Legacy slashed spellings: ".../:$PATH" (sh double-quoted),
+    # ".../' :$PATH" shapes for the single-quoted line, and
+    # ".../" $PATH / ".../' $PATH" for fish.
+    _slashed="$(printf '%s' "$_line" | sed -e 's|:\$PATH|/:$PATH|' -e "s|':\$PATH|/':\$PATH|" -e 's|" \$PATH|/" $PATH|' -e "s|' \$PATH|/' \$PATH|")"
+    if [ -n "$_slashed" ] && [ "$_slashed" != "$_line" ] && grep -qF "$_slashed" "$1"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 do_setup="no"
-if already_on_path; then
+if [ -n "$PATH_SETUP_BLOCKED" ]; then
+  echo "WARNING: skipping PATH setup -- $PATH_SETUP_BLOCKED."
+  echo "  Run aixfy by its full path: $INSTALL_DIR/aixfy"
+elif already_on_path; then
   echo "aixfy is already on PATH."
 else
   if [ "$SETUP_PATH" = "yes" ]; then
