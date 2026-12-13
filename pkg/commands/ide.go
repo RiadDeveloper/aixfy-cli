@@ -60,6 +60,19 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 // (A-P2-11 pattern), so it warns loudly and keeps the jars that did
 // resolve instead of dropping the whole compile classpath.
 func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps []resolver.Artifact, warn func(string), strict bool) ([]string, error) {
+	closure, closureErr := lib.ExtensionDependencies(cfg, false, false, true)
+	return compileClasspathWithDepsAndClosure(lib, cfg, deps, closure, closureErr, warn, strict)
+}
+
+// compileClasspathWithDepsAndClosure is compileClasspathWithDeps
+// over an already-resolved dependency set AND closure snapshot:
+// the build's overlapped IDE refresh (and the build's own
+// classpath, via the extDepsMemo) resolves both on the calling
+// goroutine, so no dependency resolution happens inside here —
+// the stdlib collapse reads the snapshot instead of resolving
+// the closure a second time (or, on the refresh goroutine,
+// concurrently with the compile).
+func compileClasspathWithDepsAndClosure(lib *services.LibService, cfg *config.Config, deps []resolver.Artifact, closure []resolver.Artifact, closureErr error, warn func(string), strict bool) ([]string, error) {
 	// Stdlib version collapse (F6): the resolved closure may ship
 	// one stdlib version (a Kotlin-written dependency's transitive
 	// 1.9.25) while the provided box carries another (2.4.21, synced
@@ -69,7 +82,7 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 	// NoSuchMethodError. The shipped version wins; the provided
 	// copy is dropped, with a warning naming both.
 	var closureVer string
-	deps, closureVer = collapseStdlibInDeps(lib, cfg, deps, warn)
+	deps, closureVer = collapseStdlibInDepsWithClosure(closure, closureErr, deps, warn)
 
 	var compileClasspath []string
 	seen := make(map[string]bool)
@@ -1646,6 +1659,19 @@ var errIDEFileWrite = errors.New("failed to write IDE files")
 // fs.Cwd. Called from RunSync and `aixfy ide` (wiring done by the
 // caller). Returns the first error encountered.
 func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *config.Config, warn func(string)) error {
+	return refreshIDEFilesResolved(fs, lib, cfg, warn, nil, nil, nil, false)
+}
+
+// refreshIDEFilesResolved is refreshIDEFiles with the dependency
+// resolution optionally done by the caller: when resolved is
+// true, deps/closure are the caller's snapshots and the AAR
+// extraction is skipped (the caller — the build's auto-sync —
+// already extracted the provided and project AARs before
+// deferring this refresh to overlap the compile; re-extracting
+// on the refresh goroutine would race the compile reading the
+// extracted classes.jars). The writers below only read jars and
+// write editor files, which is what makes the overlap safe.
+func refreshIDEFilesResolved(fs *services.FileService, lib *services.LibService, cfg *config.Config, warn func(string), deps []resolver.Artifact, closure []resolver.Artifact, closureErr error, resolved bool) error {
 	// warn is the caller's deduped warning channel (A3-L4): the
 	// stdlib collapse inside compileClasspathWithDeps is the same
 	// fact the caller may already have warned about from its own
@@ -1658,23 +1684,27 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 	// their classes.jar — ExtensionDependencies already extracts local
 	// AARs, but provided AARs are only extracted by sync, so do it here
 	// too. ExtractAars skips AARs whose destination already exists.
-	deps, err := lib.ExtensionDependencies(cfg, true, true, true)
-	if err != nil {
-		return err
-	}
-	var aars []string
-	for _, art := range deps {
-		if services.HasExtFold(art.ArtifactFile, ".aar") {
-			aars = append(aars, art.ArtifactFile)
-		}
-	}
-	if len(aars) > 0 {
-		if _, err := lib.ExtractAars(aars); err != nil {
+	if !resolved {
+		var err error
+		deps, err = lib.ExtensionDependencies(cfg, true, true, true)
+		if err != nil {
 			return err
 		}
+		var aars []string
+		for _, art := range deps {
+			if services.HasExtFold(art.ArtifactFile, ".aar") {
+				aars = append(aars, art.ArtifactFile)
+			}
+		}
+		if len(aars) > 0 {
+			if _, err := lib.ExtractAars(aars); err != nil {
+				return err
+			}
+		}
+		closure, closureErr = lib.ExtensionDependencies(cfg, false, false, true)
 	}
 
-	jars, err := compileClasspathWithDeps(lib, cfg, deps, warn, false)
+	jars, err := compileClasspathWithDepsAndClosure(lib, cfg, deps, closure, closureErr, warn, false)
 	if err != nil {
 		return err
 	}
@@ -1708,7 +1738,7 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		// No JDK: do not write an SDK-less workspace.json (its
 		// module declares inheritedSdk but no SDK exists). Warn
 		// and keep the VS Code files, which are still valid.
-		fs.Warn("No JDK found — skipping workspace.json (set JAVA_HOME or java_home in aixfy.yml to generate it).")
+		warn("No JDK found — skipping workspace.json (set JAVA_HOME or java_home in aixfy.yml to generate it).")
 		return nil
 	}
 	if err := updateKotlinWorkspace(projectDir, jars, sources, jdkHome); err != nil {

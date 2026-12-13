@@ -132,6 +132,10 @@ type fingerprintCache struct {
 	// build — marshaling and rewriting it unchanged every time
 	// is pure flash wear and wall clock, on the skip path too.
 	dirty bool
+	// gen counts dirty-making stores, so save() can tell
+	// whether entries arrived while it marshaled: it clears
+	// dirty only when the generation it wrote is still current.
+	gen uint64
 }
 
 type cacheEntry struct {
@@ -167,6 +171,7 @@ func loadFingerprintCache(fs *services.FileService) *fingerprintCache {
 			// Migrating: the next save writes the shared
 			// location even if nothing new was hashed.
 			fc.dirty = true
+			fc.gen++
 		}
 	}
 	return fc
@@ -210,8 +215,19 @@ func (fc *fingerprintCache) save() {
 		fc.mu.Unlock()
 		return
 	}
-	files := fc.files
-	probes := fc.probes
+	// Copy under the lock: hashFile/storeProbe may store new
+	// entries while the marshal below runs (the cache object is
+	// shared across a whole build now), and marshaling the live
+	// maps would race those writes.
+	files := make(map[string]cacheEntry, len(fc.files))
+	for k, v := range fc.files {
+		files[k] = v
+	}
+	probes := make(map[string]probeEntry, len(fc.probes))
+	for k, v := range fc.probes {
+		probes[k] = v
+	}
+	gen := fc.gen
 	fc.mu.Unlock()
 	data, err := json.Marshal(struct {
 		Files  map[string]cacheEntry `json:"files"`
@@ -220,10 +236,18 @@ func (fc *fingerprintCache) save() {
 	if err != nil {
 		return
 	}
-	if fc.saveTo(fc.path, data) {
+	if !fc.saveTo(fc.path, data) && !fc.saveTo(fc.legacyPath, data) {
 		return
 	}
-	fc.saveTo(fc.legacyPath, data)
+	// Written: clear dirty unless a store landed during the
+	// marshal/write — that entry is not in the file yet, so the
+	// next save still owes it. Without this the shared object
+	// rewrote the ~1 MB file on every save() of the build.
+	fc.mu.Lock()
+	if fc.gen == gen {
+		fc.dirty = false
+	}
+	fc.mu.Unlock()
 }
 
 // saveTo writes data to path via tmp + rename. False on any error.
@@ -275,6 +299,7 @@ func (fc *fingerprintCache) hashFile(path string) (int64, string, error) {
 		if fc.files[abs] != entry {
 			fc.files[abs] = entry
 			fc.dirty = true
+			fc.gen++
 		}
 		fc.mu.Unlock()
 	}
@@ -323,6 +348,7 @@ func (fc *fingerprintCache) storeProbe(key, exePath, value string) {
 	if fc.probes[key] != entry {
 		fc.probes[key] = entry
 		fc.dirty = true
+		fc.gen++
 	}
 	fc.mu.Unlock()
 }
@@ -651,7 +677,71 @@ type FingerprintOptions struct {
 type FingerprintMemo struct {
 	mu           sync.Mutex
 	javaVersions map[string]javaVersionEntry
-	licenses     map[string][]byte
+	licenses     map[string]*licenseFetch
+	// fc is the build's one fingerprint-cache object, loaded on
+	// first use and shared by every consumer of the build: the
+	// tool-version probes before the fingerprint, both
+	// ComputeFingerprint calls, and the R8/strip/trim cache keys
+	// (FileHashCache). The file is ~1 MB on a real install and
+	// used to be parsed 4-6 times per build (each CachedProbe,
+	// each fingerprint, each LoadFileHashCache). Save semantics
+	// are unchanged: every consumer still saves after its use,
+	// dirty-gated, so a probe recorded early is on disk before
+	// the fingerprint pass exactly as when each loaded its own.
+	fc *fingerprintCache
+}
+
+// licenseFetch is one in-flight (or finished) remote license
+// fetch: PrefetchRemoteLicense starts it on a goroutine so the
+// HTTP round-trip overlaps the rest of the fingerprint hashing
+// instead of sitting serially in front of the skip decision
+// (10s timeout on a slow network). The result is joined at the
+// exact point the serial fetch used to run, so the fingerprint
+// bytes — and the skip-on-error behaviour — are unchanged.
+type licenseFetch struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
+// cache returns the memo's shared fingerprint cache, loading it
+// on first use. fs is the build's file service; later calls pass
+// the same one (one memo per build).
+func (m *FingerprintMemo) cache(fs *services.FileService) *fingerprintCache {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fc == nil {
+		m.fc = loadFingerprintCache(fs)
+	}
+	return m.fc
+}
+
+// FileHashCache returns a hash view over the memo's shared
+// fingerprint cache: the R8/strip/trim cache keys read the same
+// loaded object the fingerprint populated instead of re-parsing
+// fingerprint-cache.json. Hashes computed through it land in the
+// shared object and are saved by the next dirty-gated save (the
+// post-build fingerprint at the latest).
+func (m *FingerprintMemo) FileHashCache(fs *services.FileService) *FileHashCache {
+	return &FileHashCache{fc: m.cache(fs)}
+}
+
+// CachedProbe is CachedProbe through the memo's shared cache
+// object: the tool-version probes that run before the
+// fingerprint (CMake/strip) no longer load+save the whole cache
+// file around themselves. The save still runs after a recorded
+// probe, dirty-gated, exactly like the free function.
+func (m *FingerprintMemo) CachedProbe(fs *services.FileService, key, exePath string, probe func() (string, bool)) (string, bool) {
+	fc := m.cache(fs)
+	if v, ok := fc.probe(key, exePath); ok {
+		return v, true
+	}
+	v, ok := probe()
+	if ok {
+		fc.storeProbe(key, exePath, v)
+		fc.save()
+	}
+	return v, ok
 }
 
 type javaVersionEntry struct {
@@ -704,25 +794,58 @@ func (m *FingerprintMemo) SeedJavaVersion(javaExe, out string) {
 	}
 }
 
-// remoteLicense returns a `license:` URL's content, fetching at
-// most once per URL for this memo's lifetime. Only successes are
-// cached: a failed fetch behaves like the unmemoized path and is
-// retried (and skipped) on the next call.
-func (m *FingerprintMemo) remoteLicense(url string) ([]byte, error) {
+// PrefetchRemoteLicense starts fetching a `license:` URL in the
+// background so the fetch overlaps whatever the caller does next
+// (the build starts it before the toolchain discovery and the
+// fingerprint hashing). A no-op for a non-URL license or a URL
+// already fetching/fetched in this memo. The fetched content is
+// still this build's fresh copy — no TTL, no disk cache — so a
+// changed remote license invalidates the skip on the very next
+// build exactly as the serial fetch did; only the waiting moved.
+func (m *FingerprintMemo) PrefetchRemoteLicense(url string) {
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return
+	}
+	m.licenseFetchFor(url)
+}
+
+// licenseFetchFor returns the fetch for url, starting it on a
+// goroutine when this memo has not seen the URL yet. The memo
+// lock is never held across the fetch itself.
+func (m *FingerprintMemo) licenseFetchFor(url string) *licenseFetch {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.licenses == nil {
-		m.licenses = make(map[string][]byte)
+		m.licenses = make(map[string]*licenseFetch)
 	}
-	if data, ok := m.licenses[url]; ok {
-		return data, nil
+	if f, ok := m.licenses[url]; ok {
+		return f
 	}
-	data, err := fetchRemoteLicense(url)
-	if err != nil {
-		return nil, err
+	f := &licenseFetch{done: make(chan struct{})}
+	m.licenses[url] = f
+	go func() {
+		f.data, f.err = fetchRemoteLicense(url)
+		close(f.done)
+	}()
+	return f
+}
+
+// remoteLicense returns a `license:` URL's content, joining the
+// (possibly prefetched) fetch for this memo's lifetime. Only
+// successes are kept: a failed fetch is dropped from the memo so
+// the next call retries, exactly like the unmemoized path.
+func (m *FingerprintMemo) remoteLicense(url string) ([]byte, error) {
+	f := m.licenseFetchFor(url)
+	<-f.done
+	if f.err != nil {
+		m.mu.Lock()
+		if m.licenses[url] == f {
+			delete(m.licenses, url)
+		}
+		m.mu.Unlock()
+		return nil, f.err
 	}
-	m.licenses[url] = data
-	return data, nil
+	return f.data, nil
 }
 
 // ComputeFingerprint hashes everything that determines the .aix content:
@@ -820,7 +943,23 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// part of the fingerprint (1.4-2.8s), and those files
 	// almost never change. Saved at the end even on an early
 	// error return — the entries hashed so far are still valid.
-	fc := loadFingerprintCache(fs)
+	// With a memo (one build) the cache object is the build's
+	// shared one — already loaded by the tool-version probes,
+	// reused by the post-build fingerprint and the shrinker
+	// cache keys. Without one, load a private copy as before.
+	// Either way the deferred save is dirty-gated.
+	var fc *fingerprintCache
+	if opts.Memo != nil {
+		fc = opts.Memo.cache(fs)
+		// Start the remote license fetch now so it overlaps
+		// the hashing below; it is joined at the license
+		// section, where the serial fetch used to run.
+		if cfg != nil {
+			opts.Memo.PrefetchRemoteLicense(cfg.License)
+		}
+	} else {
+		fc = loadFingerprintCache(fs)
+	}
 	defer fc.save()
 
 	// Config file.

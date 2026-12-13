@@ -198,6 +198,16 @@ type DepsCommand struct {
 	// build.go) so the sync and build phases warn once between
 	// them, not once each.
 	warned map[string]bool
+	// logSink, when set, captures warn/info lines instead of
+	// printing them: the build's overlapped IDE refresh runs on
+	// a clone with a sink, and the build replays the lines in
+	// order at join (see ide_overlap.go). Nil prints normally.
+	logSink func(level, msg string)
+	// deferredIDE is the overlapped IDE refresh starter the
+	// sync prepared when SyncOptions.DeferIDERefresh was set:
+	// the build calls it after the sync returns and joins the
+	// job before packaging. Nil when nothing was deferred.
+	deferredIDE func() *ideRefreshJob
 }
 
 // resolveCategoryCheckJar resolves tools/aixfy-category-check.jar
@@ -213,11 +223,7 @@ func (dc *DepsCommand) resolveCategoryCheckJar() (string, bool) {
 		return dc.checkJarPath, dc.checkJarFailed
 	}
 	dc.checkJarResolved = true
-	dc.checkJarPath = categoryCheckJar(dc.lib, func(msg string) {
-		if dc.lgr != nil {
-			dc.lgr.Warn(msg)
-		}
-	})
+	dc.checkJarPath = categoryCheckJar(dc.lib, dc.warn)
 	dc.checkJarFailed = dc.checkJarPath == "" && dc.lib != nil
 	return dc.checkJarPath, dc.checkJarFailed
 }
@@ -295,8 +301,25 @@ func (dc *DepsCommand) warnStripOnce(msg string) {
 }
 
 func (dc *DepsCommand) warn(msg string) {
+	if dc.logSink != nil {
+		dc.logSink("warn", msg)
+		return
+	}
 	if dc.lgr != nil {
 		dc.lgr.Warn(msg)
+	}
+}
+
+// info is warn's info-level twin, honouring the same capture
+// sink (the overlapped IDE refresh's stale-library removal
+// note is an info line).
+func (dc *DepsCommand) info(msg string) {
+	if dc.logSink != nil {
+		dc.logSink("info", msg)
+		return
+	}
+	if dc.lgr != nil {
+		dc.lgr.Info(msg)
 	}
 }
 
@@ -368,6 +391,15 @@ type SyncOptions struct {
 	// running. Standalone sync paths leave this false and take
 	// the lock themselves.
 	LockHeld bool
+	// DeferIDERefresh makes the sync prepare the IDE refresh
+	// for overlapped execution instead of running it serially:
+	// every dependency list is still resolved (and every AAR
+	// extracted) inside the sync, but the editor-file writers
+	// are handed to the caller as dc.deferredIDE, to start and
+	// join itself. Only the build sets this — editor files do
+	// not feed the .aix, so they overlap the compile; a plain
+	// `aixfy sync` refreshes serially, as before.
+	DeferIDERefresh bool
 }
 
 // androidRefusesGradle reports whether the Gradle resolver must be
@@ -1069,48 +1101,43 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
 			return 1
 		}
+		// Resolve the closure and the IDE dependency set here,
+		// on the sync goroutine, before any writer runs: the
+		// collapse below and refreshIDEFiles both need the
+		// closure, and a build that defers the refresh
+		// (DeferIDERefresh) must hand the goroutine snapshots —
+		// resolving dependencies concurrently with the compile
+		// would race its box reads and local-AAR extraction.
+		// A closure resolution failure is not fatal (the
+		// collapse just does not happen, as before); an IDE-set
+		// failure fails here, before touching the IDE files,
+		// with the same message the refresh used to produce
+		// after the IntelliJ/Eclipse writers had already run.
+		closure, closureErr := dc.lib.ExtensionDependencies(cfg, false, false, true)
+		ideDeps, err := dc.lib.ExtensionDependencies(cfg, true, true, true)
+		if err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
+			return 1
+		}
 		// Stdlib version collapse (F6), same as the compile classpath:
 		// the editor lists must never show a provided stdlib version
 		// the build does not compile against.
-		providedList = collapseProvidedStdlib(dc.lib, cfg, providedList, dc.warnOnce)
+		providedList = collapseProvidedStdlibWithClosure(closure, closureErr, providedList, dc.warnOnce)
 
-		if err := dc.ensureEditorFiles(providedList, extDeps, editorAll); err != nil {
+		if opts.DeferIDERefresh {
+			// Hand the writers to the build to overlap with
+			// the compile (see ide_overlap.go). The category
+			// check jar resolves here too, so the goroutine
+			// never resolves (or warns) through the lib.
+			dc.resolveCategoryCheckJar()
+			dc.deferredIDE = dc.prepareDeferredIDERefresh(cfg, providedList, extDeps, ideDeps, closure, closureErr)
+			dc.lgr.StopTask(true)
+			dc.lgr.Dbg("IDE file refresh deferred: it overlaps the compile and is joined before packaging")
+		} else if err := dc.runIDERefresh(cfg, providedList, extDeps, ideDeps, closure, closureErr); err != nil {
 			dc.lgr.StopTask(false)
-			dc.lgr.Err(fmt.Sprintf("Failed to create editor files: %v", err))
+			dc.lgr.Err(err.Error())
 			return 1
-		}
-
-		if err := dc.updateIntellijLibIndex(providedList, extDeps); err != nil {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err(fmt.Sprintf("Failed to update IntelliJ library files: %v", err))
-			return 1
-		}
-
-		if err := dc.updateEclipseClasspath(providedList, extDeps); err != nil {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err(fmt.Sprintf("Failed to update Eclipse classpath: %v", err))
-			return 1
-		}
-
-		if err := refreshIDEFiles(dc.fs, dc.lib, cfg, dc.warnOnce); err != nil {
-			if errors.Is(err, errIDEFileWrite) {
-				// B3-L5: only the VS Code files failed to write
-				// — the dependencies resolved and synced fine,
-				// and the editor files are optional extras,
-				// regenerable with `aixfy ide` (the same
-				// treatment `aixfy create` gives them). Warn
-				// and let the sync complete and save
-				// last_sync.json instead of failing the whole
-				// sync over them. A resolution failure inside
-				// refreshIDEFiles is a plain error, not this
-				// sentinel, and still fails the sync below.
-				dc.lgr.StopTask(true)
-				dc.lgr.Warn(fmt.Sprintf("Could not update VS Code configuration: %v — the editor files are optional extras, regenerable with `aixfy ide`; sync continues.", err))
-			} else {
-				dc.lgr.StopTask(false)
-				dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
-				return 1
-			}
 		} else {
 			dc.lgr.StopTask(true)
 		}
@@ -2420,7 +2447,7 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 		merged, err := mergeFactorypath(existing, checkJar)
 		if err != nil {
 			if dc.lgr != nil {
-				dc.lgr.Warn(fmt.Sprintf("Could not merge the category check into .factorypath (%v) — leaving the file unchanged; the build still enforces the category rule.", err))
+				dc.warn(fmt.Sprintf("Could not merge the category check into .factorypath (%v) — leaving the file unchanged; the build still enforces the category rule.", err))
 			}
 		} else if err := os.WriteFile(fpPath, merged, 0644); err != nil {
 			return err
@@ -2643,7 +2670,7 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 				// NEW-11: a ClassesJar failure must be loud, not
 				// a silent drop from provided-deps.xml — the same
 				// warn pattern A-P2-11 used in collectEditorJars.
-				dc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in editor files: %v", art.Coordinate, err))
+				dc.warn(fmt.Sprintf("Skipping dependency %s in editor files: %v", art.Coordinate, err))
 			}
 		}
 
@@ -2738,7 +2765,7 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 				providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
 			}
 		} else {
-			dc.lgr.Warn(fmt.Sprintf("Skipping provided dependency %s in IntelliJ lib index: %v", art.Coordinate, err))
+			dc.warn(fmt.Sprintf("Skipping provided dependency %s in IntelliJ lib index: %v", art.Coordinate, err))
 		}
 	}
 
@@ -2784,7 +2811,7 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 			// Do not silently drop it: warn, and do NOT prune its
 			// library XML as stale below (keepLibs is only set on
 			// success, so the old file survives for the next sync).
-			dc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in IntelliJ lib index: %v", lib.Coordinate, err))
+			dc.warn(fmt.Sprintf("Skipping dependency %s in IntelliJ lib index: %v", lib.Coordinate, err))
 			continue
 		}
 
@@ -2867,7 +2894,7 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 		if err != nil || !strings.Contains(string(data), intellijLibXMLMarker) {
 			return nil
 		}
-		dc.lgr.Info(fmt.Sprintf("Removing stale IntelliJ library file %s (dependency no longer in the project).", filepath.ToSlash(rel)))
+		dc.info(fmt.Sprintf("Removing stale IntelliJ library file %s (dependency no longer in the project).", filepath.ToSlash(rel)))
 		return os.Remove(path)
 	}); err != nil {
 		return err
@@ -2910,11 +2937,7 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	// "" then.
 	checkJar, _ := dc.resolveCategoryCheckJar()
 	if checkJar != "" {
-		refreshCompilerXml(ideaDir, checkJar, dc.editorParamName(), func(msg string) {
-			if dc.lgr != nil {
-				dc.lgr.Warn(msg)
-			}
-		})
+		refreshCompilerXml(ideaDir, checkJar, dc.editorParamName(), dc.warn)
 	}
 	return nil
 }

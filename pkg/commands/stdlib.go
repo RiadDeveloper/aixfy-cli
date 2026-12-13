@@ -150,7 +150,18 @@ func dropSupersededProvidedStdlib(closure, provided []resolver.Artifact, warn fu
 // collapse computed from a half-resolved closure.
 func collapseProvidedStdlib(lib *services.LibService, cfg *config.Config, provided []resolver.Artifact, warn func(string)) []resolver.Artifact {
 	closure, err := lib.ExtensionDependencies(cfg, false, false, true)
-	if err != nil {
+	return collapseProvidedStdlibWithClosure(closure, err, provided, warn)
+}
+
+// collapseProvidedStdlibWithClosure is collapseProvidedStdlib
+// over an already-resolved closure (and its resolution error):
+// the build's overlapped IDE refresh resolves the closure on the
+// sync goroutine and hands the snapshot over, so the refresh
+// goroutine never resolves dependencies concurrently with the
+// compile. A resolution error returns the list unchanged, same
+// as the resolving form.
+func collapseProvidedStdlibWithClosure(closure []resolver.Artifact, closureErr error, provided []resolver.Artifact, warn func(string)) []resolver.Artifact {
+	if closureErr != nil {
 		return provided
 	}
 	return dropSupersededProvidedStdlib(closure, provided, warn)
@@ -165,7 +176,15 @@ func collapseProvidedStdlib(lib *services.LibService, cfg *config.Config, provid
 // provided side and is collapse-eligible.
 func collapseStdlibInDeps(lib *services.LibService, cfg *config.Config, deps []resolver.Artifact, warn func(string)) ([]resolver.Artifact, string) {
 	closure, err := lib.ExtensionDependencies(cfg, false, false, true)
-	if err != nil {
+	return collapseStdlibInDepsWithClosure(closure, err, deps, warn)
+}
+
+// collapseStdlibInDepsWithClosure is collapseStdlibInDeps over
+// an already-resolved closure — see
+// collapseProvidedStdlibWithClosure for why the snapshot form
+// exists.
+func collapseStdlibInDepsWithClosure(closure []resolver.Artifact, closureErr error, deps []resolver.Artifact, warn func(string)) ([]resolver.Artifact, string) {
+	if closureErr != nil {
 		return deps, ""
 	}
 	closureCoords := make(map[string]bool, len(closure))

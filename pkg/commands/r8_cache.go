@@ -169,7 +169,7 @@ func (bc *BuildCommand) computeR8CacheKey(mergedJarPath string, rulesBytes []byt
 	// cache (already hashed by this build's fingerprint pass),
 	// direct hash on a miss. In order for the library jars:
 	// R8 resolves references in classpath order.
-	hc := buildstate.LoadFileHashCache(bc.fs)
+	hc := bc.fileHashCache()
 	hashCached := func(what, path string) (string, error) {
 		sha, err := hc.Hash(path)
 		if err != nil {

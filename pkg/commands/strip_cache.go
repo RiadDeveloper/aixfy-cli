@@ -95,7 +95,7 @@ func (bc *BuildCommand) computeStripCacheKey(jarPath, jdk string) (string, error
 	}
 	line("jar:%s", jarSHA)
 
-	hc := buildstate.LoadFileHashCache(bc.fs)
+	hc := bc.fileHashCache()
 	hashCached := func(what, path string) (string, error) {
 		sha, err := hc.Hash(path)
 		if err != nil {

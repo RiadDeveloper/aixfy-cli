@@ -68,18 +68,21 @@ func seedUpToDateProject(t *testing.T, autoVersion bool) (dir string, fs *servic
 	}
 	// Mirror Run's fingerprint inputs for a plain --maven build.
 	cfg.Resolver = "maven"
-	ndkPath := ""
-	if cfg.Native != nil {
-		ndkPath = cfg.Native.NdkPath
-	}
-	ndkDir, ndkVersion := findNDKWithPath(ndkPath)
+	// Mirror Run's gated toolchain discovery exactly (this
+	// project has native:/cpp, so the native versions are
+	// discovered; it has no .aidl file, so the aidl version
+	// contributes nothing even on a machine with build-tools).
+	memo := &buildstate.FingerprintMemo{}
+	bc := NewBuildCommand(fs, services.NewLogger(), lib)
+	bc.fpMemo = memo
+	ndkVersion, cmakeVersion, stripVersion, aidlVersion := bc.fingerprintToolchainVersions(cfg)
 	fp, err := buildstate.ComputeFingerprint(fs, cfg, buildstate.FingerprintOptions{
 		VersionedAix: cfg.VersionedAix, MinSdk: cfg.MinSDK,
 		NDKVersion:   ndkVersion,
-		CMakeVersion: cachedToolVersion(fs, findCMake(ndkDir)),
-		StripVersion: cachedToolVersion(fs, findStripTool(ndkPath)),
-		AidlVersion:  aidlToolVersion(fs),
-		Memo:         &buildstate.FingerprintMemo{},
+		CMakeVersion: cmakeVersion,
+		StripVersion: stripVersion,
+		AidlVersion:  aidlVersion,
+		Memo:         memo,
 	})
 	if err != nil {
 		t.Fatalf("ComputeFingerprint: %v", err)

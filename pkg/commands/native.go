@@ -1250,7 +1250,19 @@ func stripPathCandidatesFor(goos string) []string {
 // installed. Existence is checked, never the exec bit (Windows
 // files report no exec bits).
 func findStripTool(ndkPath string) string {
-	if dir, _ := findNDKWithPath(ndkPath); dir != "" {
+	dir, _ := findNDKWithPath(ndkPath)
+	return findStripToolInNDK(dir)
+}
+
+// findStripToolInNDK is findStripTool with the NDK directory
+// already discovered: the fingerprint path discovers the NDK
+// once for its version and passes the directory here instead of
+// re-running the whole discovery (env probes, SDK directory
+// listings) a second time for the strip tool. An empty dir
+// falls through to the PATH candidates, exactly as a failed
+// discovery did.
+func findStripToolInNDK(dir string) string {
+	if dir != "" {
 		for _, host := range ndkHostPrebuiltDirs() {
 			candidate := filepath.Join(dir, "toolchains", "llvm", "prebuilt", host, "bin", stripExeName())
 			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {

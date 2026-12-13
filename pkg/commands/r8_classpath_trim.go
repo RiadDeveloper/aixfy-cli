@@ -414,7 +414,7 @@ func (bc *BuildCommand) computeTrimCacheKey(programJar, androidJar string, libra
 	bc.mergedJarSHAPath = programJar
 	line("merged:%s", mergedSHA)
 	line("rules:%x", sha256.Sum256([]byte(strings.Join(rules, "\n"))))
-	hc := buildstate.LoadFileHashCache(bc.fs)
+	hc := bc.fileHashCache()
 	androidSHA, err := hc.Hash(androidJar)
 	if err != nil {
 		return "", fmt.Errorf("hashing android.jar for the trim cache key: %w", err)

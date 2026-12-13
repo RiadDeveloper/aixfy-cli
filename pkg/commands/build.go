@@ -104,6 +104,13 @@ type BuildCommand struct {
 	// daemonStartsMu guards it because the starters run on
 	// goroutines. Reset at the top of Run. See
 	// daemon_prefetch.go.
+	// ideJob is the overlapped IDE refresh the auto-sync
+	// deferred (see ide_overlap.go), started right after the
+	// sync and joined before packaging; ideReplayed guards
+	// the one-time replay of its captured log lines. Reset at
+	// the top of Run.
+	ideJob         *ideRefreshJob
+	ideReplayed    bool
 	daemonStartsMu sync.Mutex
 	daemonStarts   map[string]bool
 	// daemonStartsWG tracks in-flight background starts (tests
@@ -222,6 +229,11 @@ type BuildCommand struct {
 	// (see jarscan_cache.go), so a build re-lists only jars that
 	// are new or changed since the last build.
 	jarClassCache map[string]jarClassScan
+	// jarScanCacheLoaded marks the persistent cache as loaded
+	// (lazily, on first jarScan): a fingerprint-skip build
+	// never scans a jar, so it must not pay the cache file's
+	// JSON parse plus a stat per entry up front.
+	jarScanCacheLoaded bool
 	// jarScanCacheDirty is set when jarScan stores a fresh
 	// listing: Run saves the persistent cache only then, so a
 	// repeat build with no new jars pays no save at all.
@@ -994,12 +1006,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.daemonStartsMu.Lock()
 	bc.daemonStarts = nil
 	bc.daemonStartsMu.Unlock()
+	bc.ideJob = nil
+	bc.ideReplayed = false
 	bc.clearDepResolutionCaches()
 	// S7: the jar class-listing cache persists across builds
-	// (jarscan_cache.go) — load it now, and save it back on exit
-	// only if this build scanned anything new. A repeat build
-	// with no new jars pays no save at all.
-	bc.jarClassCache = loadJarScanCache(bc.fs)
+	// (jarscan_cache.go) — loaded lazily on the first jarScan
+	// (a skipped build never scans, so it never parses the
+	// cache file), and saved back on exit only if this build
+	// scanned anything new. A repeat build with no new jars
+	// pays no save at all.
+	bc.jarClassCache = nil
+	bc.jarScanCacheLoaded = false
 	bc.jarScanCacheDirty = false
 	defer func() {
 		if bc.jarScanCacheDirty {
@@ -1188,17 +1205,18 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// upgrade regenerates the AIDL Stubs. Resolved here, where
 	// NDK/CMake/strip/aidl discovery lives; an absent tool
 	// yields "" and contributes nothing.
-	ndkPath := ""
-	if cfg.Native != nil {
-		ndkPath = cfg.Native.NdkPath
-	}
-	ndkDir, ndkVersion := findNDKWithPath(ndkPath)
-	// One fingerprint memo for this build's two ComputeFingerprint
-	// calls (pre-build + post-build): the `java -version` probe
-	// and a remote license fetch then run once per build instead
-	// of twice — on the phone the probe alone is a cold JVM start.
+	// One fingerprint memo for the whole build: the shared
+	// fingerprint-cache object (tool-version probes, both
+	// ComputeFingerprint calls, the shrinker cache keys — one
+	// parse of fingerprint-cache.json instead of 4-6), the
+	// `java -version` probe, and the remote license fetch,
+	// which starts now so it overlaps the toolchain discovery
+	// and fingerprint hashing instead of sitting serially in
+	// front of the skip decision.
 	fpMemo := &buildstate.FingerprintMemo{}
 	bc.fpMemo = fpMemo
+	fpMemo.PrefetchRemoteLicense(cfg.License)
+	ndkVersion, cmakeVersion, stripVersion, aidlVersion := bc.fingerprintToolchainVersions(cfg)
 	fpOpts := buildstate.FingerprintOptions{
 		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
 		ZipOptimize: zipOptimize, Blocks: blocks,
@@ -1206,9 +1224,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
 		Alphabetical: alphabetical,
 		NDKVersion:   ndkVersion,
-		CMakeVersion: cachedToolVersion(bc.fs, findCMake(ndkDir)),
-		StripVersion: cachedToolVersion(bc.fs, findStripTool(ndkPath)),
-		AidlVersion:  aidlToolVersion(bc.fs),
+		CMakeVersion: cmakeVersion,
+		StripVersion: stripVersion,
+		AidlVersion:  aidlVersion,
 		Memo:         fpMemo,
 	}
 	fpT0 := time.Now()
@@ -1481,7 +1499,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		// working; already-cached ones stay attached (the
 		// os.Stat clearing in downloadArtifactsParallel keeps
 		// on-disk ones).
-		if code := dc.RunSyncWithOptions(bc.syncOnlyDev, bc.syncOnlyProject, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true, LockHeld: true, NoSources: true}); code != 0 {
+		// DeferIDERefresh: the editor-file writers overlap
+		// the compile below instead of sitting serially in
+		// front of it — they do not feed the .aix. The sync
+		// still resolves every list and extracts every AAR
+		// before returning; the job is joined before
+		// packaging (see ide_overlap.go).
+		if code := dc.RunSyncWithOptions(bc.syncOnlyDev, bc.syncOnlyProject, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true, LockHeld: true, NoSources: true, DeferIDERefresh: true}); code != 0 {
 			bc.logFinalLine(false)
 			return code
 		}
@@ -1495,6 +1519,21 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		// today they only fill after the sync, but they describe
 		// the same boxes and must never outlive a sync.
 		bc.clearDepResolutionCaches()
+		if dc.deferredIDE != nil {
+			bc.ideJob = dc.deferredIDE()
+			// Backstop join: the explicit join before
+			// packaging is the normal path, but no return
+			// between here and there may leave the job
+			// writing editor files into a later watch-mode
+			// rebuild. A failure here only warns — the
+			// build is already failing, or already
+			// packaged past the explicit join.
+			defer func() {
+				if err := bc.joinIDERefresh(); err != nil {
+					bc.lgr.Warn(fmt.Sprintf("IDE file refresh also failed: %v", err))
+				}
+			}()
+		}
 	}
 	bc.profile("sync check", syncCheckT0)
 
@@ -2074,6 +2113,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	bc.profileDur("docs+blocks (parallel)", docsJob.took)
 
+	// Join the overlapped IDE refresh before packaging, the
+	// same point as docs/blocks: a writer failure fails the
+	// build here, before anything is packaged, exactly as it
+	// failed the sync when the refresh ran serially.
+	if err := bc.joinIDERefresh(); err != nil {
+		bc.catchAndStop(err)
+		return 1
+	}
+
 	bc.lgr.StartTask("Packaging the extension")
 	assembleT0 := time.Now()
 	if err := bc.assemble(cfg); err != nil {
@@ -2292,6 +2340,19 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// checks and the compile, so buildCompileClasspath reuses
 	// this instead of resolving the same classpath a second time.
 	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = depClasspath, cpErr, true
+	// Start the javac daemon now, while the analyzer and the
+	// manifest merge still have to run, instead of in compile()
+	// after them: the classpath is already resolved and cached
+	// here, so the daemon's spawn env (hashed from this exact
+	// list) is the one the javac passes will use. The one case
+	// where this list is not final is the on-demand stdlib
+	// fetch in buildCompileClasspath — a Java project whose
+	// classpath carries no stdlib yet — so only prefetch when
+	// the list cannot change (Kotlin project, or a stdlib is
+	// already on it); compile()'s prefetch covers the rest.
+	if cpErr == nil && (cfg.Kotlin.Enabled || classpathHasKotlinStdlib(depClasspath)) {
+		bc.prefetchJavacDaemon(depClasspath)
+	}
 	if cpErr != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Could not compute the dependency classpath for the source checks (%v); checking deps/ only.", cpErr))
 		depClasspath = nil
@@ -2346,7 +2407,38 @@ func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool
 	return hasErrors
 }
 
+// joinIDERefresh joins the overlapped IDE refresh (when the
+// auto-sync deferred one), replays its captured log lines in
+// order — warnings through warnOnce, so a fact the build
+// already warned about inline while the refresh ran still
+// warns once in total — and returns its error. Idempotent:
+// later calls return nil without replaying again.
+func (bc *BuildCommand) joinIDERefresh() error {
+	if bc.ideJob == nil || bc.ideReplayed {
+		return nil
+	}
+	bc.ideReplayed = true
+	res := bc.ideJob.join()
+	bc.profileDur("ide refresh (parallel)", res.took)
+	for _, line := range res.lines {
+		if line.level == "info" {
+			bc.lgr.Info(line.msg)
+		} else {
+			bc.warnOnce(line.msg)
+		}
+	}
+	return res.err
+}
+
 func (bc *BuildCommand) catchAndStop(err error) {
+	// The overlapped IDE refresh must not outlive the failed
+	// build (watch mode rebuilds in this process): join and
+	// replay it here, where every compile/processing failure
+	// already funnels. Its own failure only warns — the build
+	// error being reported is the one that matters.
+	if ierr := bc.joinIDERefresh(); ierr != nil {
+		bc.lgr.Warn(fmt.Sprintf("IDE file refresh also failed: %v", ierr))
+	}
 	// The raw error used to be logged only at Dbg level, so a failing
 	// build showed nothing useful without -v: the summary below only
 	// covers parsed compiler errors, and a failure with no parsed
@@ -2513,6 +2605,96 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
 		bc.lgr.Log("")
 	}
+}
+
+// fingerprintToolchainVersions resolves the native/AIDL
+// toolchain versions the fingerprint records (D-P2-3, R2-B5),
+// discovering only what this project can actually use: the
+// NDK/CMake/strip discovery (env probes, SDK directory
+// listings, PATH lookups, version probes) runs only for a
+// project with a `native:` key or a cpp/CMakeLists.txt, and
+// the aidl build-tools lookup only when src/ holds an .aidl
+// file. Every other build — the common case, including every
+// fingerprint-skip repeat — used to pay all of it for versions
+// that cannot change its .aix: no native config means no .so
+// is compiled or stripped (copyNativeLibs returns early), and
+// no .aidl file means the aidl tool never runs. For projects
+// that do use them the discovered versions are exactly the
+// ones the ungated discovery produced, so their fingerprints
+// are unchanged; a non-native project's fingerprint changes
+// once (the unused versions drop out) and then skips as
+// before.
+func (bc *BuildCommand) fingerprintToolchainVersions(cfg *config.Config) (ndkVersion, cmakeVersion, stripVersion, aidlVersion string) {
+	_, cppErr := os.Stat(filepath.Join(bc.fs.Cwd, "cpp", "CMakeLists.txt"))
+	if cfg.Native != nil || cppErr == nil {
+		ndkPath := ""
+		if cfg.Native != nil {
+			ndkPath = cfg.Native.NdkPath
+		}
+		ndkDir, version := findNDKWithPath(ndkPath)
+		ndkVersion = version
+		cmakeVersion = bc.cachedToolVersion(findCMake(ndkDir))
+		stripVersion = bc.cachedToolVersion(findStripToolInNDK(ndkDir))
+	}
+	if hasAidlSources(bc.fs.SrcDir()) {
+		aidlVersion = aidlToolVersion(bc.fs)
+	}
+	return ndkVersion, cmakeVersion, stripVersion, aidlVersion
+}
+
+// hasAidlSources reports whether src/ holds an .aidl file,
+// using the same sourcewalk the compiler's source listing
+// uses (symlinked dirs followed once) so the fingerprint gate
+// can never disagree with compile() about whether aidl runs.
+// A walk error reports true: discover conservatively, like
+// the fingerprint's own source probes.
+func hasAidlSources(srcDir string) bool {
+	found := false
+	err := sourcewalk.WalkSources(srcDir, func(logicalPath string) error {
+		if strings.EqualFold(filepath.Ext(logicalPath), ".aidl") {
+			found = true
+			return errAidlFound
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errAidlFound) {
+		return true
+	}
+	return found
+}
+
+var errAidlFound = errors.New("aidl source found")
+
+// cachedToolVersion is the free cachedToolVersion through this
+// build's shared fingerprint cache (see FingerprintMemo): the
+// probe cache no longer loads+saves fingerprint-cache.json
+// around itself. Outside Run (no memo) it falls back to the
+// free function.
+func (bc *BuildCommand) cachedToolVersion(path string) string {
+	if path == "" {
+		return ""
+	}
+	if bc.fpMemo == nil {
+		return cachedToolVersion(bc.fs, path)
+	}
+	v, _ := bc.fpMemo.CachedProbe(bc.fs, "tool-version:"+path, path, func() (string, bool) {
+		out := toolVersion(path)
+		return out, out != ""
+	})
+	return v
+}
+
+// fileHashCache returns the hash view over this build's shared
+// fingerprint cache for the R8/strip/trim cache keys: they
+// used to each re-parse fingerprint-cache.json
+// (LoadFileHashCache) although the fingerprint pass had just
+// loaded and populated it. Outside Run (no memo — tests, other
+// commands) it loads a private copy as before.
+func (bc *BuildCommand) fileHashCache() *buildstate.FileHashCache {
+	if bc.fpMemo == nil {
+		return buildstate.LoadFileHashCache(bc.fs)
+	}
+	return bc.fpMemo.FileHashCache(bc.fs)
 }
 
 func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
@@ -8447,6 +8629,10 @@ type jarClassScan struct {
 // listing + signature read is one central-directory pass per jar
 // per build.
 func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
+	if !bc.jarScanCacheLoaded {
+		bc.jarScanCacheLoaded = true
+		bc.jarClassCache = loadJarScanCache(bc.fs)
+	}
 	if info, err := os.Stat(path); err == nil {
 		if e, ok := bc.jarClassCache[path]; ok && e.size == info.Size() && e.mtime == info.ModTime().UnixNano() {
 			return e, nil
