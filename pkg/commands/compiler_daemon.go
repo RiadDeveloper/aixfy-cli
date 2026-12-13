@@ -798,6 +798,13 @@ func (c *compilerDaemonClient) compile(argsFile string, startBackground func(ret
 	return c.requestWarm(argsFile, c.warmCompileTimeout(), c.logLine, startBackground, true)
 }
 
+// compileWithLog is compile with an explicit output handler
+// (the dex cache captures D8's lines for replay on a hit
+// instead of logging them directly), like compileWarmOnly.
+func (c *compilerDaemonClient) compileWithLog(argsFile string, startBackground func(retiring bool), logFn func(string)) (served bool, err error) {
+	return c.requestWarm(argsFile, c.warmCompileTimeout(), logFn, startBackground, true)
+}
+
 // warmCompileTimeout is this tool's warm-compile budget.
 func (c *compilerDaemonClient) warmCompileTimeout() time.Duration {
 	if c.tool.WarmCompileTimeout > 0 {

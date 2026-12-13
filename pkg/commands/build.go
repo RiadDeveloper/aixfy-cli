@@ -5319,10 +5319,41 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	// a small .aix and break Companion testing of every extension.
 	// Verified 2026-11-19 against appinventor-sources; do not remove
 	// without a live Companion test proving otherwise.
+	outputPath := filepath.Join(bc.fs.BuildRawDir(), "classes.jar")
 	args = append(args,
-		"--output", getShortPath(filepath.Join(bc.fs.BuildRawDir(), "classes.jar")),
+		"--output", getShortPath(outputPath),
 		getShortPath(artJarPath),
 	)
+
+	// The args file is written before the cache check, so the
+	// record of the exact dex invocation exists on a hit too.
+	d8ArgsFile, argsErr := bc.writeD8ArgsFile(cfg, androidJar, libraryJars, artJarPath)
+	toolsJar, toolsErr := bc.lib.DaemonToolsJar()
+
+	// Dex output cache (see dex_cache.go): checked before the
+	// daemon and the cold spawn alike, so a hit needs no
+	// daemon and daemon/cold builds share entries. The key
+	// covers everything that can change the dex bytes; a key
+	// that cannot be computed disables the cache for this
+	// build (D8 runs as before) — never a build failure. D8's
+	// log lines are captured on a miss and replayed on a hit,
+	// so warnings print exactly like a real run.
+	cacheKey := ""
+	if key, kerr := bc.computeDexCacheKey(artJarPath, cfg.MinSDK, r8Jar, androidJar, libraryJars, toolsJar, bc.r8CacheJDKString()); kerr != nil {
+		bc.lgr.Dbg(fmt.Sprintf("Dex cache disabled for this build (%v) — running D8", kerr))
+	} else {
+		cacheKey = key
+		hitT0 := time.Now()
+		if bc.tryDexCacheHit(cacheKey, outputPath) {
+			bc.profile("dex d8 run", hitT0)
+			return nil
+		}
+	}
+	var dexLines []string
+	captureLine := func(line string) {
+		dexLines = append(dexLines, line)
+		bc.logLine(line)
+	}
 
 	// Warm D8 daemon first: a running daemon dexes in-process
 	// in ~100ms; when it is unavailable this falls through to
@@ -5332,26 +5363,32 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	// arguments from an args file (d8.args, kept next to
 	// r8.args as the record of the exact dex invocation); the
 	// cold spawn keeps its inline argv, unchanged.
-	if d8ArgsFile, werr := bc.writeD8ArgsFile(cfg, androidJar, libraryJars, artJarPath); werr == nil {
-		if toolsJar, jerr := bc.lib.DaemonToolsJar(); jerr == nil {
+	if argsErr == nil {
+		if toolsErr == nil {
 			if javaMajor, merr := bc.getJavaMajorVersionE(); merr == nil {
-				if served, serr := bc.tryD8DaemonCompile(toolsJar, r8Jar, javaMajor, d8ArgsFile); served {
+				if served, serr := bc.tryD8DaemonCompile(toolsJar, r8Jar, javaMajor, d8ArgsFile, captureLine); served {
+					if serr == nil && cacheKey != "" {
+						bc.storeDexCacheResult(cacheKey, outputPath, dexLines)
+					}
 					return serr
 				}
 			} else {
 				bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: cannot determine Java version (%v) — dexing cold", merr))
 			}
 		} else {
-			bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: %v — dexing cold", jerr))
+			bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: %v — dexing cold", toolsErr))
 		}
 	} else {
-		bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: cannot write the dex args file (%v) — dexing cold", werr))
+		bc.lgr.Dbg(fmt.Sprintf("D8 daemon unavailable: cannot write the dex args file (%v) — dexing cold", argsErr))
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Generating DEX bytecode with D8"}
+	pr := &utils.ProcessRunner{LogCallback: captureLine, SlowNote: "Generating DEX bytecode with D8"}
 	d8T0 := time.Now()
 	err = pr.RunExecutable(bc.javaExe(), args, nil)
 	bc.profile("dex d8 run", d8T0)
+	if err == nil && cacheKey != "" {
+		bc.storeDexCacheResult(cacheKey, outputPath, dexLines)
+	}
 	return err
 }
 

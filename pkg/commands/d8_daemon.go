@@ -113,13 +113,13 @@ func d8DaemonLogPath(fs *services.FileService) string {
 // time went" line shows which path served it; the cold caller
 // skips its own profile step when the daemon served (see
 // execD8).
-func (bc *BuildCommand) tryD8DaemonCompile(daemonToolsJar string, d8Jar string, javaMajor int, argsFile string) (bool, error) {
+func (bc *BuildCommand) tryD8DaemonCompile(daemonToolsJar string, d8Jar string, javaMajor int, argsFile string, logFn func(string)) (bool, error) {
 	if !d8DaemonEnabled(bc.noDaemon) {
 		return false, nil
 	}
 	t0 := time.Now()
 	client := newD8DaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, d8Jar)
-	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolD8))
+	served, err := client.compileWithLog(argsFile, bc.detachedDaemonStarter(daemonToolD8), logFn)
 	if !served {
 		if err != nil {
 			// The daemon timed out (wedged — its handler
