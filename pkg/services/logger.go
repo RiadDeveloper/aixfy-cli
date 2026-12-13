@@ -3,12 +3,15 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"aixfy/pkg/utils"
 
 	"github.com/fatih/color"
 )
@@ -22,6 +25,16 @@ func stdoutIsTTY() bool {
 		return false
 	}
 	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+// cursorEscapesOK reports whether cursor-movement escapes (the
+// task start-line rewrite, the live progress \r rewrite) may be
+// used: a real terminal, colour not forced off (--color=false
+// and NO_COLOR both land in color.NoColor), and TERM not dumb.
+// A dumb terminal or a plain-output request must get plain
+// lines, never raw escape garbage.
+func cursorEscapesOK() bool {
+	return stdoutIsTTY() && !color.NoColor && os.Getenv("TERM") != "dumb"
 }
 
 type Logger struct {
@@ -78,6 +91,12 @@ type Logger struct {
 	// panicking and without printing to a caller that asked for
 	// no logger at all.
 	Discard bool
+	// DataStdout, when true, reserves stdout for data the
+	// caller prints itself (the ci --dry-run workflow YAML, the
+	// copy blocks XML): every log line — warnings and errors
+	// included, JSON form included — goes to stderr instead, so
+	// the data on stdout stays pipeable and uncorrupted.
+	DataStdout bool
 	// warned is every distinct message passed to Warn, in order:
 	// the end-of-build warnings recap reads it back, so a tool
 	// warning printed inline mid-build is not lost in the
@@ -106,8 +125,17 @@ const defaultTaskHeartbeatAfter = 15 * time.Second
 // through NewLogger.
 var JSONFormat bool
 
+// Verbose is the process-wide switch for -v/--verbose, set by
+// the root PersistentPreRun before any command builds its
+// Logger and copied by NewLogger — the same shape as
+// JSONFormat. Before this, each command had to remember
+// lgr.Debug = verboseFlag by hand, and the ones that forgot
+// (clean, jetify, the daemon commands, ...) made -v a silent
+// no-op there.
+var Verbose bool
+
 func NewLogger() *Logger {
-	return &Logger{JSON: JSONFormat}
+	return &Logger{JSON: JSONFormat, Debug: Verbose}
 }
 
 // NewDiscardingLogger returns a Logger that silently drops every
@@ -147,12 +175,25 @@ func jsonLevel(prefix string) string {
 // cannot happen for a string map, so a failure falls back to the
 // plain line instead of dropping the message.
 func (l *Logger) logJSON(level, msg string) {
+	l.logJSONTo(os.Stdout, level, msg)
+}
+
+func (l *Logger) logJSONTo(w io.Writer, level, msg string) {
 	b, err := json.Marshal(map[string]string{"level": level, "message": msg})
 	if err != nil {
-		fmt.Println(msg)
+		fmt.Fprintln(w, msg)
 		return
 	}
-	fmt.Println(string(b))
+	fmt.Fprintln(w, string(b))
+}
+
+// logWriter is where a normal log line goes: stdout, unless
+// stdout is reserved for data (DataStdout).
+func (l *Logger) logWriter() io.Writer {
+	if l.DataStdout {
+		return os.Stderr
+	}
+	return os.Stdout
 }
 
 func (l *Logger) Dbg(msg string) {
@@ -175,6 +216,7 @@ func (l *Logger) MarkActivity() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.lastLogAt = time.Now()
+	utils.MarkOutputActivity()
 }
 
 func (l *Logger) Info(msg string) {
@@ -220,8 +262,25 @@ func (l *Logger) Warnings() []string {
 	return out
 }
 
+// Err prints an error line. Errors go to stderr, like every
+// other tool: a script capturing stdout (a report, a workflow,
+// blocks XML) must never find an error mixed into the data.
+// The one exception is JSON mode, where the error is one JSON
+// object in the machine-readable log stream on stdout — the
+// Android app's parser reads that stream — unless stdout is
+// reserved for data (DataStdout), where it goes to stderr in
+// JSON form too.
 func (l *Logger) Err(msg string) {
-	l.Log(msg, color.RedString("✗ error "))
+	if l.Discard {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.JSON && !l.DataStdout {
+		l.logLockedTo(os.Stdout, msg, color.RedString("✗ error "))
+		return
+	}
+	l.logLockedTo(os.Stderr, msg, color.RedString("✗ error "))
 }
 
 var (
@@ -303,7 +362,7 @@ func (l *Logger) Prompt(msg string) {
 	if l.Discard {
 		return
 	}
-	if l.JSON {
+	if l.JSON || l.DataStdout {
 		fmt.Fprint(os.Stderr, msg)
 		return
 	}
@@ -318,7 +377,7 @@ func (l *Logger) Log(message string, prefix ...string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.logLocked(message, prefix...)
+	l.logLockedTo(l.logWriter(), message, prefix...)
 }
 
 // logLocked is Log with the mutex held: the state reads/writes and
@@ -326,6 +385,14 @@ func (l *Logger) Log(message string, prefix ...string) {
 // (drain goroutines, the task heartbeat) can never interleave
 // mid-line or race the task fields.
 func (l *Logger) logLocked(message string, prefix ...string) {
+	l.logLockedTo(l.logWriter(), message, prefix...)
+}
+
+// logLockedTo is logLocked writing to w: Err passes stderr,
+// everything else the log writer. The task decoration (the
+// start-line rewrite, the progress-line ending) only ever
+// touches stdout, where those lines live.
+func (l *Logger) logLockedTo(w io.Writer, message string, prefix ...string) {
 	pref := ""
 	if len(prefix) > 0 {
 		pref = prefix[0]
@@ -334,8 +401,9 @@ func (l *Logger) logLocked(message string, prefix ...string) {
 	// JSON mode: one object per line, no task decoration, no
 	// cursor escapes — the app's parser reads level + message.
 	if l.JSON {
-		l.logJSON(jsonLevel(pref), strings.TrimRight(message, "\r\n"))
+		l.logJSONTo(w, jsonLevel(pref), strings.TrimRight(message, "\r\n"))
 		l.lastLogAt = time.Now()
+		utils.MarkOutputActivity()
 		return
 	}
 
@@ -349,7 +417,7 @@ func (l *Logger) logLocked(message string, prefix ...string) {
 		l.hasTaskLogged = true
 	}
 
-	if !l.hasTaskLogged && l.isTaskRunning && stdoutIsTTY() {
+	if w == os.Stdout && !l.hasTaskLogged && l.isTaskRunning && cursorEscapesOK() {
 		// Overwrite the "..." line
 		fmt.Print("\033[1A\033[2K")
 		fmt.Printf("%s %s %s\n", color.New(color.FgHiBlack).Sprint("╭─"), color.CyanString("⚙️ "), color.New(color.Bold).Sprint(l.taskTitle))
@@ -360,8 +428,9 @@ func (l *Logger) logLocked(message string, prefix ...string) {
 		pref = color.New(color.FgHiBlack).Sprint("│  ") + pref
 	}
 
-	fmt.Println(pref + strings.TrimRight(message, "\r\n"))
+	fmt.Fprintln(w, pref+strings.TrimRight(message, "\r\n"))
 	l.lastLogAt = time.Now()
+	utils.MarkOutputActivity()
 	// Any line printed while a task runs marks the task as logged:
 	// StopTask then prints the ╰─ Done form instead of trying to
 	// rewrite the start line — on a pipe as well as a TTY. The
@@ -389,6 +458,7 @@ func (l *Logger) StartTask(title string) {
 		l.taskTitle = title
 		l.taskStart = time.Now()
 		l.lastLogAt = l.taskStart
+		utils.MarkOutputActivity()
 		l.hasTaskLogged = false
 		l.mu.Unlock()
 		b, err := json.Marshal(map[string]any{"event": "task_start", "task": title})
@@ -411,6 +481,7 @@ func (l *Logger) StartTask(title string) {
 	l.isTaskRunning = true
 	l.taskTitle = title
 	l.lastLogAt = l.taskStart
+	utils.MarkOutputActivity()
 	l.hasTaskLogged = false
 	l.mu.Unlock()
 
@@ -462,7 +533,19 @@ func (l *Logger) taskHeartbeatLoop(stop <-chan struct{}, done chan<- struct{}) {
 				l.mu.Unlock()
 				return
 			}
-			if time.Since(l.lastLogAt) < interval {
+			// Single heartbeat owner: while a child process
+			// heartbeat is registered (a SlowNote compile, a
+			// Gradle resolve) it speaks for the wait, naming
+			// the step — this task heartbeat stands down so
+			// the two never print competing lines. The shared
+			// activity clock counts too: output from any path
+			// (download progress, a parallel phase) is not
+			// silence.
+			if utils.ChildHeartbeatActive() {
+				l.mu.Unlock()
+				continue
+			}
+			if time.Since(l.lastLogAt) < interval || time.Since(utils.LastOutputActivity()) < interval {
 				l.mu.Unlock()
 				continue
 			}
@@ -477,8 +560,10 @@ func (l *Logger) taskHeartbeatLoop(stop <-chan struct{}, done chan<- struct{}) {
 			// while the task stays silent; a real log line still
 			// resets the clock through logLocked as before.
 			prevLogAt := l.lastLogAt
+			prevShared := utils.LastOutputActivity()
 			l.logLocked(msg)
 			l.lastLogAt = prevLogAt
+			utils.SetOutputActivity(prevShared)
 			l.mu.Unlock()
 		}
 	}
@@ -562,8 +647,13 @@ func (l *Logger) StopTask(success ...bool) {
 		}
 		line = fmt.Sprintf("%s %s %s", color.New(color.FgHiBlack).Sprint("╰─"), status, color.New(color.FgHiBlack).Sprint(timeStr))
 	} else if stdoutIsTTY() {
-		// No logs happened during the task. Clear the starting task line.
-		fmt.Print("\033[1A\033[2K")
+		// No logs happened during the task. Clear the starting
+		// task line when cursor escapes are allowed; without
+		// them (--color=false, TERM=dumb) the summary simply
+		// prints below the start line, plain.
+		if cursorEscapesOK() {
+			fmt.Print("\033[1A\033[2K")
+		}
 		statusIcon := color.GreenString("✓")
 		if !ok {
 			statusIcon = color.RedString("✗")
@@ -586,7 +676,7 @@ func (l *Logger) StopTask(success ...bool) {
 // form (one rewriting summary line) over the plain form (one line
 // per event).
 func (l *Logger) LiveProgress() bool {
-	return !l.Discard && !l.JSON && stdoutIsTTY()
+	return !l.Discard && !l.JSON && !l.DataStdout && cursorEscapesOK()
 }
 
 // defaultPipedProgressInterval is the fastest a throttled
@@ -616,6 +706,10 @@ func (l *Logger) Progress(msg string) {
 	}
 	fmt.Print("\r" + msg + pad)
 	l.progressLen = r
+	// A progressing download is not silence: stamp both clocks
+	// so neither heartbeat fires over the live line.
+	l.lastLogAt = time.Now()
+	utils.MarkOutputActivity()
 }
 
 // ProgressThrottled renders one progress line in the form the
@@ -642,6 +736,10 @@ func (l *Logger) ProgressThrottled(msg string) {
 		interval = defaultPipedProgressInterval
 	}
 	now := time.Now()
+	// Even a throttled-out call means work is progressing:
+	// stamp the activity clocks so no heartbeat fires over it.
+	l.lastLogAt = now
+	utils.MarkOutputActivity()
 	if !l.lastPipedProgressAt.IsZero() && now.Sub(l.lastPipedProgressAt) < interval {
 		return
 	}

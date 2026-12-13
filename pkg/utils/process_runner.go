@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aixfy/pkg/jarsecurity"
@@ -41,7 +42,7 @@ type ProcessRunner struct {
 	ExtraFiles []*os.File
 	// SlowNote, when set, turns on the "still working" heartbeat
 	// for this command: if it runs longer than SlowAfter (default
-	// 15s) without finishing, a line naming the step and the
+	// 15s) without producing output, a line naming the step and the
 	// elapsed time goes to LogCallback, repeating every SlowAfter
 	// until the command exits. The build's long JVM phases
 	// (Xtend/kotlinc, javac, R8/ProGuard, D8) print nothing while
@@ -55,6 +56,29 @@ type ProcessRunner struct {
 	// SlowAfter is the heartbeat interval for a SlowNote command;
 	// 0 means the 30s default.
 	SlowAfter time.Duration
+	// lastOutputNano is when the child last produced a line:
+	// the heartbeat only speaks after a full SlowAfter with no
+	// child line and no other output anywhere (the shared
+	// activity clock in activity.go — a download progress line
+	// or a log line from a parallel phase counts too), so a
+	// chatty child never gets a "still working" line stapled
+	// onto its own output.
+	lastOutputNano atomic.Int64
+}
+
+// noteChildOutput stamps the child's last-line time and the
+// shared output clock: the child is alive and talking.
+func (pr *ProcessRunner) noteChildOutput() {
+	pr.lastOutputNano.Store(time.Now().UnixNano())
+	MarkOutputActivity()
+}
+
+func (pr *ProcessRunner) lastChildOutput() time.Time {
+	n := pr.lastOutputNano.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
 }
 
 // defaultSlowAfter is the heartbeat interval when SlowAfter is
@@ -105,8 +129,28 @@ func (pr *ProcessRunner) waitWithHeartbeat(drained chan struct{}, ctx context.Co
 			return false
 		}
 	}
-	ticker := time.NewTicker(after)
+	// This heartbeat is the single owner while it runs: the
+	// logger's task heartbeat stands down (activity.go), so
+	// the wait gets one "Still working" line naming this step,
+	// not two competing ones. Poll more often than the
+	// interval and speak only after a full interval of silence
+	// from every output path — the heartbeat line itself goes
+	// through LogCallback into the logger, which stamps the
+	// shared clock, so an exactly-interval ticker would compare
+	// against its own last beat on a razor's edge and randomly
+	// skip beats.
+	unregister := registerChildHeartbeat()
+	defer unregister()
+	poll := after / 4
+	if poll > time.Second {
+		poll = time.Second
+	}
+	if poll < 10*time.Millisecond {
+		poll = 10 * time.Millisecond
+	}
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
+	lastBeat := start
 	for {
 		select {
 		case <-drained:
@@ -114,7 +158,10 @@ func (pr *ProcessRunner) waitWithHeartbeat(drained chan struct{}, ctx context.Co
 		case <-ctx.Done():
 			return false
 		case tick := <-ticker.C:
-			pr.LogCallback(pr.slowMessage(exe, tick.Sub(start)))
+			if heartbeatDue(tick, start, pr.lastChildOutput(), LastOutputActivity(), lastBeat, after) {
+				lastBeat = tick
+				pr.LogCallback(pr.slowMessage(exe, tick.Sub(start)))
+			}
 		}
 	}
 }
@@ -557,6 +604,7 @@ func (pr *ProcessRunner) captureOutput(r io.Reader, buf *bytes.Buffer) {
 		chunk, err := reader.ReadString('\n')
 		if len(chunk) > 0 {
 			buf.WriteString(chunk)
+			pr.noteChildOutput()
 			pr.LogCallback(strings.TrimRight(chunk, "\r\n"))
 		}
 		if err != nil {
@@ -572,6 +620,7 @@ func (pr *ProcessRunner) streamOutput(r io.Reader) {
 	// error instead. Allow lines up to 10 MB.
 	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
 	for scanner.Scan() {
+		pr.noteChildOutput()
 		if pr.LogCallback != nil {
 			pr.LogCallback(scanner.Text())
 		}

@@ -541,9 +541,13 @@ func newRootCmd() *cobra.Command {
 		if !refuseAppDisabledCommand(cmd) {
 			os.Exit(1)
 		}
-		if !colorFlag {
+		if !colorFlag || os.Getenv("TERM") == "dumb" {
 			color.NoColor = true
 		}
+		// -v is process-wide: every Logger built from here on
+		// starts at debug level, including in commands that
+		// never set lgr.Debug themselves.
+		services.Verbose = verboseFlag
 		switch formatFlag {
 		case "":
 		case "json":
