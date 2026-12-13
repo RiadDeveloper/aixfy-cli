@@ -22,13 +22,15 @@ func TestCycle8B_FindArtifactLogsMissingOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewLibService: %v", err)
 	}
-	out := captureStdout(t, func() {
+	// The miss is an error line: it lands on stderr now.
+	outStd, outErr := captureStdoutStderr(t, func() {
 		for i := 0; i < 2; i++ {
 			if _, err := lib.R8Jar(); err == nil {
 				t.Fatalf("R8Jar succeeded with no tool tree and an empty cache, want a miss")
 			}
 		}
 	})
+	out := outStd + outErr
 	if n := strings.Count(out, "Unable to find a required library in cache: "+R8Coord); n != 1 {
 		t.Fatalf("want the R8 miss logged exactly once, got %d in:\n%s", n, out)
 	}
@@ -36,7 +38,7 @@ func TestCycle8B_FindArtifactLogsMissingOnce(t *testing.T) {
 		t.Fatalf("want the sync hint exactly once, got %d in:\n%s", n, out)
 	}
 	// A different missing coordinate still logs once of its own.
-	out2 := captureStdout(t, func() {
+	_, out2 := captureStdoutStderr(t, func() {
 		if _, err := lib.ProcessorJar(); err == nil {
 			t.Fatalf("ProcessorJar succeeded with no tool tree and an empty cache, want a miss")
 		}

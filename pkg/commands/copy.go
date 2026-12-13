@@ -38,6 +38,14 @@ func NewCopyCommand(fs *services.FileService, lgr *services.Logger) *CopyCommand
 }
 
 func (c *CopyCommand) Run(component, blockType string, printOnly bool) int {
+	// --print puts the blocks XML on stdout: reserve stdout
+	// for it. The picker prompts go to stderr (below), and
+	// log lines follow via DataStdout, so
+	// `aixfy copy --print > blocks.xml` is clean XML even
+	// when a choice had to be asked.
+	if printOnly {
+		c.lgr.DataStdout = true
+	}
 	componentsJson := filepath.Join(c.fs.BuildRawDir(), "components.json")
 	data, err := os.ReadFile(componentsJson)
 	if err != nil {
@@ -80,6 +88,7 @@ func (c *CopyCommand) Run(component, blockType string, printOnly bool) int {
 		// No clipboard tool on this machine, or the tool failed —
 		// print the XML so the user can copy it by hand instead
 		// of failing outright. The error says which it was.
+		c.lgr.DataStdout = true
 		fmt.Print(xmlDoc)
 		c.lgr.Warn(fmt.Sprintf("Could not copy to the clipboard (%v) — the blocks XML is printed above, copy it by hand.", err))
 		return 0
@@ -112,9 +121,9 @@ func (c *CopyCommand) pickComponent(comps []pkgblocks.ComponentMetadata, name st
 		return comps[0], true
 	}
 
-	fmt.Println("Components:")
+	fmt.Fprintln(os.Stderr, "Components:")
 	for i, comp := range comps {
-		fmt.Printf("  %d. %s\n", i+1, comp.Name)
+		fmt.Fprintf(os.Stderr, "  %d. %s\n", i+1, comp.Name)
 	}
 	n, ok := readChoice(len(comps))
 	if !ok {
@@ -144,11 +153,11 @@ func (c *CopyCommand) pickType(comp pkgblocks.ComponentMetadata, blockType strin
 		return types[0], true
 	}
 
-	fmt.Println("Block types:")
+	fmt.Fprintln(os.Stderr, "Block types:")
 	for i, t := range types {
-		fmt.Printf("  %d. %s\n", i+1, t)
+		fmt.Fprintf(os.Stderr, "  %d. %s\n", i+1, t)
 	}
-	fmt.Printf("  %d. all\n", len(types)+1)
+	fmt.Fprintf(os.Stderr, "  %d. all\n", len(types)+1)
 	n, ok := readChoice(len(types) + 1)
 	if !ok {
 		c.lgr.Err("Cancelled.")
@@ -215,7 +224,7 @@ var stdinReader = bufio.NewReader(os.Stdin)
 func readChoice(max int) (int, bool) {
 	reader := stdinReader
 	for {
-		fmt.Print("Choose a number: ")
+		fmt.Fprint(os.Stderr, "Choose a number: ")
 		line, err := reader.ReadString('\n')
 		if err != nil && err != io.EOF {
 			return 0, false
@@ -227,7 +236,7 @@ func readChoice(max int) (int, bool) {
 		if err == io.EOF {
 			return 0, false
 		}
-		fmt.Println("Invalid selection. Try again.")
+		fmt.Fprintln(os.Stderr, "Invalid selection. Try again.")
 	}
 }
 

@@ -226,7 +226,7 @@ func newIdeCmd() *cobra.Command {
 	var ideYmlFlag string
 	var ideCmd = &cobra.Command{
 		Use:   "ide",
-		Short: "Regenerates the IntelliJ, Eclipse and VS Code editor files for this project.",
+		Short: "Regenerate the IntelliJ, Eclipse and VS Code editor files for this project.",
 		// No positionals: ide works on the current project. NoArgs
 		// makes a stray argument a loud error instead of silently
 		// ignoring it.

@@ -44,12 +44,14 @@ func captureStdout(t *testing.T, fn func()) string {
 func TestCatchAndStopShowsRawErrorByDefault(t *testing.T) {
 	bc := &BuildCommand{lgr: services.NewLogger()} // Debug off: no -v
 
-	out := captureStdout(t, func() {
+	// The error line goes to stderr (errors always do); the
+	// banner stays on stdout.
+	out, errOut := captureStdoutStderr(t, func() {
 		bc.catchAndStop(errors.New("boom: the desugarer exploded"))
 	})
 
-	if !strings.Contains(out, "boom: the desugarer exploded") {
-		t.Fatalf("error line not shown by default; output was:\n%s", out)
+	if !strings.Contains(errOut, "boom: the desugarer exploded") {
+		t.Fatalf("error line not shown by default; stderr was:\n%s", errOut)
 	}
 	if !strings.Contains(out, "BUILD FAILED") {
 		t.Fatalf("no BUILD FAILED banner; output was:\n%s", out)

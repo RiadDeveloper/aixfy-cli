@@ -250,9 +250,8 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		return 1
 	}
 
-	if len(finalFiles) > 0 {
-		j.lgr.Info(fmt.Sprintf("- Jetifying total %d dependencies", len(finalFiles)))
-	}
+	j.lgr.Info(fmt.Sprintf("Jetifying %d dependencies...", len(finalFiles)))
+	jetifyStart := time.Now()
 
 	javaExe := j.fs.JavaExe()
 
@@ -295,8 +294,11 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		return 1
 	}
 
-	for _, f := range finalFiles {
-		j.lgr.Info(fmt.Sprintf("  %s ...", filepath.Base(f)))
+	for i, f := range finalFiles {
+		// Per-file lines are debug detail: a normal run gets
+		// the start line and the summary, not one line per
+		// dependency (a big project flooded the terminal).
+		j.lgr.Dbg(fmt.Sprintf("Jetifying %d/%d %s", i+1, len(finalFiles), filepath.Base(f)))
 
 		beforeSHA, err := fileSHA256(f)
 		if err != nil {
@@ -352,7 +354,7 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		return fail("Failed to write jetified manifest: %v", err)
 	}
 
-	j.lgr.Info(color.GreenString("JETIFY SUCCESSFUL"))
+	j.lgr.Info(color.GreenString(fmt.Sprintf("Jetified %d dependencies in %.2fs", len(done), time.Since(jetifyStart).Seconds())))
 	return 0
 }
 
@@ -452,14 +454,16 @@ func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 	os.Remove(tmpName)
 	defer os.Remove(tmpName)
 
+	var jetifierOut []string
 	pr := &utils.ProcessRunner{LogCallback: func(line string) {
 		if strings.Contains(line, "You don't need to run Jetifier") {
 			return
 		}
-		j.lgr.Warn("  - " + line)
+		jetifierOut = append(jetifierOut, line)
+		j.lgr.Dbg("  - " + line)
 	}}
 	if err := pr.RunExecutable(javaExe, []string{"-jar", jetifierJar, "-i", f, "-o", tmpName}, nil); err != nil {
-		return fmt.Errorf("Jetifier failed for %s: %w", f, err)
+		return fmt.Errorf("Jetifier failed for %s: %w%s", f, err, failureTail("Jetifier output", strings.Join(jetifierOut, "\n")))
 	}
 	// Gradle-cache jars are read-only, and on Windows replacing a
 	// read-only file fails with access denied (on Unix the

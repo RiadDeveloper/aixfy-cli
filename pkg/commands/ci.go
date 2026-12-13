@@ -376,6 +376,15 @@ func NewCICommand(fs *services.FileService, lgr *services.Logger) *CICommand {
 // With dryRun it prints the YAML instead of writing anything. An
 // existing workflow is only overwritten with force.
 func (c *CICommand) RunCI(force, dryRun bool) int {
+	// --dry-run prints the workflow YAML to stdout: reserve
+	// stdout for it, so warnings (the JDK floor, an
+	// unresolvable java_home, --force having no effect) go to
+	// stderr and `aixfy ci --dry-run > build.yml` stays valid
+	// YAML — in --format=json mode too, where the warning used
+	// to land on stdout as a JSON object inside the YAML.
+	if dryRun {
+		c.lgr.DataStdout = true
+	}
 	cfg, err := config.LoadConfig(c.fs.ConfigFile())
 	if err != nil {
 		if _, statErr := os.Stat(c.fs.ConfigFile()); os.IsNotExist(statErr) {

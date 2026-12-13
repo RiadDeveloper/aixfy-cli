@@ -153,8 +153,11 @@ func (c *AddCommand) findComponentPackage() (string, string, error) {
 }
 
 func (c *AddCommand) Run(name string) int {
-	if _, err := os.Stat(filepath.Join(c.fs.Cwd, "aixfy.yml")); err != nil {
-		c.lgr.Err("No aixfy.yml here — run `aixfy add` inside an extension project.")
+	// The config file is whatever --yml named, or the default
+	// search (aixfy.yml/.yaml, either case) — not a hard-coded
+	// aixfy.yml, which refused projects using the other names.
+	if _, err := os.Stat(c.fs.ConfigFile()); err != nil {
+		c.lgr.Err(fmt.Sprintf("No %s here — run `aixfy add` inside an extension project.", filepath.Base(c.fs.ConfigFile())))
 		return 1
 	}
 

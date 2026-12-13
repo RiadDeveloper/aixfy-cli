@@ -4216,7 +4216,7 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	output, err := pr.RunExecutableWithTokenOutput(javaExe, args, nil, jarsecurity.JarIDGradlePackage)
 	dlTracker.finishPhase()
 	if err != nil {
-		return fmt.Errorf("gradle build failed: %v\nOutput: %s", err, output)
+		return fmt.Errorf("gradle build failed: %v%s", err, failureTail("Gradle output", output))
 	}
 
 	// The compile and provided closures are resolved separately

@@ -137,7 +137,8 @@ func TestDepsTreeMissingConfigNamesReason(t *testing.T) {
 	}
 	dc := NewDepsCommand(fs, services.NewLogger(), lib)
 	var code int
-	out := captureStdout(t, func() { code = dc.RunTree() })
+	// The error line lands on stderr.
+	_, out := captureStdoutStderr(t, func() { code = dc.RunTree() })
 	if code == 0 {
 		t.Fatalf("RunTree() = 0 in a dir with no aixfy.yml, want 1 (output %q)", out)
 	}

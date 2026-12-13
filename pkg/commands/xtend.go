@@ -247,7 +247,7 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 	// runs third-party engine jars from the sync box, not our
 	// AixfyXtend driver.
 	if err := pr.RunExecutable(javaExe, args, nil); err != nil {
-		return nil, fmt.Errorf("Xtend compiler failed: %w\ncompiler output:\n%s", err, strings.Join(output, "\n"))
+		return nil, fmt.Errorf("Xtend compiler failed: %w%s", err, failureTail("compiler output", strings.Join(output, "\n")))
 	}
 	return output, nil
 }
@@ -355,7 +355,7 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 	// Token "xtend-driver": the AixfyXtend driver validates it on
 	// startup.
 	if err := pr.RunExecutableWithToken(javaExe, args, nil, jarsecurity.JarIDXtendDriver); err != nil {
-		return nil, fmt.Errorf("Xtend compiler failed: %w\ncompiler output:\n%s", err, strings.Join(output, "\n"))
+		return nil, fmt.Errorf("Xtend compiler failed: %w%s", err, failureTail("compiler output", strings.Join(output, "\n")))
 	}
 	return output, nil
 }
@@ -491,7 +491,7 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 		}
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("Xtend compiler produced no Java for %d .xtend file(s) (missing: %s) — the .xtend sources have errors; compiler output:\n%s", len(missing), strings.Join(missing, ", "), strings.Join(output, "\n"))
+		return nil, fmt.Errorf("Xtend compiler produced no Java for %d .xtend file(s) (missing: %s) — the .xtend sources have errors%s", len(missing), strings.Join(missing, ", "), failureTail("compiler output", strings.Join(output, "\n")))
 	}
 
 	var generated []string

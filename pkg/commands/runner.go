@@ -454,7 +454,20 @@ func Execute() {
 // well, so every error showed twice (once as "Error: ..." on
 // stderr, once bare on stdout).
 func runRootCmd(rootCmd *cobra.Command) int {
-	if err := rootCmd.Execute(); err != nil {
+	cmd, err := rootCmd.ExecuteC()
+	if err != nil {
+		// SilenceUsage keeps a typo to one error line; add the
+		// one hint that replaces the usage flood. Cobra's own
+		// unknown-command error and the help-topic errors
+		// already carry their hint, so only add it when the
+		// error does not.
+		if !strings.Contains(err.Error(), "unknown command") && !strings.Contains(err.Error(), "run `aixfy") {
+			path := "aixfy"
+			if cmd != nil {
+				path = cmd.CommandPath()
+			}
+			fmt.Fprintf(os.Stderr, "Run '%s --help' for usage.\n", path)
+		}
 		return 1
 	}
 	// B8R11-01: the help func cannot return an error — Cobra
@@ -472,9 +485,14 @@ func runRootCmd(rootCmd *cobra.Command) int {
 // Execute()'s os.Exit.
 func newRootCmd() *cobra.Command {
 	var rootCmd = &cobra.Command{
-		Use:   "aixfy",
-		Short: "Aixfy is a fast and feature rich extension builder for MIT App Inventor 2. Developed by Riad.",
-		Long:  `Aixfy CLI — a fast, feature-rich extension builder for MIT App Inventor 2, written in Go.`,
+		Use: "aixfy",
+		// A typo'd command or flag is one error line plus a
+		// help hint (runRootCmd), never the full usage flood.
+		// `aixfy --help` still prints the full help.
+		SilenceUsage:               true,
+		SuggestionsMinimumDistance: 2,
+		Short:                      "Aixfy is a fast and feature rich extension builder for MIT App Inventor 2. Developed by Riad.",
+		Long:                       `Aixfy CLI — a fast, feature-rich extension builder for MIT App Inventor 2, written in Go.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if versionFlag {
 				printVersion()
@@ -503,14 +521,14 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	rootCmd.PersistentFlags().StringVar(&dirFlag, "dir", "", "Pass to manually specify project directory.")
-	rootCmd.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
+	rootCmd.PersistentFlags().StringVar(&dirFlag, "dir", "", "Use this project directory instead of the current one.")
+	rootCmd.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "Show debug logging as well.")
 	// --color is persistent so every subcommand accepts it. It is
 	// wired in PersistentPreRun below: --color=false forces color off.
 	// When it is on (the default) the color library's own detection
 	// (TTY, NO_COLOR, TERM=dumb) is left alone — forcing color on
 	// would spray ANSI codes into piped logs.
-	rootCmd.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
+	rootCmd.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Colourise the output (pass --color=false for plain output).")
 	// --format is persistent so every subcommand accepts it.
 	// "json" switches the logger to one JSON object per line
 	// (level + message, task start/done events) for machine
@@ -527,7 +545,7 @@ func newRootCmd() *cobra.Command {
 	// subcommand given -V fails loudly with "unknown flag" instead
 	// of doing nothing. P2-14's persistent form is what made the
 	// typo silent, so it is gone, not kept.
-	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
+	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Print the version and exit.")
 
 	// PersistentPreRun runs before every command (root and
 	// subcommands): the one place --color and --format can be
@@ -691,6 +709,31 @@ Simply type aixfy help [path to command] for full details.`,
 	return rootCmd
 }
 
+// daemonLong is the shared help text for the five *-daemon
+// commands: what the daemon buys, and the enablement rule the
+// old text got wrong — it claimed the daemon "starts itself on
+// the first build" everywhere, but on desktop daemons are
+// opt-in (the user declined them there); only the Android app
+// enables them by default.
+func daemonLong(benefit, envVar string) string {
+	return benefit + " On Android it is on by default and starts itself when a build needs it (the app also warms it at launch). On desktop it is opt-in: set " + envVar + "=1 to enable it for builds, or start it by hand with the start subcommand below. --no-daemon on a build (or AIXFY_NO_DAEMON=1) forces it off anywhere. It exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold run)."
+}
+
+// daemonStepStart/daemonStepDone bracket a daemon start/stop:
+// the step line prints at once, the task heartbeat speaks if
+// the step runs long (a warmup or a stop queued behind a
+// compile can take minutes on a phone), and the caller's
+// summary line carries the elapsed time. These phases used to
+// be silent from invocation to done.
+func daemonStepStart(lgr *services.Logger, title string) time.Time {
+	lgr.StartTask(title)
+	return time.Now()
+}
+
+func daemonStepDone(lgr *services.Logger, err error) {
+	lgr.StopTask(err == nil)
+}
+
 func registerSubcommands(rootCmd *cobra.Command) {
 	// Build Command
 	var debugFlag bool
@@ -715,7 +758,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	var buildCmd = &cobra.Command{
 		Use:   "build",
-		Short: "Builds the extension project in current working directory.",
+		Short: "Build the extension project in current working directory.",
 		// No positionals: the build runs on the current directory,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
@@ -771,30 +814,31 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
-	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
-	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
-	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
+	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "Release build: shrink and obfuscate with ProGuard for a smaller .aix. Cannot be combined with --r8.")
+	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "Release build: shrink and obfuscate with R8 for a smaller .aix. Cannot be combined with --proguard.")
+	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "Compress AndroidRuntime.jar harder to make the .aix smaller.")
 	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
 	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
-	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
-	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "This argument indicates to use Maven as resolver.")
-	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
-	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
+	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "Resolve dependencies with Gradle.")
+	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "Resolve dependencies with Maven.")
+	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Override the minimum Android API level (1-37).")
+	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Keep Kotlin module and metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/, cpp/, deps/, assets/, res/, aixfy.yml, xmls:/app_assets: entries, native .so files and the license file for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
-	buildCmd.Flags().BoolVar(&noDaemonFlag, "no-daemon", false, "Disable the warm Kotlin compiler daemon and always compile Kotlin in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
+	buildCmd.Flags().BoolVar(&noDaemonFlag, "no-daemon", false, "Disable every warm daemon for this build and run each tool in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
 	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	buildCmd.Flags().StringVar(&againstFlag, "against", "", "Compare the new build's blocks against this previous .aix for the version-bump guard (default: the last built .aix). Warns loudly when blocks changed without a @DesignerComponent version bump. A missing or unreadable file fails the build.")
 	buildCmd.Flags().StringVar(&ymlFlag, "yml", "", "Load the build config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Clean Command
 	var cleanAllFlag bool
+	var cleanCmdYmlFlag string
 	var cleanCmd = &cobra.Command{
 		Use:   "clean",
-		Short: "Deletes old build files and caches.",
+		Short: "Delete old build files and caches.",
 		// No positionals: clean works on the current directory.
 		// NoArgs makes a stray argument a loud error instead of
 		// silently ignoring it.
@@ -807,18 +851,23 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			if err := applyYmlFlag(fs, cleanCmdYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			cleaner := NewCleanCommand(fs, lgr)
 			os.Exit(cleaner.Run(cleanAllFlag))
 		},
 	}
-	cleanCmd.Flags().BoolVarP(&cleanAllFlag, "all", "x", false, "Deletes the out directory as well.")
+	cleanCmd.Flags().BoolVarP(&cleanAllFlag, "all", "x", false, "Delete the out/ directory as well.")
+	cleanCmd.Flags().StringVar(&cleanCmdYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Uninstall Command
 	var uninstallForceFlag bool
 	var uninstallDryRunFlag bool
 	var uninstallCmd = &cobra.Command{
 		Use:   "uninstall",
-		Short: "Removes the entire Aixfy installation.",
+		Short: "Remove the entire Aixfy installation.",
 		Long:  "Removes the whole Aixfy installation: the install dir (tool tree and binary), the per-user data dir, the Gradle module cache (~/.aixfy-gradle), a leftover <install dir>.tmp stage dir from an interrupted install, and the install dir's PATH entry.\n\nYour extension projects are never touched — their sources, .AIXFY/ and out/ stay exactly where they are; only the tool itself goes.\n\nAsks for confirmation (type yes) unless --force is given. --dry-run lists what would be removed without removing anything.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
@@ -847,7 +896,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var kotlinDaemonCmd = &cobra.Command{
 		Use:   "kotlin-daemon",
 		Short: "Manage the warm Kotlin compiler daemon.",
-		Long:  "The Kotlin daemon keeps one JVM hot across builds so Kotlin compiles in ~1-2s instead of ~17s cold. It starts itself on the first Kotlin build, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold compile).",
+		Long:  daemonLong("The Kotlin daemon keeps one JVM hot across builds so Kotlin compiles in ~1-2s instead of ~17s cold.", "AIXFY_KOTLIN_DAEMON"),
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			_ = cmd.Help()
@@ -899,7 +948,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				stdlib = jars
 			}
 			procJar, _ := lib.ProcessorJar()
+			stepStart := daemonStepStart(lgr, "Starting the Kotlin daemon and warming it up")
 			started, _, err := client.start(stdlib, procJar)
+			daemonStepDone(lgr, err)
 			if err != nil {
 				if started {
 					lgr.Err(fmt.Sprintf("Kotlin daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
@@ -909,9 +960,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			if started {
-				lgr.Info("Kotlin daemon started and warmed up — the first Kotlin build now compiles warm.")
+				lgr.Info(fmt.Sprintf("Kotlin daemon started and warmed up — the first Kotlin build now compiles warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			} else {
-				lgr.Info("Kotlin daemon already running and warm.")
+				lgr.Info(fmt.Sprintf("Kotlin daemon already running and warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			}
 		},
 	}
@@ -927,11 +978,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newKotlinDaemonClient(fs, nil, nil, false, "", 0, "")
-			if err := client.stop(); err != nil {
-				lgr.Err(err.Error())
+			stepStart := daemonStepStart(lgr, "Stopping the Kotlin daemon")
+			stopErr := client.stop()
+			daemonStepDone(lgr, stopErr)
+			if stopErr != nil {
+				lgr.Err(stopErr.Error())
 				os.Exit(1)
 			}
-			lgr.Info("Kotlin daemon stopped.")
+			lgr.Info(fmt.Sprintf("Kotlin daemon stopped. (%.1fs)", time.Since(stepStart).Seconds()))
 		},
 	}
 	var kotlinDaemonStatusCmd = &cobra.Command{
@@ -993,7 +1047,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var xtendDaemonCmd = &cobra.Command{
 		Use:   "xtend-daemon",
 		Short: "Manage the warm Xtend compiler daemon.",
-		Long:  "The Xtend daemon keeps one JVM hot across builds so Xtend compiles in ~1s instead of ~4.5s cold. It starts itself on the first Xtend build, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold compile).",
+		Long:  daemonLong("The Xtend daemon keeps one JVM hot across builds so Xtend compiles in ~1s instead of ~4.5s cold.", "AIXFY_XTEND_DAEMON"),
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			_ = cmd.Help()
@@ -1044,7 +1098,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			if jars, err := lib.XtendRuntimeJars(); err == nil {
 				runtimeJars = jars
 			}
+			stepStart := daemonStepStart(lgr, "Starting the Xtend daemon and warming it up")
 			started, _, err := client.start(runtimeJars, "")
+			daemonStepDone(lgr, err)
 			if err != nil {
 				if started {
 					lgr.Err(fmt.Sprintf("Xtend daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
@@ -1054,9 +1110,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			if started {
-				lgr.Info("Xtend daemon started and warmed up — the first Xtend build now compiles warm.")
+				lgr.Info(fmt.Sprintf("Xtend daemon started and warmed up — the first Xtend build now compiles warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			} else {
-				lgr.Info("Xtend daemon already running and warm.")
+				lgr.Info(fmt.Sprintf("Xtend daemon already running and warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			}
 		},
 	}
@@ -1072,11 +1128,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newXtendDaemonClient(fs, nil, nil, false, "", 0, "")
-			if err := client.stop(); err != nil {
-				lgr.Err(err.Error())
+			stepStart := daemonStepStart(lgr, "Stopping the Xtend daemon")
+			stopErr := client.stop()
+			daemonStepDone(lgr, stopErr)
+			if stopErr != nil {
+				lgr.Err(stopErr.Error())
 				os.Exit(1)
 			}
-			lgr.Info("Xtend daemon stopped.")
+			lgr.Info(fmt.Sprintf("Xtend daemon stopped. (%.1fs)", time.Since(stepStart).Seconds()))
 		},
 	}
 	var xtendDaemonStatusCmd = &cobra.Command{
@@ -1138,7 +1197,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var javacDaemonCmd = &cobra.Command{
 		Use:   "javac-daemon",
 		Short: "Manage the warm javac compiler daemon.",
-		Long:  "The javac daemon keeps one JVM hot across builds so both javac passes (pre-pass and annotation processor) run in ~100ms instead of ~1.5s cold each. It starts itself on the first Java build, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to cold javac).",
+		Long:  daemonLong("The javac daemon keeps one JVM hot across builds so both javac passes (pre-pass and annotation processor) run in ~100ms instead of ~1.5s cold each.", "AIXFY_JAVAC_DAEMON"),
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			_ = cmd.Help()
@@ -1192,7 +1251,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// background starter does not (see
 			// javacDaemonWarmupExtraArgs).
 			client.deepWarmup = true
+			stepStart := daemonStepStart(lgr, "Starting the javac daemon and warming it up")
 			started, _, err := client.start(nil, "")
+			daemonStepDone(lgr, err)
 			if err != nil {
 				if started {
 					lgr.Err(fmt.Sprintf("javac daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
@@ -1202,9 +1263,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			if started {
-				lgr.Info("javac daemon started and warmed up — the first Java build now compiles warm.")
+				lgr.Info(fmt.Sprintf("javac daemon started and warmed up — the first Java build now compiles warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			} else {
-				lgr.Info("javac daemon already running and warm.")
+				lgr.Info(fmt.Sprintf("javac daemon already running and warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			}
 		},
 	}
@@ -1220,11 +1281,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newJavacDaemonClient(fs, nil, nil, false, "", 0, "", nil, "")
-			if err := client.stop(); err != nil {
-				lgr.Err(err.Error())
+			stepStart := daemonStepStart(lgr, "Stopping the javac daemon")
+			stopErr := client.stop()
+			daemonStepDone(lgr, stopErr)
+			if stopErr != nil {
+				lgr.Err(stopErr.Error())
 				os.Exit(1)
 			}
-			lgr.Info("javac daemon stopped.")
+			lgr.Info(fmt.Sprintf("javac daemon stopped. (%.1fs)", time.Since(stepStart).Seconds()))
 		},
 	}
 	var javacDaemonStatusCmd = &cobra.Command{
@@ -1287,7 +1351,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var d8DaemonCmd = &cobra.Command{
 		Use:   "d8-daemon",
 		Short: "Manage the warm D8 dexer daemon.",
-		Long:  "The D8 daemon keeps one JVM hot across builds so dex runs take ~100ms instead of ~1.3s cold. It starts itself on the first dex run, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold dex run).",
+		Long:  daemonLong("The D8 daemon keeps one JVM hot across builds so dex runs take ~100ms instead of ~1.3s cold.", "AIXFY_D8_DAEMON"),
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			_ = cmd.Help()
@@ -1333,7 +1397,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// stop-epoch snapshot; a stop issued after it was
 			// queued cancels this start (no-op for explicit starts).
 			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
+			stepStart := daemonStepStart(lgr, "Starting the D8 daemon and warming it up")
 			started, _, err := client.start(nil, "")
+			daemonStepDone(lgr, err)
 			if err != nil {
 				if started {
 					lgr.Err(fmt.Sprintf("D8 daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
@@ -1343,9 +1409,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			if started {
-				lgr.Info("D8 daemon started and warmed up — the first dex run now runs warm.")
+				lgr.Info(fmt.Sprintf("D8 daemon started and warmed up — the first dex run now runs warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			} else {
-				lgr.Info("D8 daemon already running and warm.")
+				lgr.Info(fmt.Sprintf("D8 daemon already running and warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			}
 		},
 	}
@@ -1361,11 +1427,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newD8DaemonClient(fs, nil, nil, false, "", 0, "", "")
-			if err := client.stop(); err != nil {
-				lgr.Err(err.Error())
+			stepStart := daemonStepStart(lgr, "Stopping the D8 daemon")
+			stopErr := client.stop()
+			daemonStepDone(lgr, stopErr)
+			if stopErr != nil {
+				lgr.Err(stopErr.Error())
 				os.Exit(1)
 			}
-			lgr.Info("D8 daemon stopped.")
+			lgr.Info(fmt.Sprintf("D8 daemon stopped. (%.1fs)", time.Since(stepStart).Seconds()))
 		},
 	}
 	var d8DaemonStatusCmd = &cobra.Command{
@@ -1429,7 +1498,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var r8DaemonCmd = &cobra.Command{
 		Use:   "r8-daemon",
 		Short: "Manage the warm R8 shrinker daemon.",
-		Long:  "The R8 daemon keeps one JVM hot across builds so a cache-miss shrink runs with R8's code already loaded and JIT-compiled instead of paying a cold JVM start. It starts itself on the first shrink, exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold R8 run).",
+		Long:  daemonLong("The R8 daemon keeps one JVM hot across builds so a cache-miss shrink runs with R8's code already loaded and JIT-compiled instead of paying a cold JVM start.", "AIXFY_R8_DAEMON"),
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			_ = cmd.Help()
@@ -1480,7 +1549,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// stop-epoch snapshot; a stop issued after it was
 			// queued cancels this start (no-op for explicit starts).
 			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
+			stepStart := daemonStepStart(lgr, "Starting the R8 daemon and warming it up")
 			started, _, err := client.start([]string{androidJar}, "")
+			daemonStepDone(lgr, err)
 			if err != nil {
 				if started {
 					lgr.Err(fmt.Sprintf("R8 daemon started, but the warmup failed: %v — the daemon is running cold; a build will retry warming it in the background.", err))
@@ -1490,9 +1561,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			if started {
-				lgr.Info("R8 daemon started and warmed up — the first shrink now runs warm.")
+				lgr.Info(fmt.Sprintf("R8 daemon started and warmed up — the first shrink now runs warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			} else {
-				lgr.Info("R8 daemon already running and warm.")
+				lgr.Info(fmt.Sprintf("R8 daemon already running and warm. (%.1fs)", time.Since(stepStart).Seconds()))
 			}
 		},
 	}
@@ -1508,11 +1579,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			client := newR8DaemonClient(fs, nil, nil, false, "", 0, "", "")
-			if err := client.stop(); err != nil {
-				lgr.Err(err.Error())
+			stepStart := daemonStepStart(lgr, "Stopping the R8 daemon")
+			stopErr := client.stop()
+			daemonStepDone(lgr, stopErr)
+			if stopErr != nil {
+				lgr.Err(stopErr.Error())
 				os.Exit(1)
 			}
-			lgr.Info("R8 daemon stopped.")
+			lgr.Info(fmt.Sprintf("R8 daemon stopped. (%.1fs)", time.Since(stepStart).Seconds()))
 		},
 	}
 	var r8DaemonStatusCmd = &cobra.Command{
@@ -1573,7 +1647,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var allOpt bool
 	var createCmd = &cobra.Command{
 		Use:   "create [name]",
-		Short: "Scaffolds a new extension project in the current working directory.",
+		Short: "Scaffold a new extension project in the current working directory.",
 		Args:  cobra.MaximumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 
@@ -1619,9 +1693,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(scaffolder.Run(inputs.name, inputs.packageName, inputs.author, inputs.language, editor, caseSensitiveOpt, allOpt))
 		},
 	}
-	createCmd.Flags().StringVarP(&packageOpt, "package", "p", "", "The organization name in reverse domain name notation.")
-	createCmd.Flags().StringVarP(&authorOpt, "author", "a", "", "The name of the extension developer.")
-	createCmd.Flags().StringVarP(&languageOpt, "language", "l", "", "The language for the starter template (Java, Kotlin or Xtend). Defaults to Java when not given.")
+	createCmd.Flags().StringVarP(&packageOpt, "package", "p", "", "Package prefix in reverse-domain notation (e.g. com.example).")
+	createCmd.Flags().StringVarP(&authorOpt, "author", "a", "", "Your name, as the extension author.")
+	createCmd.Flags().StringVarP(&languageOpt, "language", "l", "", "Starter template language: Java, Kotlin or Xtend (default Java).")
 	createCmd.Flags().StringVar(&ideOpt, "ide", "all", "Which editor configs to generate: intellij, eclipse, vscode or all.")
 	createCmd.Flags().BoolVar(&caseSensitiveOpt, "case-sensitive", false, "Keep the typed case in the project and package names instead of normalising them (mixed-case package segments are valid Java, just unconventional). The validity checks still apply.")
 	createCmd.Flags().BoolVar(&allOpt, "all", false, "Write the full aixfy.yml key set with defaults instead of the starter set (aixfy's own key set — Fast's -all output is not public).")
@@ -1657,7 +1731,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var syncYmlFlag string
 	var syncCmd = &cobra.Command{
 		Use:   "sync",
-		Short: "Syncs dev and project dependencies.",
+		Short: "Sync dev and project dependencies.",
 		// No positionals: sync works on the current project, with
 		// flags only. NoArgs makes a stray argument a loud error
 		// instead of silently ignoring it.
@@ -1704,11 +1778,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(code)
 		},
 	}
-	syncCmd.Flags().BoolVarP(&devDepsFlag, "dev-deps", "d", false, "Syncs only the dev-dependencies.")
-	syncCmd.Flags().BoolVarP(&projectDepsFlag, "project-deps", "p", false, "Syncs only the project dependencies.")
-	syncCmd.Flags().BoolVarP(&forceDepsFlag, "force", "f", false, "Forcefully syncs all the dependencies.")
-	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
-	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
+	syncCmd.Flags().BoolVarP(&devDepsFlag, "dev-deps", "d", false, "Sync only the dev-dependencies.")
+	syncCmd.Flags().BoolVarP(&projectDepsFlag, "project-deps", "p", false, "Sync only the project dependencies.")
+	syncCmd.Flags().BoolVarP(&forceDepsFlag, "force", "f", false, "Re-sync every dependency, ignoring the cache.")
+	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "Resolve dependencies with Gradle.")
+	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "Resolve dependencies with Maven.")
 	syncCmd.Flags().BoolVar(&noUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncCmd.Flags().BoolVar(&syncSelfFlag, "self", false, "Sync only the tool's own jars (android.jar, resolvers, compilers). Works outside any project, with no aixfy.yml; without it, sync outside a project fails naming the missing aixfy.yml.")
 	syncCmd.Flags().BoolVar(&syncManifestFlag, "manifest", false, "Merge src/AndroidManifest.xml with the dependency manifests after syncing, writing .AIXFY/build/files/AndroidManifest.xml (the same file a build writes).")
@@ -1743,6 +1817,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbAlphabeticalFlag bool
 	var sbAgainstFlag string
 	var sbNoUpgradeCheckFlag bool
+	var sbNoDaemonFlag bool
 	var sbYmlFlag string
 	var sbSelfFlag bool
 	var sbManifestFlag bool
@@ -1753,7 +1828,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbProjectDepsFlag bool
 	var syncBuildCmd = &cobra.Command{
 		Use:   "build",
-		Short: "Syncs dependencies, then builds the extension project in the current working directory.",
+		Short: "Sync dependencies, then build the extension project in the current working directory.",
 		// No positionals: sync build works on the current project,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
@@ -1802,6 +1877,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = sbForceFlag
+			builder.noDaemon = sbNoDaemonFlag
 			builder.againstAix = sbAgainstFlag
 			// The build step's own auto-sync honours the same
 			// scope (P2-03): without this the build re-synced
@@ -1862,25 +1938,26 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	syncBuildCmd.Flags().BoolVarP(&sbDebugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
-	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
-	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
-	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
+	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "Release build: shrink and obfuscate with ProGuard for a smaller .aix. Cannot be combined with --r8.")
+	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "Release build: shrink and obfuscate with R8 for a smaller .aix. Cannot be combined with --proguard.")
+	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "Compress AndroidRuntime.jar harder to make the .aix smaller.")
 	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVarP(&sbBlocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
 	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
-	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver (for both the sync and the build).")
-	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "This argument indicates to use Maven as resolver (for both the sync and the build).")
-	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
-	syncBuildCmd.Flags().BoolVar(&sbKtFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
+	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "Resolve dependencies with Gradle, for both the sync and the build.")
+	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "Resolve dependencies with Maven, for both the sync and the build.")
+	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Override the minimum Android API level (1-37).")
+	syncBuildCmd.Flags().BoolVar(&sbKtFlag, "kt", false, "Keep Kotlin module and metadata while merging dependencies.")
 	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
-	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
+	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Re-sync every dependency and rebuild from scratch, ignoring both caches.")
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	// --against is a build flag like the rest (C-R2): `sync build`
 	// used to be the one build invocation that could not pick the
 	// version-bump guard's comparison target, although the README
 	// said it takes the build command's flags except --watch.
 	syncBuildCmd.Flags().StringVar(&sbAgainstFlag, "against", "", "Compare the new build's blocks against this previous .aix for the version-bump guard (default: the last built .aix). Warns loudly when blocks changed without a @DesignerComponent version bump. A missing or unreadable file fails the build.")
+	syncBuildCmd.Flags().BoolVar(&sbNoDaemonFlag, "no-daemon", false, "Disable every warm daemon for the build step and run each tool in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 	// No backticks in these usage strings: pflag renders a backquoted
@@ -1903,7 +1980,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var treeYmlFlag string
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
-		Short: "Prints the dependency graph of the current extension project.",
+		Short: "Print the dependency graph of this project.",
 		// No positionals: tree works on the current project. NoArgs
 		// makes a stray argument a loud error instead of silently
 		// ignoring it.
@@ -1939,7 +2016,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var outdatedYmlFlag string
 	var outdatedCmd = &cobra.Command{
 		Use:   "outdated",
-		Short: "Lists dependencies with newer versions available, and updates them with --update.",
+		Short: "List dependencies with newer versions available, and updates them with --update.",
 		// No positionals: outdated works on the current project,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
@@ -2011,7 +2088,7 @@ Kept: every file this project's box and the two shared dev boxes still reference
 	var upgradeToFlag string
 	var upgradeCmd = &cobra.Command{
 		Use:   "upgrade",
-		Short: "Upgrades AIXFY to the latest available version, or to a specific version with --to.",
+		Short: "Upgrade AIXFY to the latest available version, or to a specific version with --to.",
 		Long: `Upgrades AIXFY to the latest available version.
 
 Use --to to install a specific version instead, e.g. "aixfy upgrade --to 1.0.1"
@@ -2036,7 +2113,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 			os.Exit(upgrader.Run(forceUpgradeFlag, accessTokenOpt, upgradeToFlag))
 		},
 	}
-	upgradeCmd.Flags().BoolVarP(&forceUpgradeFlag, "force", "f", false, "Upgrades AIXFY even if you're using the latest version.")
+	upgradeCmd.Flags().BoolVarP(&forceUpgradeFlag, "force", "f", false, "Upgrade even when already on the latest version.")
 	upgradeCmd.Flags().StringVarP(&accessTokenOpt, "access-token", "t", "", "Your GitHub access token. When empty, GH_TOKEN (then GITHUB_TOKEN) is used when set.")
 	// No pflag shorthand (shorthands are a single character), but
 	// "-to" still works: normalizeArgs in this package rewrites a
@@ -2050,7 +2127,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 
 	var migrateCmd = &cobra.Command{
 		Use:   "migrate [build-xml-path/rush-yml-path] [extension-aix-path]",
-		Short: "Migrates a legacy extension project to the AIXFY layout.",
+		Short: "Migrate a legacy extension project to the AIXFY layout.",
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -2091,8 +2168,8 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 			}
 		},
 	}
-	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders (pass --in-place=false for out-of-place)")
-	migrateCmd.PersistentFlags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
+	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Migrate in place, backing up old folders (pass --in-place=false to migrate into a new folder).")
+	migrateCmd.PersistentFlags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Override the minimum Android API level.")
 
 	var migrateRushCmd = &cobra.Command{
 		Use:   "rush [project-dir]",
@@ -2204,7 +2281,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	var jetifyYmlFlag string
 	var jetifyCmd = &cobra.Command{
 		Use:   "jetify",
-		Short: "Migrates support libraries in dependencies to AndroidX.",
+		Short: "Migrate support libraries in dependencies to AndroidX.",
 		// No positionals: jetify works on the current project, with
 		// flags only. NoArgs makes a stray argument a loud error
 		// instead of silently ignoring it.
@@ -2242,7 +2319,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	// as-is. See classes.go.
 	var classesCmd = &cobra.Command{
 		Use:   "classes <file> [filter]",
-		Short: "Lists the classes inside a jar, AAR or built .aix — the exact names a manifest may declare.",
+		Short: "List the classes inside a jar, AAR or built .aix — the exact names a manifest may declare.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 1 || len(args) > 2 {
 				return fmt.Errorf("want `aixfy classes <file> [filter]` — file is a .jar, .aar or .aix; filter is a case-insensitive substring")
@@ -2263,7 +2340,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	// See check.go.
 	var checkCmd = &cobra.Command{
 		Use:   "check [file.aix]",
-		Short: "Validates a built .aix the way the Designer would — descriptor, build info, classes, size — before you upload it.",
+		Short: "Validate a built .aix the way the Designer would — descriptor, build info, classes, size — before you upload it.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				return fmt.Errorf("want `aixfy check [file.aix]` — at most one .aix path; with no argument the .aix in out/ is checked")
@@ -2282,9 +2359,10 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	// Designer. See apk.go.
 	var apkBuildFlag bool
 	var apkOutputFlag string
+	var apkYmlFlag string
 	var apkCmd = &cobra.Command{
 		Use:   "apk [file.aix]",
-		Short: "Builds a signed test APK for the extension, so you can install it on a phone without opening the Designer.",
+		Short: "Build a signed test APK for the extension, so you can install it on a phone without opening the Designer.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				return fmt.Errorf("want `aixfy apk [file.aix]` — at most one .aix path; with no argument the .aix in out/ is packaged")
@@ -2300,7 +2378,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
-			if err := applyYmlFlag(fs, ymlFlag); err != nil {
+			if err := applyYmlFlag(fs, apkYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -2315,6 +2393,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 
 	apkCmd.Flags().BoolVar(&apkBuildFlag, "build", false, "Build the extension first, even when a .aix is already in out/.")
 	apkCmd.Flags().StringVarP(&apkOutputFlag, "output", "o", "", "Write the APK to this path instead of out/<project>-test.apk.")
+	apkCmd.Flags().StringVar(&apkYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml for the extension build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Size Command — breaks a built .aix down by group and
 	// biggest class, so the author can see where the bytes went
@@ -2323,7 +2402,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	// listed, largest first.
 	var sizeCmd = &cobra.Command{
 		Use:   "size [file.aix]",
-		Short: "Shows where a built .aix spends its bytes — groups and biggest classes against the 4 MB Designer limit.",
+		Short: "Show where a built .aix spends its bytes — groups and biggest classes against the 4 MB Designer limit.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				return fmt.Errorf("want `aixfy size [file.aix]` — at most one .aix path; with no argument the .aix in out/ is sized")
@@ -2342,7 +2421,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	var retraceMappingFlag string
 	var retraceCmd = &cobra.Command{
 		Use:   "retrace [trace-file] [--mapping file.mapping.txt]",
-		Short: "Maps an obfuscated stack trace back to the original class and method names, using the mapping a shrunk build saved next to the .aix.",
+		Short: "Map an obfuscated stack trace back to the original class and method names, using the mapping a shrunk build saved next to the .aix.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				return fmt.Errorf("want `aixfy retrace [trace-file]` — at most one stack-trace file; with no argument the trace is read from stdin (piped, not a terminal)")
@@ -2355,10 +2434,6 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
-				lgr.Err(err.Error())
-				os.Exit(1)
-			}
-			if err := applyYmlFlag(fs, ymlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -2378,7 +2453,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	// Read-only. See diff.go.
 	var diffCmd = &cobra.Command{
 		Use:   "diff <old.aix> <new.aix>",
-		Short: "Compares two built .aix files — components, blocks, classes, sizes — and prints a readable summary.",
+		Short: "Compare two built .aix files — components, blocks, classes, sizes — and prints a readable summary.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 2 {
 				return fmt.Errorf("want `aixfy diff <old.aix> <new.aix>` — exactly two .aix paths")
@@ -2395,7 +2470,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	var doctorYmlFlag string
 	var doctorCmd = &cobra.Command{
 		Use:   "doctor",
-		Short: "Checks your setup (JDK, jars, config, network) and reports problems with fixes.",
+		Short: "Check your setup (JDK, jars, config, network) and reports problems with fixes.",
 		// No positionals: doctor checks this machine and install.
 		// NoArgs makes a stray argument a loud error instead of
 		// silently ignoring it.
@@ -2430,7 +2505,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	var copyPrintFlag bool
 	var copyCmd = &cobra.Command{
 		Use:   "copy",
-		Short: "Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor.",
+		Short: "Copy a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor.",
 		// No positionals: the component comes from --component, never
 		// from an argument. Without this, `copy -c X` silently
 		// mis-parses (-c is the root's persistent --color flag, so X
@@ -2461,9 +2536,10 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	copyCmd.Flags().BoolVarP(&copyPrintFlag, "print", "p", false, "Print the blocks XML instead of copying it to the clipboard.")
 
 	// Add Command
+	var addYmlFlag string
 	var addCmd = &cobra.Command{
 		Use:   "add <ComponentName>",
-		Short: "Adds a new component to this project, in the same package and language as the existing one.",
+		Short: "Add a new component to this project, in the same package and language as the existing one.",
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
@@ -2475,10 +2551,16 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 				os.Exit(1)
 			}
 
+			if err := applyYmlFlag(fs, addYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			add := NewAddCommand(fs, lgr)
 			os.Exit(add.Run(args[0]))
 		},
 	}
+
+	addCmd.Flags().StringVar(&addYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Test Command
 	var testFilterFlag string
@@ -2486,7 +2568,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	var testYmlFlag string
 	var testCmd = &cobra.Command{
 		Use:   "test [filter]",
-		Short: "Runs the project's JUnit tests (test/*Test.java or *Test.kt; components may be Java, Kotlin or Xtend) on a plain JVM — no phone needed.",
+		Short: "Run the project's JUnit tests (test/*Test.java or *Test.kt; components may be Java, Kotlin or Xtend) on a plain JVM — no phone needed.",
 		Args:  cobra.MaximumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
@@ -2530,7 +2612,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	var ciYmlFlag string
 	var ciCmd = &cobra.Command{
 		Use:   "ci",
-		Short: "Generates a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
+		Short: "Generate a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
@@ -2559,7 +2641,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	// Version Command — prints the version, same string as --version/-V.
 	var versionCmd = &cobra.Command{
 		Use:   "version",
-		Short: "Prints the current version name.",
+		Short: "Print the version and exit.",
 		// No positionals: version prints and exits. NoArgs makes a
 		// stray argument a loud error instead of silently ignoring it.
 		Args: noPositionalArgs,
@@ -2742,6 +2824,77 @@ func pickMigrateTarget(cwd string, args []string) migrateTarget {
 	return migrateTarget{}
 }
 
+// The interactive menu box: every line the same visible width.
+// The old box padded with %-65s over strings that already
+// carried ANSI colour codes (counted as width) and emoji, so
+// the right border wandered line by line. menuBoxLine pads by
+// visible width — ANSI stripped, wide runes counted double —
+// to menuBoxInner, and the borders are built to match.
+const menuBoxInner = 51
+
+func menuBoxBorder(left, right string) string {
+	return "  " + left + strings.Repeat("─", menuBoxInner) + right
+}
+
+func menuBoxLine(content string) string {
+	// Plain over-wide content truncates; coloured content is
+	// the caller's to size (formatRow truncates its value),
+	// since cutting mid-escape would corrupt the colour.
+	if visibleWidth(content) > menuBoxInner-2 && !strings.Contains(content, "\x1b") {
+		content = truncateVisible(content, menuBoxInner-2)
+	}
+	return "  │ " + padVisible(content, menuBoxInner-2) + " │"
+}
+
+func padVisible(s string, width int) string {
+	if w := visibleWidth(s); w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+// visibleWidth is the terminal cell width of s: ANSI colour
+// escapes count nothing, emoji and other wide runes count two
+// cells, everything else one.
+func visibleWidth(s string) int {
+	w := 0
+	inEsc := false
+	for _, r := range s {
+		if inEsc {
+			if r == 'm' {
+				inEsc = false
+			}
+			continue
+		}
+		if r == '\x1b' {
+			inEsc = true
+			continue
+		}
+		if r >= 0x1100 && (r <= 0x115F || r >= 0x2E80) {
+			w += 2
+		} else {
+			w++
+		}
+	}
+	return w
+}
+
+// truncateVisible cuts plain text to width cells, ending with
+// an ellipsis when it had to cut.
+func truncateVisible(s string, width int) string {
+	if visibleWidth(s) <= width {
+		return s
+	}
+	out := ""
+	for _, r := range s {
+		if visibleWidth(out)+1 > width-1 {
+			break
+		}
+		out += string(r)
+	}
+	return out + "…"
+}
+
 func printLogo() {
 	line1 := color.New(color.FgCyan, color.Bold).Sprint(`    ___    _         __`)
 	line2 := color.New(color.FgCyan, color.Bold).Sprint(`   /   |  (_)  _  __/ /_  __`)
@@ -2893,15 +3046,14 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 	}
 
 	if cfg != nil {
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╭───────────────────────────────────────────────────╮"))
-		fmt.Printf("  │ %-65s │\n", color.New(color.FgCyan, color.Bold).Sprint("📂 Project Summary"))
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  │ ─────────────────────────────────────────────────── │"))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxBorder("╭", "╮")))
+		fmt.Println(menuBoxLine(color.New(color.FgCyan, color.Bold).Sprint("📂 Project Summary")))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxLine(strings.Repeat("─", menuBoxInner-2))))
 
 		formatRow := func(label, val string, colorFn func(string) string) {
 			lbl := "  • " + label + ": "
-			rem := 45 - len(lbl)
-			valPad := fmt.Sprintf("%-*s", rem, val)
-			fmt.Printf("  │ %s%s │\n", color.New(color.FgHiBlack).Sprint("│  ")+color.New(color.FgHiBlack).Sprint(lbl), colorFn(valPad))
+			val = truncateVisible(val, menuBoxInner-2-visibleWidth(lbl))
+			fmt.Println(menuBoxLine(color.New(color.FgHiBlack).Sprint(lbl) + colorFn(val)))
 		}
 
 		formatRow("Directory", filepath.Base(fs.Cwd), func(s string) string { return color.New(color.FgCyan, color.Bold).Sprint(s) })
@@ -2920,25 +3072,25 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			return color.RedString(s)
 		})
 
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╰───────────────────────────────────────────────────╯"))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxBorder("╰", "╯")))
 	} else if hasConfig {
 		// aixfy.yml exists but does not load: say so, with the
 		// error, instead of claiming this is not a project at
 		// all — the old box sent the user off to create a new
 		// project when the real problem was a typo in theirs.
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╭───────────────────────────────────────────────────╮"))
-		fmt.Printf("  │ %-65s │\n", color.New(color.FgRed, color.Bold).Sprint("⚠ aixfy.yml could not be loaded"))
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  │ ─────────────────────────────────────────────────── │"))
-		fmt.Printf("  │ %-65s │\n", color.New(color.FgHiBlack).Sprint("  Fix the file, then run aixfy again."))
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╰───────────────────────────────────────────────────╯"))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxBorder("╭", "╮")))
+		fmt.Println(menuBoxLine(color.New(color.FgRed, color.Bold).Sprint("⚠ aixfy.yml could not be loaded")))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxLine(strings.Repeat("─", menuBoxInner-2))))
+		fmt.Println(menuBoxLine(color.New(color.FgHiBlack).Sprint("  Fix the file, then run aixfy again.")))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxBorder("╰", "╯")))
 		lgr.Err(fmt.Sprintf("Invalid aixfy.yml: %v", cfgErr))
 	} else {
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╭───────────────────────────────────────────────────╮"))
-		fmt.Printf("  │ %-65s │\n", color.New(color.FgYellow, color.Bold).Sprint("💡 Getting Started"))
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  │ ─────────────────────────────────────────────────── │"))
-		fmt.Printf("  │ %-65s │\n", color.New(color.FgHiBlack).Sprint("  You are not currently in an AIXFY project folder."))
-		fmt.Printf("  │ %-65s │\n", color.New(color.FgHiBlack).Sprint("  Select 'Create new extension project' to begin!"))
-		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╰───────────────────────────────────────────────────╯"))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxBorder("╭", "╮")))
+		fmt.Println(menuBoxLine(color.New(color.FgYellow, color.Bold).Sprint("💡 Getting Started")))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxLine(strings.Repeat("─", menuBoxInner-2))))
+		fmt.Println(menuBoxLine(color.New(color.FgHiBlack).Sprint("  You are not currently in an AIXFY project folder.")))
+		fmt.Println(menuBoxLine(color.New(color.FgHiBlack).Sprint("  Select 'Create new extension project' to begin!")))
+		fmt.Println(color.New(color.FgHiBlack).Sprint(menuBoxBorder("╰", "╯")))
 	}
 	fmt.Println()
 

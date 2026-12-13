@@ -340,6 +340,14 @@ func runApkCommand(fs *services.FileService, lgr *services.Logger, lib *services
 	if len(args) == 1 {
 		opts.aixPath = args[0]
 	}
+	// --build with an explicit .aix used to be silently ignored
+	// (the explicit path returned before the build step): the
+	// user asked for a rebuild and packaged the stale file.
+	// The two asks contradict — name both ways out.
+	if opts.buildFirst && opts.aixPath != "" {
+		fmt.Fprintf(os.Stderr, "aixfy apk: --build cannot be combined with an explicit .aix path (%s) — drop --build to package that file, or drop the path to build first and package the result\n", opts.aixPath)
+		return 1
+	}
 	aixPath, err := resolveApkTarget(fs, lgr, lib, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy apk: %v\n", err)
@@ -405,7 +413,7 @@ func runApkCommand(fs *services.FileService, lgr *services.Logger, lib *services
 		return 1
 	}
 	fmt.Printf("Building test APK for %s (%d component%s) from %s\n", ext.label, len(ext.components), pluralS(len(ext.components)), aixPath)
-	if err := buildApk(fs, ext, tools, workDir, opts); err != nil {
+	if err := buildApk(fs, lgr, ext, tools, workDir, opts); err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy apk: %v\n", err)
 		return 1
 	}
@@ -1770,10 +1778,36 @@ func apkJavaArgs(tools *apkTools, workDir string, args ...string) []string {
 // Every step fails loudly with the step and the tool named;
 // nothing here ever claims an APK exists when one was not
 // produced.
-func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir string, opts apkOptions) error {
+// apkStepLog prints one line per build phase — step number,
+// name, elapsed so far — so a long APK build (aapt2, D8,
+// signing, verification: minutes on a phone) never sits silent
+// between "Building..." and the result. Shared by `aixfy apk`
+// and the hidden APK-packaging pipeline.
+type apkStepLog struct {
+	lgr   *services.Logger
+	start time.Time
+	n     int
+	total int
+}
+
+func newApkStepLog(lgr *services.Logger, total int) *apkStepLog {
+	if lgr == nil {
+		lgr = services.NewLogger()
+	}
+	return &apkStepLog{lgr: lgr, start: time.Now(), total: total}
+}
+
+func (s *apkStepLog) step(name string) {
+	s.n++
+	s.lgr.Info(fmt.Sprintf("[%d/%d] %s (%.1fs elapsed)", s.n, s.total, name, time.Since(s.start).Seconds()))
+}
+
+func buildApk(fs *services.FileService, lgr *services.Logger, ext *apkExt, tools *apkTools, workDir string, opts apkOptions) error {
+	steps := newApkStepLog(lgr, 9)
 	javaEnv := apkJavaEnv(tools, workDir)
 
 	// 1. Unpack the .aix.
+	steps.step("Unpacking the .aix")
 	extDir := filepath.Join(workDir, "ext")
 	if err := extractApkAix(ext, extDir); err != nil {
 		return err
@@ -1795,6 +1829,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	// support AARs (appcompat 1.0.0, constraintlayout 1.1.3,
 	// coordinatorlayout 1.0.0), whose resources the runtime
 	// jars' code reads through R fields no newer AAR declares.
+	steps.step("Preparing AARs")
 	aars, err := prepareApkAars(fs, ext, tools, extDir, workDir)
 	if err != nil {
 		return err
@@ -1802,6 +1837,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	// 4. Resources: the extension's own xmls + the two files
 	// MIT always writes, then one aapt2 compile per res dir.
 	resDir := filepath.Join(workDir, "res")
+	steps.step("Compiling resources with aapt2")
 	resZips, assetsDir, err := prepareApkResources(ext, tools, extDir, aars, resDir, workDir, javaEnv)
 	if err != nil {
 		return err
@@ -1812,6 +1848,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 		return fmt.Errorf("cannot write the test manifest %s: %v", manifestPath, err)
 	}
 	// 6. Compile the test screen.
+	steps.step("Compiling the test screen")
 	if err := compileApkScreen(ext, tools, screenJava, classesDir, aars, workDir, javaEnv); err != nil {
 		return err
 	}
@@ -1827,6 +1864,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	}
 	symbolsFile := filepath.Join(symbolsDir, "R.txt")
 	linkedApk := filepath.Join(workDir, "app.ap_")
+	steps.step("Linking resources with aapt2")
 	if err := linkApk(tools, manifestPath, resZips, assetsDir, linkedApk, workDir, genDir, symbolsFile, javaEnv); err != nil {
 		return err
 	}
@@ -1835,6 +1873,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	// (see generateApkLibraryRClasses), then compile every
 	// generated R class into the same classes dir the screen
 	// went to, so D8 dexes them with it.
+	steps.step("Generating R classes")
 	if err := generateApkLibraryRClasses(aars, ext.appPackage, filepath.Join(symbolsDir, "R.txt"), genDir); err != nil {
 		return err
 	}
@@ -1846,11 +1885,13 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	if err := os.MkdirAll(dexDir, 0755); err != nil {
 		return fmt.Errorf("cannot create dex dir %s: %v", dexDir, err)
 	}
+	steps.step("Dexing with D8")
 	if err := dexApk(ext, tools, classesDir, aars, dexDir, workDir, javaEnv); err != nil {
 		return err
 	}
 	// 10. Assemble, zipalign, sign.
 	unsignedApk := filepath.Join(workDir, "unsigned.apk")
+	steps.step("Assembling, aligning and signing")
 	if err := assembleApk(linkedApk, dexDir, ext, aars, unsignedApk); err != nil {
 		return err
 	}
@@ -1885,6 +1926,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	// 11. Verify the finished APK — and only then report
 	// success. A verification failure here means the file in
 	// out/ is not a shippable test APK, so it is removed again.
+	steps.step("Verifying the APK")
 	if err := verifyApk(ext, tools, aars, outPath, workDir, javaEnv); err != nil {
 		_ = os.Remove(outPath)
 		return err

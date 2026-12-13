@@ -1,9 +1,11 @@
 package commands
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -155,26 +157,54 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 		return builder.Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven, minSdk, kt, versionedAix, alphabetical)
 	}
 
+	// Register the stop signal BEFORE the first build: Ctrl+C
+	// during a rebuild used to kill the process outright (no
+	// clean exit, a child JVM possibly left behind) because
+	// the handler was only installed once watching started.
+	// The channel is buffered, so a signal that lands during a
+	// build is remembered and honoured as soon as the build
+	// returns — the build itself is not interrupted mid-write.
+	// SIGTERM is registered too, but it can never arrive on
+	// Windows — Go only delivers os.Interrupt (Ctrl+C /
+	// Ctrl+Break) there — so on Windows Ctrl+C is the only way
+	// to stop the watcher. Registering SIGTERM is harmless on
+	// Windows (Go ignores undeliverable signals), so no build
+	// tag is needed.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	// stopping latches: the signal is consumed once, but it
+	// is checked after every rebuild and catch-up round.
+	stopped := false
+	stopping := func() bool {
+		if stopped {
+			return true
+		}
+		select {
+		case <-stop:
+			stopped = true
+			return true
+		default:
+			return false
+		}
+	}
+	stopMessage := func() int {
+		lgr.Log("")
+		lgr.Log(color.CyanString("👋 Stopping watch mode."))
+		return 0
+	}
+
 	lgr.Log(color.CyanString("👀 Watch mode — rebuilding on every change. Stop with Ctrl+C."))
 	lgr.Log("")
 	code := rebuild()
+	if stopping() {
+		return stopMessage()
+	}
 	if code == 0 {
 		lgr.Log(color.GreenString("  ✓ Watching for changes..."))
 	} else {
 		lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
 	}
-
-	// Stop cleanly on Ctrl+C (os.Interrupt). SIGTERM is
-	// registered too, but it can never arrive on Windows — Go
-	// only delivers os.Interrupt (Ctrl+C / Ctrl+Break) there —
-	// so on Windows Ctrl+C is the only way to stop the watcher.
-	// Registering SIGTERM is harmless on Windows (Go ignores
-	// undeliverable signals), so no build tag is needed; the
-	// comment used to promise "Ctrl+C / SIGTERM" on every OS,
-	// which overstated what Windows can deliver.
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(stop)
 
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -183,9 +213,7 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 	for {
 		select {
 		case <-stop:
-			lgr.Log("")
-			lgr.Log(color.CyanString("👋 Stopping watch mode."))
-			return 0
+			return stopMessage()
 		case <-ticker.C:
 			cur := snapshotProject(fs)
 			if snapshotsEqual(prev, cur) {
@@ -209,15 +237,26 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 
 			lgr.Log("")
 			lgr.Log(color.CyanString("🔄 Change detected:"))
-			for _, f := range changed {
+			sort.Strings(changed)
+			shown := changed
+			if len(shown) > 20 {
+				shown = shown[:20]
+			}
+			for _, f := range shown {
 				rel, err := filepath.Rel(fs.Cwd, f)
 				if err != nil {
 					rel = f
 				}
 				lgr.Log("   " + rel)
 			}
+			if len(changed) > len(shown) {
+				lgr.Log(fmt.Sprintf("   … and %d more", len(changed)-len(shown)))
+			}
 			lgr.Log("")
 			code = rebuild()
+			if stopping() {
+				return stopMessage()
+			}
 			if code == 0 {
 				lgr.Log(color.GreenString("  ✓ Watching for changes..."))
 			} else {
@@ -226,7 +265,10 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 			// Rebuilds write build output; re-snapshot so our own output
 			// is never mistaken for a source change — but only after
 			// checking whether the sources moved during the build.
-			prev = rebuildUntilStable(beforeRebuild, rebuild, func() map[string]fileState { return snapshotProject(fs) }, lgr)
+			prev = rebuildUntilStableStop(beforeRebuild, rebuild, func() map[string]fileState { return snapshotProject(fs) }, lgr, stopping)
+			if stopping() {
+				return stopMessage()
+			}
 		}
 	}
 }
@@ -238,7 +280,17 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 // ever building); looping until the sources stop moving closes
 // that hole.
 func rebuildUntilStable(beforeRebuild map[string]fileState, rebuild func() int, snapshot func() map[string]fileState, lgr *services.Logger) map[string]fileState {
+	return rebuildUntilStableStop(beforeRebuild, rebuild, snapshot, lgr, nil)
+}
+
+// rebuildUntilStableStop is rebuildUntilStable honouring a stop
+// request between catch-up rebuilds: Ctrl+C during a rebuild
+// must not be answered with another rebuild.
+func rebuildUntilStableStop(beforeRebuild map[string]fileState, rebuild func() int, snapshot func() map[string]fileState, lgr *services.Logger, stopping func() bool) map[string]fileState {
 	for {
+		if stopping != nil && stopping() {
+			return snapshot()
+		}
 		after := snapshot()
 		if snapshotsEqual(beforeRebuild, after) {
 			return after

@@ -1654,9 +1654,11 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	defer os.RemoveAll(workDir)
 	javaEnv := apkJavaEnv(tools, workDir)
 	fmt.Printf("Building Aixfy APK for %s (versionCode %d, versionName %s)\n", template.manifest.pkg, template.versionCode, template.versionName)
+	steps := newApkStepLog(services.NewLogger(), 6)
 
 	// 1. The CLI itself, built for Android arm64.
 	soPath := filepath.Join(workDir, "jni", "arm64-v8a", "libaixfy.so")
+	steps.step("Building the CLI for Android arm64")
 	if err := buildPackageApkGoBinary(soPath); err != nil {
 		return "", err
 	}
@@ -1686,6 +1688,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	// 2. Resources: aapt2 compile (when the shell has res/),
 	// then aapt2 link, which writes the app's R.java and the
 	// linked package.
+	steps.step("Compiling and linking resources with aapt2")
 	var resZips []string
 	if template.resDir != "" {
 		resZip := filepath.Join(workDir, "res.zip")
@@ -1773,6 +1776,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", fmt.Errorf("no shell Java found under %s — the minSdk API check scanned nothing", template.dir)
 	}
 
+	steps.step("Compiling the shell Java")
 	javacArgs := []string{"-encoding", "UTF-8", "-cp", tools.androidJar, "-d", classesDir}
 	javacArgs = append(javacArgs, template.javaFiles...)
 	javacArgs = append(javacArgs, rJava...)
@@ -1810,6 +1814,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		"--min-api", strconv.Itoa(template.manifest.minSdk),
 	)
 	d8Args = append(d8Args, classFiles...)
+	steps.step("Dexing with D8")
 	if err := runTool(tools.java, d8Args, javaEnv); err != nil {
 		return "", fmt.Errorf("D8 failed while dexing the shell app: %v", err)
 	}
@@ -1854,6 +1859,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		name: packageApkIdentityAsset,
 		data: []byte(contentIdentity),
 	})
+	steps.step("Assembling, aligning and signing")
 	if err := assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path, assets, unsignedApk); err != nil {
 		return "", err
 	}
@@ -1903,6 +1909,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	// 6. Verify the finished APK — and only then report
 	// success. A verification failure here means the file in
 	// out/ is not shippable, so it is removed again.
+	steps.step("Verifying the APK")
 	if err := verifyPackageApk(tools, template.manifest, template.versionCode, outPath, workDir, javaEnv, contentIdentity); err != nil {
 		_ = os.Remove(outPath)
 		return "", err
