@@ -324,12 +324,16 @@ func TestDownloadFileRemovesPartialOnTruncation(t *testing.T) {
 // F7 (2026-11-24): archive downloads must not share the 30s API
 // timeout. The tools zip is ~350 MB — with the API client's 30s
 // total timeout the upgrade timed out on every normal connection
-// and could never fetch the tools at all. Downloads go through a
-// long-timeout client instead.
+// and could never fetch the tools at all. The download client
+// now has NO total timeout at all (even the old 30-minute cap
+// killed a slow-but-moving archive): connect/header timeouts
+// plus the no-byte stall watchdog bound it instead.
 func TestDownloadFileUsesLongTimeoutClient(t *testing.T) {
-	// Pin the value: a future change back to seconds breaks this.
-	if httpDownloadClient.Timeout < 10*time.Minute {
-		t.Fatalf("httpDownloadClient timeout is %v, want at least 10m (a ~350 MB tools archive cannot download in seconds)", httpDownloadClient.Timeout)
+	if httpDownloadClient.Timeout != 0 {
+		t.Fatalf("httpDownloadClient timeout is %v, want 0 (no total-request cap; stall watchdog bounds silence)", httpDownloadClient.Timeout)
+	}
+	if upgradeDownloadStallTimeout <= 0 {
+		t.Fatalf("upgradeDownloadStallTimeout is %v, want a positive stall bound", upgradeDownloadStallTimeout)
 	}
 	// Prove the wiring: a server that stalls 100ms before the body
 	// must FAIL when the download client is swapped for a 1ms one

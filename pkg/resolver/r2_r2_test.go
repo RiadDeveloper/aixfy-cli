@@ -32,11 +32,10 @@ func TestR2R2_RevisionParentResolves(t *testing.T) {
 	t.Fatalf("parent-managed lib did not resolve, got %+v", arts)
 }
 
-// The relative-path parent lookup must compare against the
-// INTERPOLATED parent coordinates: a parent pom.xml sitting next to
-// the child (../pom.xml) names the literal version, and the raw
-// ${revision} comparison rejects it.
-func TestR2R2_RevisionParentViaRelativePath(t *testing.T) {
+// A parent that exists ONLY as ../pom.xml next to the child in
+// the local store does not resolve: relativePath is not honoured
+// for store-cached remote POMs, interpolated coordinates or not.
+func TestR2R2_RevisionParentViaRelativePathIgnored(t *testing.T) {
 	dir := t.TempDir()
 	local := NewLocalRepository(dir, "local")
 	writeFixPom(t, local, "com.example:lib:2.0", pomDoc("com.example", "lib", "2.0", ""))
@@ -44,8 +43,6 @@ func TestR2R2_RevisionParentViaRelativePath(t *testing.T) {
 		`<parent><groupId>com.example</groupId><artifactId>parent</artifactId><version>${revision}</version></parent>`+
 			`<properties><revision>1.0</revision></properties>`+
 			`<dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId></dependency></dependencies>`))
-	// The parent POM exists ONLY as ../pom.xml next to the child in
-	// the local store — no com.example:parent:1.0 in the repo.
 	relParent := pomDoc("com.example", "parent", "1.0",
 		`<dependencyManagement><dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>2.0</version></dependency></dependencies></dependencyManagement>`)
 	relPath := filepath.Join(dir, "com", "example", "child", "pom.xml")
@@ -53,16 +50,9 @@ func TestR2R2_RevisionParentViaRelativePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
-	arts, err := ar.ResolveArtifact("com.example:child:1.0", ScopeCompile, nil)
-	if err != nil {
-		t.Fatalf("resolve with ${revision} parent via relativePath failed: %v", err)
+	if _, err := ar.ResolveArtifact("com.example:child:1.0", ScopeCompile, nil); err == nil {
+		t.Fatal("parent existing only via relativePath must not resolve")
 	}
-	for _, a := range arts {
-		if a.Coordinate == "com.example:lib:2.0" {
-			return
-		}
-	}
-	t.Fatalf("parent-managed lib did not resolve via relativePath, got %+v", arts)
 }
 
 func TestR2R2_RevisionRelocationResolves(t *testing.T) {

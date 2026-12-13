@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -885,14 +886,20 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		res.IgnoreMissingSourcesMarkers = force
 		defer res.CloseHttpConn()
 
-		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil, opts.NoSources, false)
+		// Dev/tool dependencies never fetch -sources.jars:
+		// sources feed only the editor's source attachment for
+		// PROJECT dependencies, and the dev boxes (Kotlin
+		// compiler, R8, Xtend closure) are build machinery
+		// whose sources nobody attaches. Fetching them was
+		// pure download weight on every fresh sync.
+		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil, true, false)
 		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync provided dev deps: %v", err))
 			return 1
 		}
 
-		toolsSynced, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil, opts.NoSources, false)
+		toolsSynced, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil, true, false)
 		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync build tool deps: %v", err))
@@ -1721,7 +1728,15 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 	// the result to every entry that shares it.
 	if !noSources {
 		byCoord := make(map[string][]int)
+		bundledSkipped := make(map[string]bool)
 		for i := range parsed {
+			// Bundled artifacts never fetch sources, on the
+			// Gradle path exactly as on the Maven path (see
+			// resolver.IsBundledArtifact).
+			if parsed[i].needsSrc && srcRes.IsBundledArtifact(parsed[i].art) {
+				bundledSkipped[parsed[i].art.Coordinate] = true
+				continue
+			}
 			// A sources jar already recorded as absent is not
 			// counted among the jars to fetch: the totals line
 			// must promise only files that can arrive, and the
@@ -1752,10 +1767,13 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 			// Sources jars recorded as absent are neither cached
 			// nor to fetch: name them, so the cached count stays
 			// honest instead of absorbing them.
-			knownMissing := len(needSrcCoords) - len(byCoord)
+			knownMissing := len(needSrcCoords) - len(byCoord) - len(bundledSkipped)
 			totals := fmt.Sprintf("%d artifacts: %d sources cached, %d to fetch", total, total-len(needSrcCoords), len(byCoord))
 			if knownMissing > 0 {
 				totals += fmt.Sprintf(", %d known absent", knownMissing)
+			}
+			if len(bundledSkipped) > 0 {
+				totals += fmt.Sprintf(", %d bundled (sources skipped)", len(bundledSkipped))
 			}
 			lgr.Info(totals)
 
@@ -2093,17 +2111,14 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 	}
 	resolveTrk.finish()
 
-	if len(all) > 0 {
-		if err := dc.downloadArtifactsParallel(res, all, noSources); err != nil {
-			return nil, err
-		}
-	}
-	// Collapse to one version per artifact before anything is stored:
-	// the resolver returns every version any branch declared, and the
-	// App Inventor build server then picks one by hash-order lottery.
-	// Roots are the coordinates this sync was asked for. Downloads of
-	// losing versions above are wasted but harmless — they land in the
-	// local Maven cache, never in the box or the .aix.
+	// Collapse to one version per artifact BEFORE downloading:
+	// the resolver returns every version any branch declared, and
+	// the App Inventor build server then picks one by hash-order
+	// lottery. The old order downloaded every losing version (and
+	// its -sources.jar) first and collapsed after — pure wasted
+	// bandwidth on a slow link, for files that land in the local
+	// cache and are never used. Roots are the coordinates this
+	// sync was asked for.
 	if len(all) > 0 {
 		var roots []string
 		for _, cList := range coords {
@@ -2116,6 +2131,11 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 		all = make(map[string]resolver.Artifact, len(flat))
 		for _, art := range resolver.DeduplicateVersions(flat, roots, coords[resolver.ScopeCompile]) {
 			all[art.Coordinate] = art
+		}
+	}
+	if len(all) > 0 {
+		if err := dc.downloadArtifactsParallel(res, all, noSources); err != nil {
+			return nil, err
 		}
 	}
 	if len(all) > 0 && !deferPut {
@@ -2147,8 +2167,9 @@ func wireResolverWarn(res *resolver.ArtifactResolver, lgr *services.Logger) {
 // how many are already cached, how many still need downloading —
 // then a live per-file summary while the downloads run (see
 // downloadTracker). Sources jars are best-effort editor extras,
-// exactly as before: a missing sources jar is swallowed, and
-// sources are not counted in the totals.
+// exactly as before: a missing sources jar is swallowed — but
+// they ARE counted in the totals, separately, so the line
+// never promises less network work than the sync will do.
 //
 // A failed download does not abort the others: every file is
 // attempted, then the error lists every coordinate that failed.
@@ -2172,7 +2193,45 @@ func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver,
 		}
 	}
 	toDownload := len(list) - cached
-	dc.lgr.Info(fmt.Sprintf("%d artifact%s: %d cached, %d to download", len(list), plural(len(list)), cached, toDownload))
+	totals := fmt.Sprintf("%d artifact%s: %d cached, %d to download", len(list), plural(len(list)), cached, toDownload)
+	if !noSources {
+		// Sources jars are downloads too: the totals used to
+		// hide them entirely, so a sync promising "0 to
+		// download" still fetched (or 404-probed) a
+		// -sources.jar per artifact. Count them separately —
+		// cached (with the size already on disk; a to-fetch
+		// jar's size is unknowable before the fetch), to
+		// fetch, known absent, and bundled-skipped — so the
+		// line promises exactly the network work ahead.
+		srcCached, srcToFetch, srcKnownMissing, srcBundled := 0, 0, 0, 0
+		var srcCachedBytes int64
+		for _, art := range list {
+			if art.Packaging == "pom" {
+				continue
+			}
+			switch {
+			case res.IsSourcesCached(art):
+				srcCached++
+				if fi, err := os.Stat(art.SourcesJar); err == nil {
+					srcCachedBytes += fi.Size()
+				}
+			case res.IsBundledArtifact(art):
+				srcBundled++
+			case res.SourcesJarKnownMissing(art):
+				srcKnownMissing++
+			default:
+				srcToFetch++
+			}
+		}
+		totals += fmt.Sprintf("; sources: %d cached (%s), %d to fetch", srcCached, formatBytes(srcCachedBytes), srcToFetch)
+		if srcKnownMissing > 0 {
+			totals += fmt.Sprintf(", %d known absent", srcKnownMissing)
+		}
+		if srcBundled > 0 {
+			totals += fmt.Sprintf(", %d bundled (sources skipped)", srcBundled)
+		}
+	}
+	dc.lgr.Info(totals)
 
 	// The tracker counts the files that will actually download,
 	// not the resolved list: cached artifacts never report
@@ -2215,7 +2274,7 @@ func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver,
 				// Download sources as well — unless --no-sources
 				// asked to skip them (they only feed the editor's
 				// source attachment; the build never needs them).
-				if !noSources {
+				if !noSources && art.Packaging != "pom" {
 					if srcPath, err := res.DownloadSourcesJar(art); err == nil && srcPath != "" {
 						art.SourcesJar = srcPath
 					} else if err != nil && resolver.IsDownloadStall(err) {
@@ -3493,24 +3552,62 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 }
 
 // gradleRepositoriesBlock renders the repositories block of the
-// generated Gradle resolver build script. Google's Maven Central mirror
-// is FIRST: Central rate-limits the shared GitHub-runner egress IP
-// (HTTP 429), and Gradle retries a rate-limited repo with long backoffs
-// before falling through, so a Central-first order hung the CI AAR
-// repackaging step for 23+ minutes and hit the 30-minute job timeout.
-// The mirror serves the same Central content; Gradle falls through to
-// mavenCentral() on a 404, so nothing is lost if the mirror lacks an
-// artifact.
-func gradleRepositoriesBlock(customRepos []string) string {
+// generated Gradle resolver build script, in the same priority
+// order the Maven path resolves in:
+//
+//  1. the bundled Xtend runtime (compilers/xtend-runtime) as a
+//     local Maven repository, when it exists — the Maven path
+//     serves the bundled closure before any remote, and the
+//     Gradle path used to re-download it from Central on every
+//     fresh install, defeating the bundle;
+//  2. the project's custom repositories — they used to come
+//     LAST, shadowed by every public repo, while the Maven
+//     path puts them first, so the same aixfy.yml resolved
+//     different bytes depending on the resolver;
+//  3. Google's Maven Central mirror, then mavenCentral() and
+//     google(): the mirror is first among the publics because
+//     Central rate-limits the shared GitHub-runner egress IP
+//     (HTTP 429), and Gradle retries a rate-limited repo with
+//     long backoffs before falling through, which hung the CI
+//     AAR repackaging step for 23+ minutes and hit the
+//     30-minute job timeout. The mirror serves the same
+//     Central content; Gradle falls through on a 404, so
+//     nothing is lost if the mirror lacks an artifact;
+//  4. mavenLocal() LAST, deliberately: ~/.m2 is a fallback for
+//     artifacts installed locally by hand, never a shadow over
+//     the published ones — a stale hand-installed jar there
+//     must not silently win over the repository version. (The
+//     Maven path has no mavenLocal at all; its local store is
+//     checked separately, before the remotes.)
+func gradleRepositoriesBlock(customRepos []string, bundledDir string) string {
 	var b strings.Builder
+	if bundledDir != "" {
+		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(fileRepoURL(bundledDir))))
+	}
+	for _, r := range customRepos {
+		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(r)))
+	}
 	b.WriteString("\tmaven { url = \"https://maven-central.storage-download.googleapis.com/maven2\" }\n")
 	b.WriteString("\tmavenCentral()\n")
 	b.WriteString("\tgoogle()\n")
 	b.WriteString("\tmavenLocal()\n")
-	for _, r := range customRepos {
-		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(r)))
-	}
 	return b.String()
+}
+
+// fileRepoURL renders a local directory as a file:// repository
+// URL for the Gradle script: forward slashes on every OS, a
+// leading slash for a Windows drive path (file:///C:/...), and
+// percent-encoding for spaces and other URL-unsafe characters
+// in the install path.
+func fileRepoURL(dir string) string {
+	// Backslashes become slashes unconditionally: on Windows
+	// filepath.ToSlash does it, and a Windows-shaped path must
+	// render the same file URL on every OS.
+	slash := strings.ReplaceAll(filepath.ToSlash(dir), "\\", "/")
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return (&url.URL{Scheme: "file", Path: slash}).String()
 }
 
 // groovyDoubleQuoted renders s as a Groovy double-quoted string
@@ -4031,7 +4128,8 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 		return err
 	}
 
-	reposBlock := gradleRepositoriesBlock(cfg.Repositories)
+	bundledDir, _ := dc.fs.ResolveLibPath("compilers", "xtend-runtime")
+	reposBlock := gradleRepositoriesBlock(cfg.Repositories, bundledDir)
 
 	excludesBlock, err := gradleExcludeRules(cfg.Excludes)
 	if err != nil {

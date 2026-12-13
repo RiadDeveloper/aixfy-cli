@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -115,6 +115,12 @@ func (b *CacheBox) load() error {
 		return nil
 	}
 
+	// A file holding JSON null unmarshals to a nil map with no
+	// error; the next Put then panicked assigning into it.
+	// Normalise like readBoxFileUnlocked already does.
+	if data == nil {
+		data = make(map[string]Artifact)
+	}
 	b.data = data
 	return nil
 }
@@ -138,28 +144,42 @@ func (b *CacheBox) lockPath() string {
 // requirement — and saveMerged goes further, re-reading the file
 // under the lock so a concurrent Put/PutAll is merged rather than
 // lost (see there).
+// cacheLockCounter makes every acquireLock ownership token
+// unique within the process: the PID alone cannot tell two
+// handles in one process apart, so one handle's release used
+// to delete the other's lock.
+var cacheLockCounter atomic.Uint64
+
 func (b *CacheBox) acquireLock() (release func()) {
 	release = func() {}
 	deadline := time.Now().Add(10 * time.Second)
-	ownPID := strconv.Itoa(os.Getpid())
+	// Ownership token, not just the PID: release removes the
+	// lock only while it still carries THIS token, so a holder
+	// whose lock was stolen as stale cannot delete the new
+	// holder's lock on the way out.
+	token := fmt.Sprintf("%d-%d-%d", os.Getpid(), time.Now().UnixNano(), cacheLockCounter.Add(1))
 	for {
 		f, err := os.OpenFile(b.lockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err == nil {
-			fmt.Fprintf(f, "%s", ownPID)
+			fmt.Fprintf(f, "%s", token)
 			f.Close()
-			// Only remove the lock if it is still ours: a slow
-			// holder whose lock was stolen as stale must not
-			// delete the new holder's lock on release, or two
-			// writers proceed at once. The lock file carries
-			// the holder's PID, written at acquire time.
 			return func() {
-				if data, err := os.ReadFile(b.lockPath()); err == nil && strings.TrimSpace(string(data)) == ownPID {
+				if data, err := os.ReadFile(b.lockPath()); err == nil && strings.TrimSpace(string(data)) == token {
 					os.Remove(b.lockPath())
 				}
 			}
 		}
 		if fi, err := os.Stat(b.lockPath()); err == nil && time.Since(fi.ModTime()) > 30*time.Second {
-			os.Remove(b.lockPath())
+			// Steal by rename, not remove: two stealers racing
+			// a plain Remove could both proceed (one removes
+			// the stale lock, the other removes the winner's
+			// fresh lock). Rename is atomic -- exactly one
+			// stealer moves the stale file aside; the loser
+			// finds it gone and loops back to waiting.
+			stalePath := b.lockPath() + ".stale." + token
+			if err := os.Rename(b.lockPath(), stalePath); err == nil {
+				os.Remove(stalePath)
+			}
 			continue
 		}
 		if time.Now().After(deadline) {
@@ -217,6 +237,9 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 	release := b.acquireLock()
 	defer release()
 	data := b.data
+	if data == nil {
+		data = make(map[string]Artifact)
+	}
 	// R2-R7: a merged save ALWAYS merges against the on-disk
 	// file — not only when this handle has dirty/deleted keys.
 	// The old condition skipped the merge when nothing was

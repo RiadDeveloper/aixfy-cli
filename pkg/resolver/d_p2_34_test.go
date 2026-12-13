@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-// D-P2-34: resolveParentPom treated an absolute <relativePath>
-// as relative — filepath.Join(dir, "/abs/pom.xml") concatenates
-// instead of discarding the dir, so the parent was never found
-// at its real location and resolution fell back to the (empty)
-// repositories. An absolute path must be used as-is, whether it
-// names the pom file or the directory holding it.
+// A remote/store POM's <relativePath> — relative or absolute,
+// naming the pom file or its directory — is never honoured:
+// the parent resolves through the repositories only, so a POM
+// cannot point the resolver at an arbitrary local file and
+// have it trusted as the parent. With no repository parent,
+// resolution fails naming the parent coordinate.
 
-func TestParentAbsoluteRelativePathUsed(t *testing.T) {
+func TestParentAbsoluteRelativePathIgnored(t *testing.T) {
 	dir := t.TempDir()
 	local := NewLocalRepository(dir, "local")
 	// The parent POM lives outside the child directory and
@@ -31,24 +31,17 @@ func TestParentAbsoluteRelativePathUsed(t *testing.T) {
 	writeFixPom(t, local, "com.example:app:1.0", childPom)
 	writeFixPom(t, local, "com.example:lib:1.5.0", pomDoc("com.example", "lib", "1.5.0", ""))
 	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
-	arts, err := ar.ResolveArtifact("com.example:app:1.0", ScopeCompile, nil)
-	if err != nil {
-		t.Fatalf("absolute relativePath parent must resolve: %v", err)
-	}
-	var coords []string
-	for _, a := range arts {
-		coords = append(coords, a.Coordinate)
-	}
-	if len(coords) != 2 || coords[1] != "com.example:lib:1.5.0" {
-		t.Fatalf("expected app + lib (version from the absolute-path parent's property), got %v", coords)
+	_, err := ar.ResolveArtifact("com.example:app:1.0", ScopeCompile, nil)
+	if err == nil {
+		t.Fatal("absolute relativePath parent must NOT resolve: the parent is not in any repository")
 	}
 }
 
-func TestParentAbsoluteRelativePathDirectory(t *testing.T) {
+func TestParentAbsoluteRelativePathDirectoryIgnored(t *testing.T) {
 	dir := t.TempDir()
 	local := NewLocalRepository(dir, "local")
 	// Same, but the absolute relativePath names the directory
-	// holding pom.xml — Maven accepts that too.
+	// holding pom.xml.
 	parentDir := filepath.Join(dir, "elsewhere")
 	if err := os.MkdirAll(parentDir, 0755); err != nil {
 		t.Fatal(err)
@@ -61,11 +54,7 @@ func TestParentAbsoluteRelativePathDirectory(t *testing.T) {
 	writeFixPom(t, local, "com.example:app:1.0", childPom)
 	writeFixPom(t, local, "com.example:lib:1.5.0", pomDoc("com.example", "lib", "1.5.0", ""))
 	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
-	arts, err := ar.ResolveArtifact("com.example:app:1.0", ScopeCompile, nil)
-	if err != nil {
-		t.Fatalf("absolute relativePath directory must resolve: %v", err)
-	}
-	if len(arts) != 2 || arts[1].Coordinate != "com.example:lib:1.5.0" {
-		t.Fatalf("expected app + lib:1.5.0, got %v", arts)
+	if _, err := ar.ResolveArtifact("com.example:app:1.0", ScopeCompile, nil); err == nil {
+		t.Fatal("absolute relativePath directory must NOT resolve: the parent is not in any repository")
 	}
 }

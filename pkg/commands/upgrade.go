@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"aixfy/pkg/jarsecurity"
@@ -32,11 +34,31 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 // httpDownloadClient is used for the large archive downloads (binary
 // zip, tools zip). The 30s API timeout is right for a small JSON
 // response but far too short for a ~350 MB tools archive on a normal
-// connection — with it, the upgrade could never fetch the tools at
-// all (it timed out after 30s every time). 30 minutes covers the
-// tools archive down to ~200 KB/s; a hung connection still fails
-// instead of blocking forever.
-var httpDownloadClient = &http.Client{Timeout: 30 * time.Minute}
+// connection. There is no total-request timeout either: the old
+// 30-minute cap still killed a slow-but-moving archive (a ~350 MB
+// tools zip under ~200 KB/s). What is bounded is a connection
+// that never starts (dial / TLS / response headers, below) and a
+// body that stops delivering (the no-byte stall watchdog in
+// downloadFile, with one bounded retry).
+var httpDownloadClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		IdleConnTimeout:       90 * time.Second,
+	},
+}
+
+// upgradeDownloadStallTimeout bounds how long an archive download
+// may go without receiving any bytes before the watchdog aborts
+// it and downloadFile retries once. A var, not a const, so tests
+// can lower it.
+var upgradeDownloadStallTimeout = 60 * time.Second
 
 // upgradeRepo is the GitHub repo `aixfy upgrade` reads releases from:
 // RiadDeveloper/aixfy-cli, the release-files repo — every release is
@@ -542,6 +564,29 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		return 1
 	}
 
+	// Signed-era gate: when the installed tree carries a signed
+	// tools manifest, a release shipping no manifest — or a
+	// manifest with no signature — would silently strip the
+	// layer-1 jar enforcement the install currently has. That
+	// is a downgrade of the trust posture, so it needs the
+	// same explicit --force an unverified checksum does. (The
+	// version is frozen at 1.0.0 across replace releases, so
+	// the installed signature, not the version number, is what
+	// marks the signed era.)
+	if _, err := os.Stat(filepath.Join(installLibRoot(u.fs), installedToolsManifestSigFile)); err == nil {
+		if manifestURL == "" || manifestSigURL == "" {
+			missing := manifestName
+			if manifestURL != "" {
+				missing = manifestName + ".sig"
+			}
+			if !force {
+				u.lgr.Err(fmt.Sprintf("This release ships no %s, but the installed tree is signed — refusing to strip jar-security enforcement. Re-run with --force to install it anyway.", missing))
+				return 1
+			}
+			u.lgr.Warn(fmt.Sprintf("This release ships no %s — installing over a signed tree because --force was given; jar-security enforcement will be reduced.", missing))
+		}
+	}
+
 	u.lgr.Info(fmt.Sprintf("Downloading %s...", archiveName))
 	tempDir := filepath.Join(u.fs.AIXFYHomeDir, "temp")
 	if err := os.MkdirAll(tempDir, 0755); err != nil {
@@ -612,7 +657,19 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 			libRoot = installLibRoot(u.fs)
 		}
 	}
-	toolsBackupDir := filepath.Join(tempDir, "tools-backup")
+	// Unique backup dir per run: the fixed name meant a backup
+	// left by a crashed upgrade sat in temp/ indefinitely and a
+	// later rollback could restore those stale files over the
+	// current tree. MkdirTemp makes the name unguessable and
+	// collision-free; the defer cleans it on every path (the
+	// explicit RemoveAll calls below stay as early cleanup).
+	toolsBackupDir, err := os.MkdirTemp(tempDir, "tools-backup-*")
+	if err != nil {
+		u.lgr.Err(fmt.Sprintf("Failed to create tools backup dir: %v", err))
+		os.Remove(archivePath)
+		return 1
+	}
+	defer os.RemoveAll(toolsBackupDir)
 	var toolChanges *toolChangeSet
 	var appliedTools []string
 	if manifestURL == "" {
@@ -923,10 +980,30 @@ func (u *UpgradeCommand) getWithTokenClient(url, token string, client *http.Clie
 	return client.Do(req)
 }
 
+// downloadFile downloads one archive with a no-byte stall
+// watchdog and one bounded retry: a stalled or truncated
+// transfer is retried once from scratch, and a second failure
+// surfaces loudly. Bytes flowing steadily never trip the
+// watchdog, however slow the link.
 func (u *UpgradeCommand) downloadFile(url string, dest string, token string) error {
-	// Large archives (the tools zip is ~350 MB) download through the
-	// long-timeout client: the 30s API client cannot fetch them on a
-	// normal connection (see httpDownloadClient).
+	var lastErr error
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := u.downloadFileOnce(url, dest, token)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt == 1 && u.lgr != nil {
+			u.lgr.Warn(fmt.Sprintf("Download of %s failed (%v) — retrying once.", filepath.Base(dest), err))
+		}
+	}
+	return lastErr
+}
+
+func (u *UpgradeCommand) downloadFileOnce(url string, dest string, token string) error {
+	// Large archives (the tools zip is ~350 MB) download through
+	// the download client: the 30s API client cannot fetch them
+	// on a normal connection (see httpDownloadClient).
 	resp, err := u.getWithTokenClient(url, token, httpDownloadClient)
 	if err != nil {
 		return err
@@ -963,7 +1040,40 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 	// live line, and no finish line prints.
 	name := filepath.Base(dest)
 	progress := newUpgradeDownloadProgress(u.lgr, name, resp.ContentLength)
-	body := io.Reader(resp.Body)
+	// Stall watchdog: track the last byte's arrival and close
+	// the body when it is older than the stall timeout — the
+	// close unblocks the copy, and the error names the stall
+	// instead of hanging on a silent connection.
+	stall := &stallWatchReader{r: resp.Body}
+	stall.lastByteNano.Store(time.Now().UnixNano())
+	stallTimeout := upgradeDownloadStallTimeout
+	done := make(chan struct{})
+	defer close(done)
+	var stallFired atomic.Bool
+	go func() {
+		interval := stallTimeout / 4
+		if interval > time.Second {
+			interval = time.Second
+		}
+		if interval < 10*time.Millisecond {
+			interval = 10 * time.Millisecond
+		}
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, stall.lastByteNano.Load())) > stallTimeout {
+					stallFired.Store(true)
+					resp.Body.Close()
+					return
+				}
+			}
+		}
+	}()
+	body := io.Reader(stall)
 	if progress != nil {
 		body = progress.reader(body)
 	}
@@ -977,6 +1087,9 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 	// instead of filling the disk first.
 	n, err := io.Copy(out, io.LimitReader(body, maxArchiveDownloadBytes+1))
 	if err != nil {
+		if stallFired.Load() {
+			return fmt.Errorf("download stalled: %s — no bytes received for %s (%s received)", name, stallTimeout, formatBytes(n))
+		}
 		return err
 	}
 	if n > maxArchiveDownloadBytes {
@@ -990,6 +1103,21 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 	}
 	failed = false
 	return nil
+}
+
+// stallWatchReader records when the last byte arrived, for the
+// downloadFile stall watchdog.
+type stallWatchReader struct {
+	r            io.Reader
+	lastByteNano atomic.Int64
+}
+
+func (s *stallWatchReader) Read(b []byte) (int, error) {
+	n, err := s.r.Read(b)
+	if n > 0 {
+		s.lastByteNano.Store(time.Now().UnixNano())
+	}
+	return n, err
 }
 
 // upgradeDownloadProgress renders one archive download's live

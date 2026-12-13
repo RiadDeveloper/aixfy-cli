@@ -654,8 +654,26 @@ func (u *UninstallCommand) collectTargets(exePath string) ([]uninstallTarget, st
 	// still exist from a non-portable install (or AIXFY_HOME), so
 	// the environment and the default location are checked too
 	// (see uninstallDataDirs).
+	envDataDir := paths.ExpandHome(os.Getenv("AIXFY_HOME"))
 	for _, candidate := range uninstallDataDirs(u.fs.AIXFYHomeDir) {
 		if samePath(candidate, installRoot) {
+			continue
+		}
+		// An env-derived candidate (AIXFY_HOME) that is neither
+		// the resolved home dir nor the default location must
+		// prove it is an Aixfy data dir before it is removed:
+		// AIXFY_HOME pointing at ~/Documents (a typo, a stale
+		// export) used to RemoveAll it on uninstall. Aixfy
+		// markers — cache/, dependencies/, the tools manifest
+		// — are what a real data dir carries; without one the
+		// candidate is skipped with a warning, never deleted.
+		if envDataDir != "" && samePath(candidate, envDataDir) &&
+			!samePath(candidate, u.fs.AIXFYHomeDir) &&
+			!samePath(candidate, paths.DefaultAixfyHomeDir()) &&
+			!hasAixfyDataMarkers(candidate) {
+			if u.lgr != nil {
+				u.lgr.Warn(fmt.Sprintf("Skipping %s: AIXFY_HOME points there but it carries no Aixfy data markers (cache/, dependencies/, %s) — not removing a directory that does not look like an Aixfy data dir.", candidate, installedToolsManifestFile))
+			}
 			continue
 		}
 		// The go.mod checkout guard covers data-dir candidates
@@ -712,6 +730,19 @@ func (u *UninstallCommand) collectTargets(exePath string) ([]uninstallTarget, st
 	// platform code, not by deleting a file.
 	targets = append(targets, uninstallTarget{path: "", what: "PATH entry"})
 	return targets, installRoot, nil
+}
+
+// hasAixfyDataMarkers reports whether dir carries any of the
+// entries a real Aixfy data dir holds: the CacheBox cache/,
+// the dependency store dependencies/, or the signed tools
+// manifest at its root.
+func hasAixfyDataMarkers(dir string) bool {
+	for _, marker := range []string{"cache", "dependencies", installedToolsManifestFile} {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // uninstallDataDirs lists every directory that may hold the

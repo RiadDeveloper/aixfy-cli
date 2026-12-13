@@ -185,7 +185,7 @@ func TestCycle1B_SyncDevDepsForceRefreshesIDEFiles(t *testing.T) {
 // cannot span lines. The value is escaped here (and rejected at
 // config load); the script must stay one line per entry.
 func TestCycle1B_GroovyDoubleQuotedControlChars(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/ma\nven2", "https://example.com/a\rb", "https://example.com/x\ty"})
+	block := gradleRepositoriesBlock([]string{"https://example.com/ma\nven2", "https://example.com/a\rb", "https://example.com/x\ty"}, "")
 	for i, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
 		if strings.Contains(line, "example.com/ma") && !strings.Contains(line, `ma\nven2`) {
 			t.Fatalf("newline in repo URL was not escaped, line %d: %q", i, line)

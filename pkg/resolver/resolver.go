@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -365,13 +367,36 @@ func (ar *ArtifactResolver) IsCached(art Artifact) bool {
 	return ar.bundledRepo != nil && ar.bundledRepo.Has(path)
 }
 
+// IsBundledArtifact reports whether the artifact file itself
+// ships in the bundled tree (compilers/xtend-runtime). Its
+// sources jar is not bundled and is never downloaded: the
+// bundled closure is build machinery, not a project dependency
+// the editor attaches sources for, and a plain sync used to
+// fetch (or 404-probe) a -sources.jar for every bundled jar on
+// a fresh install — the exact downloads the bundle exists to
+// prevent. DownloadSourcesJar enforces the skip; the sync
+// totals use this to count the skipped sources honestly.
+func (ar *ArtifactResolver) IsBundledArtifact(art Artifact) bool {
+	if ar.bundledRepo == nil {
+		return false
+	}
+	path, err := ar.ArtifactPath(art)
+	if err != nil {
+		return false
+	}
+	return ar.bundledRepo.Has(path)
+}
+
 // IsSourcesCached is IsCached for the sources jar.
 func (ar *ArtifactResolver) IsSourcesCached(art Artifact) bool {
 	path, err := ar.ArtifactSourcesPath(art)
 	if err != nil {
 		return false
 	}
-	return ar.localRepo.Has(path)
+	if ar.localRepo.Has(path) {
+		return true
+	}
+	return ar.bundledRepo != nil && ar.bundledRepo.Has(path)
 }
 
 func (ar *ArtifactResolver) CloseHttpConn() {
@@ -464,7 +489,11 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 		// repository" hid whether a repo 404'd, 429'd or was
 		// unreachable — exactly the detail a CI failure needs.
 		attempts = append(attempts, localAttempt(err))
-		// Try remote repos
+		// Try remote repos, capping stall walks (maxRepoStalls):
+		// a stalled repo already retried once, so burning a
+		// stall window on every repository only multiplies
+		// the silence.
+		stalls := 0
 		for _, repo := range ar.repos {
 			res, err = repo.FetchPom(coord)
 			if err == nil && res != nil {
@@ -472,6 +501,12 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 				break
 			}
 			attempts = append(attempts, repoAttempt(repo, err))
+			if IsDownloadStall(err) {
+				stalls++
+				if stalls >= maxRepoStalls {
+					break
+				}
+			}
 		}
 	}
 
@@ -629,70 +664,19 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 	return append([]Pom{*pom}, parentChain...), nil
 }
 
-// resolveParentPom resolves a parent POM, trying the parent's
-// relativePath first when this POM was read from a local file: a parent
-// POM sitting next to the child (../pom.xml, the Maven default) is
-// authoritative and needs no repository round trip. A relativePath that
-// does not exist, does not parse, or names a different artifact falls
-// back to the repository lookup.
+// resolveParentPom resolves a parent POM through the
+// repositories. The parent's <relativePath> is deliberately NOT
+// honoured here: every POM this resolver reads came from a
+// repository, the local store, or the bundled tree — never from
+// a project checkout — and Maven likewise only applies
+// relativePath inside a reactor/local build. Honouring it for a
+// store-cached remote POM let the POM name an arbitrary local
+// file (an absolute relativePath, or ../pom.xml landing on
+// whatever sits above the store entry) and have it trusted as
+// the parent, properties and dependencyManagement included.
+// The parent coordinate always resolves through the same
+// verified repository path as every other POM.
 func (ar *ArtifactResolver) resolveParentPom(pom *Pom, parentCoord, pomPath string, visited map[string]bool, depth, relocations int) ([]Pom, error) {
-	// R2-R2: compare against the (already interpolated) parentCoord
-	// parts, not the raw pom.Parent values — a ${revision} parent
-	// version would otherwise never match the literal version in
-	// a relative-path parent POM. If the coordinate cannot be
-	// parsed, fall back to the raw values (the old behaviour).
-	parentGroup, parentArtifact, parentVersion := pom.Parent.GroupID, pom.Parent.ArtifactID, pom.Parent.Version
-	if parts, err := ParseArtifactCoordinate(parentCoord); err == nil {
-		parentGroup, parentArtifact, parentVersion = parts.GroupID, parts.ArtifactID, parts.Version
-	}
-	if pomPath != "" {
-		// An explicitly empty <relativePath/> means "do not look
-		// on the filesystem" (Maven): skip the local lookup and
-		// go straight to the repositories. An absent element
-		// (nil) means the Maven default ../pom.xml.
-		if pom.Parent.RelativePath != nil && *pom.Parent.RelativePath == "" {
-			return ar.resolvePomChain(parentCoord, visited, depth+1, relocations)
-		}
-		relPath := "../pom.xml"
-		if pom.Parent.RelativePath != nil {
-			relPath = *pom.Parent.RelativePath
-		}
-		// An absolute <relativePath> is used as-is (D-P2-34):
-		// filepath.Join(dir, "/abs/pom.xml") does NOT discard
-		// the first element — it concatenates, so the old code
-		// looked for the parent under the child's directory
-		// and never found it. Maven treats an absolute
-		// relativePath as absolute.
-		candidate := relPath
-		if !filepath.IsAbs(relPath) {
-			candidate = filepath.Join(filepath.Dir(pomPath), relPath)
-		}
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			candidate = filepath.Join(candidate, "pom.xml")
-		}
-		if data, err := os.ReadFile(candidate); err == nil {
-			if pp, err := ParsePom(data); err == nil &&
-				pp.ArtifactID == parentArtifact &&
-				(pp.GroupID == "" || pp.GroupID == parentGroup) &&
-				(pp.Version == "" || pp.Version == parentVersion) {
-				if pp.GroupID == "" {
-					pp.GroupID = parentGroup
-				}
-				if pp.Version == "" {
-					pp.Version = parentVersion
-				}
-				// Mark the parent coordinate visited: a relative
-				// parent that points back at this POM is a cycle,
-				// and the depth guard alone would take 50 hops to
-				// notice it.
-				if visited[parentCoord] {
-					return nil, fmt.Errorf("parent POM cycle detected at %s", parentCoord)
-				}
-				visited[parentCoord] = true
-				return ar.resolvePomChainForPom(pp, candidate, visited, depth+1, relocations)
-			}
-		}
-	}
 	return ar.resolvePomChain(parentCoord, visited, depth+1, relocations)
 }
 
@@ -1832,6 +1816,7 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 	}
 
 	attempts := []string{localAttempt(err)}
+	stalls := 0
 	for _, repo := range ar.repos {
 		res, err = repo.FetchArtifact(coord, art.Packaging)
 		if err == nil && res != nil {
@@ -1846,6 +1831,12 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 			return res.CachedFile, nil
 		}
 		attempts = append(attempts, repoAttempt(repo, err))
+		if IsDownloadStall(err) {
+			stalls++
+			if stalls >= maxRepoStalls {
+				break
+			}
+		}
 	}
 
 	return "", fmt.Errorf("unable to find artifact file for %s in any repository: %s", art.Coordinate, strings.Join(attempts, "; "))
@@ -1860,6 +1851,37 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 // (IgnoreMissingSourcesMarkers) and re-records the outcome.
 func missingSourcesMarkerPath(sourcesPath string) string {
 	return sourcesPath + ".aixfy-missing"
+}
+
+// repoSetFingerprint identifies the repository set a
+// missing-sources marker was recorded against: a hash of the
+// repository locations in order (hashed, so a credentialed
+// custom repo URL never lands in the marker file). Adding a
+// custom repository that DOES publish the sources jar must
+// re-probe — the old marker, recorded against the defaults
+// alone, used to suppress the fetch forever.
+func (ar *ArtifactResolver) repoSetFingerprint() string {
+	h := sha256.New()
+	for _, repo := range ar.repos {
+		h.Write([]byte(repo.Location()))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// missingSourcesMarkerTrusted reports whether the marker at
+// markerPath was recorded against the current repository set.
+// A marker without a fingerprint (written by an older version)
+// is not trusted: it re-probes once and is rewritten with one.
+func (ar *ArtifactResolver) missingSourcesMarkerTrusted(markerPath string) bool {
+	if ar.localRepo == nil || !ar.localRepo.Has(markerPath) {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(ar.localRepo.RepositoryPath, markerPath))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(data), "repos: "+ar.repoSetFingerprint())
 }
 
 // SourcesJarKnownMissing reports whether a previous sync recorded
@@ -1882,7 +1904,7 @@ func (ar *ArtifactResolver) SourcesJarKnownMissing(art Artifact) bool {
 	if err != nil {
 		return false
 	}
-	return ar.localRepo.Has(missingSourcesMarkerPath(sourcesPath))
+	return ar.missingSourcesMarkerTrusted(missingSourcesMarkerPath(sourcesPath))
 }
 
 func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
@@ -1905,8 +1927,17 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	// marker is only trusted for release coordinates and only
 	// when a plain sync is running: snapshots can gain a sources
 	// jar with the next build, and a forced sync re-probes.
+	// Bundled artifacts never fetch sources (see
+	// IsBundledArtifact): the bundle exists so a fresh install
+	// downloads nothing for the empty-project closure, and
+	// that includes its -sources.jars. A sources jar already
+	// in the store (fetched by an older version) still serves
+	// below — only the download is skipped.
+	if ar.IsBundledArtifact(art) && !ar.IsSourcesCached(art) {
+		return "", nil
+	}
 	markerPath := missingSourcesMarkerPath(sourcesPath)
-	if !coord.IsSnapshot() && !ar.IgnoreMissingSourcesMarkers && ar.localRepo != nil && ar.localRepo.Has(markerPath) {
+	if !coord.IsSnapshot() && !ar.IgnoreMissingSourcesMarkers && ar.missingSourcesMarkerTrusted(markerPath) {
 		return "", nil
 	}
 
@@ -1944,7 +1975,17 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	// into the generic not-found text below.
 	var stallErr *downloadStallError
 	for _, repo := range ar.repos {
-		res, err = repo.FetchRaw(sourcesPath)
+		// Checksum-verified fetch, the same path artifacts take
+		// (fetchWithCache + verifyChecksums): sources jars used
+		// to be fetched raw and trusted unchecked, so a corrupt
+		// or substituted -sources.jar landed in the store and
+		// the editor attached it. A checksum mismatch fails
+		// this repo and the walk tries the next one.
+		if rr, ok := repo.(*RemoteRepository); ok {
+			res, err = rr.fetchWithCache(sourcesPath, true)
+		} else {
+			res, err = repo.FetchRaw(sourcesPath)
+		}
 		if err == nil && res != nil {
 			// A repository HAS the jar, whatever happens below:
 			// a failed Save is disk trouble, not an absent
@@ -1977,6 +2018,12 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 			}
 		}
 		attempts = append(attempts, repoAttempt(repo, err))
+		// Sources are optional editor extras: one stalled repo
+		// (already retried once inside FetchRaw) ends the walk
+		// instead of burning a stall window per repository.
+		if stallErr != nil {
+			break
+		}
 	}
 	// A stalled sources fetch is not an absent sources jar: name
 	// the file loudly (the caller warns and continues — the build
@@ -1990,7 +2037,7 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	// marker only costs the probes, never the build — and
 	// release coordinates only, for the snapshot reason above.
 	if allNotFound && !coord.IsSnapshot() && ar.localRepo != nil {
-		note := fmt.Sprintf("aixfy: no -sources.jar published for %s (checked %s); delete this file or run `aixfy sync --force` to re-check.\n", art.Coordinate, time.Now().Format(time.RFC3339))
+		note := fmt.Sprintf("aixfy: no -sources.jar published for %s (checked %s); delete this file or run `aixfy sync --force` to re-check.\nrepos: %s\n", art.Coordinate, time.Now().Format(time.RFC3339), ar.repoSetFingerprint())
 		_, _ = ar.localRepo.Save(markerPath, []byte(note))
 	}
 	return "", fmt.Errorf("sources jar not found for %s: %s", art.Coordinate, strings.Join(attempts, "; "))

@@ -5,14 +5,16 @@ import (
 	"testing"
 )
 
-// The Google Maven Central mirror must be the first repository in the
-// generated Gradle resolver script, so a Central 429 does not stall the
+// The Google Maven Central mirror must be the first public
+// repository in the generated Gradle resolver script (bundled and
+// custom repos come before it, matching the Maven path), so a
+// Central 429 does not stall the
 // build: Gradle retries a rate-limited repo with long backoffs before
 // falling through, which hung the CI AAR repackaging step for 23+
 // minutes (30-minute job timeout). Central stays in the list as the
 // fallback.
 func TestGradleRepositoriesBlockMirrorFirst(t *testing.T) {
-	block := gradleRepositoriesBlock(nil)
+	block := gradleRepositoriesBlock(nil, "")
 	mirror := `maven { url = "https://maven-central.storage-download.googleapis.com/maven2" }`
 	if !strings.Contains(block, mirror) {
 		t.Fatalf("repositories block must contain the Google Central mirror, got:\n%s", block)
@@ -28,15 +30,19 @@ func TestGradleRepositoriesBlockMirrorFirst(t *testing.T) {
 	}
 }
 
-func TestGradleRepositoriesBlockCustomReposLast(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"})
+func TestGradleRepositoriesBlockCustomReposBeforePublic(t *testing.T) {
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, "")
 	if !strings.Contains(block, `maven { url = "https://example.com/maven2" }`) {
 		t.Fatalf("custom repo must be in the block, got:\n%s", block)
 	}
 	mirrorIdx := strings.Index(block, "storage-download.googleapis.com")
 	customIdx := strings.Index(block, "example.com")
-	if mirrorIdx < 0 || customIdx < 0 || mirrorIdx > customIdx {
-		t.Fatalf("mirror must come before custom repos, got:\n%s", block)
+	if mirrorIdx < 0 || customIdx < 0 || customIdx > mirrorIdx {
+		t.Fatalf("custom repos must come before the public mirror (Maven-path order), got:\n%s", block)
+	}
+	// mavenLocal is last, deliberately: a fallback, never a shadow.
+	if localIdx := strings.Index(block, "mavenLocal()"); localIdx < mirrorIdx {
+		t.Fatalf("mavenLocal() must come after the public repos, got:\n%s", block)
 	}
 }
 
@@ -45,7 +51,7 @@ func TestGradleRepositoriesBlockCustomReposLast(t *testing.T) {
 // interpolation, so the URL would resolve wrong (or fail on an
 // undefined variable). Go's %q does not escape "$".
 func TestGradleRepositoriesBlockDollarEscaped(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven-$ver/repo"})
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven-$ver/repo"}, "")
 	if !strings.Contains(block, `maven { url = "https://example.com/maven-\$ver/repo" }`) {
 		t.Fatalf("repo URL with $ must be escaped for Groovy, got:\n%s", block)
 	}
@@ -87,5 +93,19 @@ func TestGradleExcludeRulesGroupOnly(t *testing.T) {
 		if _, err := gradleExcludeRules([]string{bad}); err == nil {
 			t.Fatalf("gradleExcludeRules(%q) succeeded, want a loud error", bad)
 		}
+	}
+}
+
+// The bundled Xtend runtime is a local Maven repository first of
+// all, exactly as the Maven path serves it before any remote.
+func TestGradleRepositoriesBlockBundledFirst(t *testing.T) {
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, "/opt/aixfy/compilers/xtend-runtime")
+	bundledIdx := strings.Index(block, "file:///opt/aixfy/compilers/xtend-runtime")
+	customIdx := strings.Index(block, "example.com")
+	if bundledIdx < 0 || customIdx < 0 || bundledIdx > customIdx {
+		t.Fatalf("bundled repo must come first as a file:// maven repo, got:\n%s", block)
+	}
+	if got := fileRepoURL(`C:\Users\Riad\.aixfy\compilers\xtend-runtime`); got != "file:///C:/Users/Riad/.aixfy/compilers/xtend-runtime" {
+		t.Fatalf("fileRepoURL(windows) = %q", got)
 	}
 }

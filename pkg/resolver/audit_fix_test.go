@@ -261,32 +261,37 @@ func TestFix_ParentCycleFails(t *testing.T) {
 	}
 }
 
-func TestFix_ParentRelativePathUsed(t *testing.T) {
+// A store-cached remote POM's <relativePath> is never honoured:
+// the parent resolves through the repositories like every other
+// POM, so a pom.xml planted above the store entry (here carrying
+// a different lib.ver) cannot become the trusted parent. The
+// repository parent's property wins.
+func TestFix_ParentRelativePathIgnoredForStorePom(t *testing.T) {
 	dir := t.TempDir()
 	local := NewLocalRepository(dir, "local")
-	// The parent POM lives next to the child (../pom.xml from the
-	// child's 1.0 directory) and NOT in the repository layout.
-	parentPom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>parent</artifactId><version>1.0</version><properties><lib.ver>1.5.0</lib.ver></properties></project>`
+	planted := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>parent</artifactId><version>1.0</version><properties><lib.ver>9.9</lib.ver></properties></project>`
 	if err := os.MkdirAll(filepath.Join(dir, "com", "example", "app"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "com", "example", "app", "pom.xml"), []byte(parentPom), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "com", "example", "app", "pom.xml"), []byte(planted), 0644); err != nil {
 		t.Fatal(err)
 	}
+	repoParent := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>parent</artifactId><version>1.0</version><properties><lib.ver>1.5.0</lib.ver></properties></project>`
+	writeFixPom(t, local, "com.example:parent:1.0", repoParent)
 	childPom := `<project><modelVersion>4.0.0</modelVersion><artifactId>app</artifactId><parent><groupId>com.example</groupId><artifactId>parent</artifactId><version>1.0</version><relativePath>../pom.xml</relativePath></parent><dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>${lib.ver}</version></dependency></dependencies></project>`
 	writeFixPom(t, local, "com.example:app:1.0", childPom)
 	writeFixPom(t, local, "com.example:lib:1.5.0", pomDoc("com.example", "lib", "1.5.0", ""))
 	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
 	arts, err := ar.ResolveArtifact("com.example:app:1.0", ScopeCompile, nil)
 	if err != nil {
-		t.Fatalf("relativePath parent must resolve: %v", err)
+		t.Fatalf("parent must resolve through the repository: %v", err)
 	}
 	var coords []string
 	for _, a := range arts {
 		coords = append(coords, a.Coordinate)
 	}
 	if len(coords) != 2 || coords[1] != "com.example:lib:1.5.0" {
-		t.Fatalf("expected app + lib (version from the relative parent's property), got %v", coords)
+		t.Fatalf("expected app + lib:1.5.0 (repository parent's property, not the planted relativePath one), got %v", coords)
 	}
 }
 

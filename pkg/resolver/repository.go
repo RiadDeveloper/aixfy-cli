@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -568,6 +570,18 @@ type RemoteRepository struct {
 	// hook, so the commands layer's lgr.Warn is the only printer.
 	// Nil keeps the old raw stderr line.
 	OnWarn func(msg string)
+	// checksumAlgoMemo remembers which checksum extension this
+	// repository actually published for the last verified file
+	// (".sha1" for Maven Central and Google, ".sha256" for
+	// some custom repos), so verifyChecksums probes that one
+	// first instead of paying two 404 round-trips (.sha256,
+	// .sha512) per file per repo on every sync. Guarded by
+	// checksumAlgoMu: downloads run in parallel. Only a
+	// positive find is memoised -- a repo that published no
+	// checksum for one artifact may publish one for the next,
+	// so "none" is never remembered.
+	checksumAlgoMu   sync.Mutex
+	checksumAlgoMemo string
 }
 
 // fetchProgressReader wraps a response body and reports bytes read
@@ -643,8 +657,30 @@ func NewRemoteRepository(urlStr string, id string, cache *LocalRepository) *Remo
 		id:         id,
 		URL:        urlStr,
 		LocalCache: cache,
+		// No total http.Client.Timeout: it bounded the WHOLE
+		// request at 30s, so a large jar on a slow link died
+		// mid-body even while bytes were flowing steadily --
+		// and the repo walk then repeated the 30s burn on
+		// every repository. What must be bounded is a
+		// connection that never starts (dial / TLS / response
+		// headers, below) and a body that stops delivering
+		// (the 20s no-byte stall watchdog in
+		// readBodyWithStallWatch, with one same-repo retry).
+		// A slow-but-moving download now survives as long as
+		// bytes keep arriving.
 		client: &http.Client{
-			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+				DialContext: (&net.Dialer{
+					Timeout:   15 * time.Second,
+					KeepAlive: 30 * time.Second,
+				}).DialContext,
+				TLSHandshakeTimeout:   15 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
+				ExpectContinueTimeout: time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				MaxIdleConnsPerHost:   8,
+			},
 		},
 	}
 }
@@ -1013,11 +1049,14 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 }
 
 // verifyCached checks content against a checksum file cached next to
-// it (.sha256, then .sha512, then .sha1 — strongest first, .sha1 only
-// a fallback). It returns nil when no checksum file exists (nothing
-// to verify against) or the checksum matches.
+// it (.sha256, then .sha512, then .sha1, then .md5 — strongest
+// first, the weak ones only as fallbacks; an MD5-only artifact's
+// cached sidecar used to be written by verifyChecksums and then
+// never read back, so its cache hits were trusted blindly). It
+// returns nil when no checksum file exists (nothing to verify
+// against) or the checksum matches.
 func (l *LocalRepository) verifyCached(path string, content []byte) error {
-	for _, ext := range []string{".sha256", ".sha512", ".sha1"} {
+	for _, ext := range []string{".sha256", ".sha512", ".sha1", ".md5"} {
 		data, err := os.ReadFile(filepath.Join(l.RepositoryPath, path+ext))
 		if err != nil {
 			continue
@@ -1025,6 +1064,8 @@ func (l *LocalRepository) verifyCached(path string, content []byte) error {
 		expected := strings.TrimSpace(strings.Split(string(data), " ")[0])
 		var actual string
 		switch ext {
+		case ".md5":
+			actual = computeMD5(content)
 		case ".sha1":
 			actual = computeSHA1(content)
 		case ".sha256":
@@ -1044,17 +1085,36 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 	// Try each checksum the remote publishes, strongest first among
 	// the ones actually present: SHA-256, SHA-512, SHA-1, then MD5.
 	// (SHA-256/SHA-512 were never tried even though the helpers exist.)
+	// The extension this repo published last time goes first (see
+	// checksumAlgoMemo): Central and Google publish only .sha1/.md5,
+	// so the strongest-first order paid two 404 probes per file
+	// before reaching the checksum that exists. The memo only
+	// reorders the probes -- every published checksum is still
+	// tried before the artifact is accepted unverified, and a
+	// mismatch on the memoised algorithm still fails loudly.
 	type algo struct {
 		ext  string
 		name string
 		sum  func([]byte) string
 	}
-	for _, a := range []algo{
+	algos := []algo{
 		{".sha256", "SHA-256", computeSHA256},
 		{".sha512", "SHA-512", computeSHA512},
 		{".sha1", "SHA-1", computeSHA1},
 		{".md5", "MD5", computeMD5},
-	} {
+	}
+	r.checksumAlgoMu.Lock()
+	memo := r.checksumAlgoMemo
+	r.checksumAlgoMu.Unlock()
+	if memo != "" {
+		for i, a := range algos {
+			if a.ext == memo && i > 0 {
+				algos = append([]algo{a}, append(algos[:i], algos[i+1:]...)...)
+				break
+			}
+		}
+	}
+	for _, a := range algos {
 		res, err := r.FetchRaw(path + a.ext)
 		if err != nil {
 			// A failed fetch is NOT "no checksum published": the
@@ -1073,12 +1133,15 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 		if !strings.EqualFold(expected, actual) {
 			return fmt.Errorf("checksum validation failed (%s) for %s: expected %s, got %s", a.name, path, expected, actual)
 		}
+		// Remember what this repo publishes, so the next file
+		// probes it first (see checksumAlgoMemo).
+		r.checksumAlgoMu.Lock()
+		r.checksumAlgoMemo = a.ext
+		r.checksumAlgoMu.Unlock()
 		// Cache the checksum that verified this file, so a later
 		// cache hit can be verified from disk without a network
-		// round-trip (verifyCached tries .sha256, .sha512, .sha1
-		// — never .md5 — so an MD5-only artifact caches a sidecar
-		// no later hit ever reads; harmless, the next hit just
-		// trusts the bytes, as hand-placed files do). Best-effort:
+		// round-trip (verifyCached tries .sha256, .sha512, .sha1,
+		// then .md5). Best-effort:
 		// the artifact itself is already verified, and a missing
 		// cache file only means the next hit trusts the bytes.
 		// This is also the only checksum fetch now: the old
@@ -1100,14 +1163,17 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 }
 
 // fetchStallTimeout bounds how long a single file download may go
-// without receiving any bytes. The http.Client timeout bounds the
-// whole request at 30s, but a server (or proxy) that holds the
+// without receiving any bytes. There is no total client timeout
+// (a large jar on a slow link must survive while bytes flow), so
+// this watchdog is what stops a server (or proxy) that holds the
 // connection open without sending — the guava -sources.jar stall
-// on a phone — used to freeze the progress line with only the
-// "Still working" heartbeat to show for it: each repo attempt
-// burned its own 30s, and DownloadSourcesJar walked four repos in
-// turn. A file that delivers zero bytes for 20s is stalled, not
-// slow — a slow-but-moving download keeps resetting the clock.
+// on a phone froze the progress line with only the "Still
+// working" heartbeat to show for it. A file that delivers zero
+// bytes for 20s is stalled, not slow — a slow-but-moving
+// download keeps resetting the clock. The stall gets one
+// same-repo retry inside FetchRaw; the repo walks then cap how
+// many repositories may stall in turn (maxRepoStalls) instead of
+// burning a stall window on every repository in the list.
 // A var, not a const, so tests can lower it.
 var fetchStallTimeout = 20 * time.Second
 
@@ -1120,6 +1186,7 @@ type downloadStallError struct {
 	repo     string
 	received int64
 	total    int64
+	timeout  time.Duration
 }
 
 func (e *downloadStallError) Error() string {
@@ -1127,7 +1194,7 @@ func (e *downloadStallError) Error() string {
 	if e.total > 0 {
 		total = formatStallBytes(e.total)
 	}
-	return fmt.Sprintf("download stalled: %s from %s — no bytes received for %s (%s of %s received)", e.path, sanitizeURL(e.repo), fetchStallTimeout, formatStallBytes(e.received), total)
+	return fmt.Sprintf("download stalled: %s from %s — no bytes received for %s (%s of %s received)", e.path, sanitizeURL(e.repo), e.timeout, formatStallBytes(e.received), total)
 }
 
 // IsDownloadStall reports whether err is (or wraps) a
@@ -1136,6 +1203,16 @@ func IsDownloadStall(err error) bool {
 	var se *downloadStallError
 	return errors.As(err, &se)
 }
+
+// maxRepoStalls caps a repository walk after download stalls:
+// each stalled repo already retried once inside FetchRaw (two
+// stall windows), so walking the whole list after stalls only
+// multiplies the wait — four repos meant ~160s of silence for
+// one file. Two stalled repositories are enough evidence the
+// link or the file is the problem, not the repo choice; the
+// walk stops and the stall error surfaces. A 404 walk is
+// unaffected: only stalls count.
+const maxRepoStalls = 2
 
 // formatStallBytes renders a byte count for a stall message
 // (B, KB, MB with two decimals).
@@ -1165,18 +1242,29 @@ func (r *RemoteRepository) readBodyWithStallWatch(resp *http.Response, path stri
 		onProgress: r.OnFetchProgress,
 	}
 	pr.lastByteNano.Store(time.Now().UnixNano())
+	// Capture the timeout once: the watchdog goroutine must not
+	// read the package var (tests lower it, and a tick racing
+	// the restore is a data race).
+	stallTimeout := fetchStallTimeout
 	done := make(chan struct{})
 	defer close(done)
 	var stallFired atomic.Bool
 	go func() {
-		t := time.NewTicker(time.Second)
+		interval := stallTimeout / 4
+		if interval > time.Second {
+			interval = time.Second
+		}
+		if interval < 10*time.Millisecond {
+			interval = 10 * time.Millisecond
+		}
+		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
 			select {
 			case <-done:
 				return
 			case <-t.C:
-				if time.Since(time.Unix(0, pr.lastByteNano.Load())) > fetchStallTimeout {
+				if time.Since(time.Unix(0, pr.lastByteNano.Load())) > stallTimeout {
 					stallFired.Store(true)
 					resp.Body.Close()
 					return
@@ -1187,7 +1275,7 @@ func (r *RemoteRepository) readBodyWithStallWatch(resp *http.Response, path stri
 	data, err := io.ReadAll(pr)
 	if err != nil {
 		if stallFired.Load() {
-			return nil, &downloadStallError{path: path, repo: r.URL, received: pr.downloaded, total: pr.total}
+			return nil, &downloadStallError{path: path, repo: r.URL, received: pr.downloaded, total: pr.total, timeout: stallTimeout}
 		}
 		return nil, err
 	}
@@ -1212,8 +1300,9 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 	// whole build. 404 is permanent (no retry), as are transport
 	// errors (a refused connection will not heal in a second) and
 	// checksum mismatches, which are handled by the caller and mean
-	// corrupt data, not a transient failure. Each attempt keeps the
-	// 30s per-request timeout.
+	// corrupt data, not a transient failure. Each attempt is
+	// bounded by the transport's connect/header timeouts and the
+	// body stall watchdog, never by a total-request clock.
 	attempts := 0
 	// stalledOnce tracks the single retry a stalled body gets: a
 	// slow proxy or a hiccuping repo may serve the second GET
@@ -1235,7 +1324,8 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 			// Bound the read: a server that streams forever (or
 			// serves a multi-gigabyte "artifact") used to be
 			// slurped whole with io.ReadAll and could OOM the
-			// process — the 30s timeout bounds time, not bytes.
+			// process — the stall watchdog bounds silence, not
+			// bytes.
 			// Read one byte past the limit so an over-limit body
 			// is detected instead of silently truncated. The
 			// progress reader reports bytes as they arrive (see
@@ -1399,6 +1489,7 @@ func (c *CompositeRepository) Location() string {
 
 func (c *CompositeRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
 	var errs []error
+	stalls := 0
 	for _, repo := range c.Repositories {
 		res, err := repo.FetchPom(coord)
 		if err == nil && res != nil {
@@ -1406,6 +1497,12 @@ func (c *CompositeRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, 
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", repo.ID(), err))
+			if IsDownloadStall(err) {
+				stalls++
+				if stalls >= maxRepoStalls {
+					break
+				}
+			}
 		}
 	}
 	// Preserve the cause instead of swallowing it: callers that only
@@ -1419,6 +1516,7 @@ func (c *CompositeRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, 
 
 func (c *CompositeRepository) FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error) {
 	var errs []error
+	stalls := 0
 	for _, repo := range c.Repositories {
 		res, err := repo.FetchArtifact(coord, extension)
 		if err == nil && res != nil {
@@ -1426,6 +1524,12 @@ func (c *CompositeRepository) FetchArtifact(coord ArtifactCoordinate, extension 
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", repo.ID(), err))
+			if IsDownloadStall(err) {
+				stalls++
+				if stalls >= maxRepoStalls {
+					break
+				}
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -1474,6 +1578,7 @@ func (c *CompositeRepository) ListVersions(groupId, artifactId string) ([]MavenV
 
 func (c *CompositeRepository) FetchRaw(path string) (*FetchResult, error) {
 	var errs []error
+	stalls := 0
 	for _, repo := range c.Repositories {
 		res, err := repo.FetchRaw(path)
 		if err == nil && res != nil {
@@ -1481,6 +1586,12 @@ func (c *CompositeRepository) FetchRaw(path string) (*FetchResult, error) {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", repo.ID(), err))
+			if IsDownloadStall(err) {
+				stalls++
+				if stalls >= maxRepoStalls {
+					break
+				}
+			}
 		}
 	}
 	if len(errs) > 0 {
