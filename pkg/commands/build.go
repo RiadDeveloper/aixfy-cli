@@ -67,9 +67,14 @@ type BuildCommand struct {
 	// classpath, the library jars and the ProGuard rules each
 	// re-resolved the same closure from the boxes (a box walk
 	// plus a reachability recompute, ~106 artifacts on AdMob),
-	// and the boxes do not change between those calls — the
-	// sync already ran, and the on-demand stdlib fetch clears
-	// the memo before anything re-resolves. Keyed by the three
+	// and the boxes do not change between those calls — EXCEPT
+	// across the build's own auto-sync: the sync check fills
+	// this memo BEFORE the sync runs, so Run clears it (with
+	// the classpath/library caches) once a sync completes, or
+	// the merge/desugar steps would resolve the pre-sync
+	// closure and a first build would silently miss the deps
+	// the sync just fetched. The on-demand stdlib fetch clears
+	// it the same way. Keyed by the three
 	// include flags; the config is fixed for one Run. Callers
 	// get a fresh shallow copy, so a caller appending to its
 	// list can never corrupt the memoized one. An error is
@@ -989,9 +994,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.daemonStartsMu.Lock()
 	bc.daemonStarts = nil
 	bc.daemonStartsMu.Unlock()
-	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
-	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, nil, false
-	bc.extDepsMemo = nil
+	bc.clearDepResolutionCaches()
 	// S7: the jar class-listing cache persists across builds
 	// (jarscan_cache.go) — load it now, and save it back on exit
 	// only if this build scanned anything new. A repeat build
@@ -1345,6 +1348,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			bc.logFinalLine(false)
 			return code
 		}
+		// The sync just rewrote the boxes, but the sync check
+		// above already memoized the PRE-sync extension closure
+		// (and a pre-sync resolution error would be memoized
+		// too): without clearing, the merge and the desugar
+		// classpath resolve the stale closure and a first build
+		// ships without the deps the sync fetched. The compile
+		// classpath / library jars caches are cleared with it —
+		// today they only fill after the sync, but they describe
+		// the same boxes and must never outlive a sync.
+		bc.clearDepResolutionCaches()
 	}
 	bc.profile("sync check", syncCheckT0)
 
@@ -4558,7 +4571,7 @@ func (bc *BuildCommand) fetchKotlinStdlib(ktVer string, cfg *config.Config) erro
 	// closure is stale: clear it before anything re-resolves
 	// (same hook as the compile-classpath cache in
 	// buildCompileClasspath).
-	bc.extDepsMemo = nil
+	bc.clearDepResolutionCaches()
 	return nil
 }
 
@@ -5519,13 +5532,28 @@ type extDepsResult struct {
 	err  error
 }
 
+// clearDepResolutionCaches drops every per-build cache that
+// describes the dependency boxes: the extension-closure memo,
+// the compile classpath and the library jars. Anything that
+// rewrites a box mid-build — the build's own auto-sync in Run,
+// the on-demand Kotlin stdlib fetch — must call it before the
+// next resolution, or later steps serve the pre-change closure
+// (a cached pre-sync error included). Also called at the top
+// of Run so a reused BuildCommand starts clean.
+func (bc *BuildCommand) clearDepResolutionCaches() {
+	bc.extDepsMemo = nil
+	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
+	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, nil, false
+}
+
 // extensionDependencies is LibService.ExtensionDependencies
 // memoized per build (S15): the sync check, the merge, the
 // desugar classpath, the library jars and the ProGuard rules
 // each re-resolved the same closure from the boxes, and the
-// boxes do not change between those calls — the sync already
-// ran, and the on-demand stdlib fetch clears the memo before
-// anything re-resolves (see fetchKotlinStdlib). Callers get a
+// boxes do not change between those calls — except across
+// the auto-sync and the on-demand stdlib fetch, which clear
+// the memo via clearDepResolutionCaches before anything
+// re-resolves. Callers get a
 // fresh shallow copy of the memoized list, so a caller
 // appending to its list can never corrupt the memo. An error
 // is cached too: the inputs are identical, so a recompute

@@ -1875,6 +1875,77 @@ func TestExtensionDependenciesMemoizedPerBuild(t *testing.T) {
 	}
 }
 
+// TestClearDepResolutionCachesAfterSync: the sync check fills
+// the extension-closure memo BEFORE the build's auto-sync runs,
+// so Run clears the dep-resolution caches once a sync completes.
+// Without that, the desugar classpath (same flag combo as the
+// sync check) resolves the pre-sync closure — a first build
+// misses the deps the sync just fetched, and a cached pre-sync
+// error persists for the whole build. The compile-classpath and
+// library-jars caches describe the same boxes and clear with it.
+func TestClearDepResolutionCachesAfterSync(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: SyncMemoTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	if lib.ExtensionDepsBox == nil {
+		t.Fatal("ExtensionDepsBox is nil in a project dir")
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Dependencies = []string{"com.example:demo:1.0", "com.example:extra:1.0"}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger(), lib: lib}
+	// Pre-sync: only demo is in the box (the sync check's view).
+	demo := resolver.Artifact{Coordinate: "com.example:demo:1.0", Scope: resolver.ScopeCompile, Packaging: "jar"}
+	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{demo.Coordinate: demo}); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	deps, err := bc.extensionDependencies(cfg, false, true, true)
+	if err != nil {
+		t.Fatalf("pre-sync extensionDependencies: %v", err)
+	}
+	if len(deps) != 1 {
+		t.Fatalf("pre-sync deps = %v, want only demo", deps)
+	}
+	// Seed the sibling caches as if they had filled pre-sync,
+	// including a cached error in the memo for another combo.
+	bc.compileClasspathCache, bc.compileClasspathCacheOK = []string{"stale.jar"}, true
+	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, fmt.Errorf("pre-sync failure"), true
+	bc.extDepsMemo[extDepsKey{includeLocal: true}] = extDepsResult{err: fmt.Errorf("pre-sync failure")}
+	// The sync runs: extra lands in the box.
+	extra := resolver.Artifact{Coordinate: "com.example:extra:1.0", Scope: resolver.ScopeCompile, Packaging: "jar"}
+	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{extra.Coordinate: extra}); err != nil {
+		t.Fatalf("PutAll extra: %v", err)
+	}
+	// Still memoized until the clear Run performs after a sync.
+	deps, err = bc.extensionDependencies(cfg, false, true, true)
+	if err != nil || len(deps) != 1 {
+		t.Fatalf("memoized deps = %v, %v; want the stale 1-dep answer", deps, err)
+	}
+	bc.clearDepResolutionCaches()
+	if bc.compileClasspathCacheOK || bc.libraryJarsCacheOK || bc.libraryJarsCacheErr != nil {
+		t.Fatal("compile-classpath / library-jars caches survived the clear")
+	}
+	// Post-sync resolution is fresh: both deps, no cached error.
+	deps, err = bc.extensionDependencies(cfg, false, true, true)
+	if err != nil {
+		t.Fatalf("post-sync extensionDependencies: %v", err)
+	}
+	if len(deps) != 2 {
+		t.Fatalf("post-sync deps = %v, want demo+extra", deps)
+	}
+	if _, err := bc.extensionDependencies(cfg, false, false, true); err != nil {
+		t.Fatalf("cached pre-sync error survived the clear: %v", err)
+	}
+}
+
 // TestJarScanCacheRoundTrip (S7): the persistent jar listing cache
 // survives a save/load cycle with classes and signatures intact,
 // prunes entries whose jar changed, and starts empty on a corrupt
