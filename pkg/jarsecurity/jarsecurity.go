@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -341,20 +342,134 @@ func VerifyJar(installRoot, jarPath string) error {
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrNoManifestEntry, jarPath)
 	}
+	// Memo hit: this exact jar file (canonical path + size +
+	// mtime) already produced a verdict against this exact
+	// manifest entry (want + sigOK) in this process — return
+	// the same verdict without re-hashing the whole jar. A
+	// build resolves the same tool jars over and over (sync
+	// check, warm check, fingerprint, each spawn), and without
+	// the memo every resolve re-hashed tens of MB: a single
+	// Xtend+R8 build hashed ~140 MB (Xtend jar x2, d8.jar x4+,
+	// Kotlin jar x2-3), including on paths that never run the
+	// jar. The residual hole is the one the daemon fingerprint
+	// cache already accepts: content replaced with preserved
+	// size+mtime is missed — but tool jars are replaced by
+	// upgrade (new mtime), never edited in place, and the
+	// verify-then-exec TOCTOU window already existed between
+	// the hash and the spawn. Only deterministic verdicts are
+	// memoized (match, mismatch, unsigned-match); a hash I/O
+	// error is not, so a transient read failure (permissions
+	// fixed mid-process, say) is retried on the next resolve
+	// instead of sticking for the process. The stored verdict
+	// is an outcome, not the error value, so the error is
+	// rebuilt naming the jarPath spelling this caller passed.
+	memoKey, memoizable := verifyMemoKeyFor(absRoot, abs, want, sigOK)
+	if memoizable {
+		verifyMemoMu.Lock()
+		verdict, hit := verifyMemo[memoKey]
+		verifyMemoMu.Unlock()
+		if hit {
+			return verdict.errorFor(jarPath, want)
+		}
+	}
 	got, err := hashFileSHA256(abs)
 	if err != nil {
 		return fmt.Errorf("jar security: cannot hash %s: %w", jarPath, err)
 	}
-	if !strings.EqualFold(got, strings.TrimSpace(want)) {
-		return fmt.Errorf("jar security: %s failed manifest hash check: manifest wants %s, file is %s — the jar was tampered with or replaced; refusing to run it", jarPath, strings.ToLower(want), got)
+	var verdict verifyVerdict
+	switch {
+	case !strings.EqualFold(got, strings.TrimSpace(want)):
+		verdict = verifyVerdict{kind: verifyHashMismatch, got: got}
+	case !sigOK:
+		verdict = verifyVerdict{kind: verifyUnsignedMatch}
+	default:
+		verdict = verifyVerdict{kind: verifyMatch}
 	}
-	if !sigOK {
-		return fmt.Errorf("%w: %s", ErrNoManifestSignature, jarPath)
+	if memoizable {
+		verifyMemoMu.Lock()
+		verifyMemo[memoKey] = verdict
+		verifyMemoMu.Unlock()
 	}
-	return nil
+	return verdict.errorFor(jarPath, want)
 }
 
+// verifyVerdictKind is one memoized VerifyJar outcome.
+type verifyVerdictKind int
+
+const (
+	verifyMatch verifyVerdictKind = iota
+	verifyUnsignedMatch
+	verifyHashMismatch
+)
+
+// verifyVerdict is a memoized VerifyJar outcome; got carries
+// the computed hash for the mismatch message.
+type verifyVerdict struct {
+	kind verifyVerdictKind
+	got  string
+}
+
+// errorFor rebuilds the VerifyJar error for this verdict,
+// naming the jarPath spelling the current caller passed (the
+// memo key holds the canonical path, which may differ).
+func (v verifyVerdict) errorFor(jarPath, want string) error {
+	switch v.kind {
+	case verifyHashMismatch:
+		return fmt.Errorf("jar security: %s failed manifest hash check: manifest wants %s, file is %s — the jar was tampered with or replaced; refusing to run it", jarPath, strings.ToLower(want), v.got)
+	case verifyUnsignedMatch:
+		return fmt.Errorf("%w: %s", ErrNoManifestSignature, jarPath)
+	default:
+		return nil
+	}
+}
+
+// verifyMemoKey identifies one memoized verdict: the canonical
+// install root and jar path, the jar file's size + mtime (the
+// fingerprint cache's identity rule), and the manifest entry
+// the verdict was reached against (want + sigOK), so a verdict
+// is never replayed against a different manifest expectation.
+type verifyMemoKey struct {
+	root       string
+	jar        string
+	size       int64
+	mtimeNanos int64
+	want       string
+	sigOK      bool
+}
+
+var (
+	verifyMemoMu sync.Mutex
+	verifyMemo   = map[verifyMemoKey]verifyVerdict{}
+)
+
+// verifyMemoKeyFor builds the memo key for a jar, reporting
+// false when the jar cannot be stat'ed as a regular file —
+// then VerifyJar hashes (and errors) exactly as before the
+// memo existed.
+func verifyMemoKeyFor(absRoot, abs, want string, sigOK bool) (verifyMemoKey, bool) {
+	info, err := os.Stat(abs)
+	if err != nil || !info.Mode().IsRegular() {
+		return verifyMemoKey{}, false
+	}
+	return verifyMemoKey{
+		root:       absRoot,
+		jar:        abs,
+		size:       info.Size(),
+		mtimeNanos: info.ModTime().UnixNano(),
+		want:       strings.ToLower(strings.TrimSpace(want)),
+		sigOK:      sigOK,
+	}, true
+}
+
+// jarHashCount counts whole-jar SHA-256 hashes VerifyJar has
+// actually computed in this process. It exists so tests (and
+// future debug output) can prove repeat resolves hit the memo
+// instead of re-hashing; the atomic increment is negligible
+// next to hashing a multi-MB jar.
+var jarHashCount atomic.Int64
+
 func hashFileSHA256(path string) (string, error) {
+	jarHashCount.Add(1)
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err

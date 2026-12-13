@@ -145,16 +145,25 @@ const d8DaemonWarmupSource = `public class Warmup {
 }
 `
 
-// d8DaemonWarmupArgs builds the D8 warmup dex run: the trivial
-// source, cold-compiled once with javac into a one-class jar
-// (a ~1s one-time cost at start — the warmup must dex a real
-// class, and an empty input would load almost nothing), plus
-// the args file the daemon dexes, under the daemon's warmup
-// dir. Both classpath arguments are unused (only Kotlin has a
-// kapt classpath, and the warmup class has no dependencies).
-func d8DaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (string, error) {
-	dir := c.warmupDir()
+// ensureDaemonWarmupJar returns the warmup input jar under
+// dir, cold-compiling the trivial source with javac only when
+// needed: an existing warmup.jar beside an unchanged source
+// file is reused as-is. The class is a fixed trivial input
+// (java.lang only), so bytes compiled by an older JDK stay a
+// valid D8/R8 warmup input — re-spawning javac (~1s) on every
+// daemon (re)start bought nothing. A missing/changed source
+// (a new binary with a new warmup source) or a jar that is
+// not a readable zip holding Warmup.class (a crash mid-write
+// left it truncated) rebuilds, exactly like the old
+// always-rebuild path. javacExtraArgs carries the tool's
+// javac flags (R8: --release 8; D8: none).
+func ensureDaemonWarmupJar(c *compilerDaemonClient, dir, source string, javacExtraArgs []string) (string, error) {
 	srcDir := filepath.Join(dir, "src")
+	srcPath := filepath.Join(srcDir, "Warmup.java")
+	jarPath := filepath.Join(dir, "warmup.jar")
+	if existing, err := os.ReadFile(srcPath); err == nil && string(existing) == source && warmupJarUsable(jarPath) {
+		return jarPath, nil
+	}
 	classesDir := filepath.Join(dir, "classes")
 	if err := os.MkdirAll(srcDir, 0755); err != nil {
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
@@ -162,21 +171,58 @@ func d8DaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (string, 
 	if err := os.MkdirAll(classesDir, 0755); err != nil {
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
 	}
-	srcPath := filepath.Join(srcDir, "Warmup.java")
-	if err := os.WriteFile(srcPath, []byte(d8DaemonWarmupSource), 0644); err != nil {
+	if err := os.WriteFile(srcPath, []byte(source), 0644); err != nil {
 		return "", fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
 	}
-	// Cold javac, once: the warmup input jar needs a real class
-	// file, and there is no cheaper source for one. This runs
-	// through ProcessRunner, so on Android it takes the
-	// jvm-runner javac path exactly like a cold build's javac.
+	// Cold javac: the warmup input jar needs a real class file,
+	// and there is no cheaper source for one. Through
+	// ProcessRunner, so on Android it takes the jvm-runner
+	// javac path exactly like a cold build's javac.
+	args := append(append([]string(nil), javacExtraArgs...), "-d", getShortPath(classesDir), getShortPath(srcPath))
 	pr := &utils.ProcessRunner{LogCallback: c.logLine}
-	if err := pr.RunExecutable(c.fs.JavacExe(), []string{"-d", getShortPath(classesDir), getShortPath(srcPath)}, nil); err != nil {
+	if err := pr.RunExecutable(c.fs.JavacExe(), args, nil); err != nil {
 		return "", fmt.Errorf("cannot compile the warmup source %s: %w", srcPath, err)
 	}
-	jarPath := filepath.Join(dir, "warmup.jar")
 	if err := zipOneClass(jarPath, filepath.Join(classesDir, "Warmup.class"), "Warmup.class"); err != nil {
 		return "", fmt.Errorf("cannot write the warmup jar %s: %w", jarPath, err)
+	}
+	return jarPath, nil
+}
+
+// warmupJarUsable reports whether jarPath is a readable zip
+// holding a non-empty Warmup.class — the reuse gate for
+// ensureDaemonWarmupJar, so a truncated jar from a crashed
+// start rebuilds instead of failing every later warmup.
+func warmupJarUsable(jarPath string) bool {
+	r, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name == "Warmup.class" && f.UncompressedSize64 > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// d8DaemonWarmupArgs builds the D8 warmup dex run: the trivial
+// source compiled into a one-class jar (ensureDaemonWarmupJar
+// — reused across daemon restarts, cold javac only when it is
+// missing or the source changed; the warmup must dex a real
+// class, and an empty input would load almost nothing), plus
+// the args file the daemon dexes, under the daemon's warmup
+// dir. Both classpath arguments are unused (only Kotlin has a
+// kapt classpath, and the warmup class has no dependencies).
+func d8DaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (string, error) {
+	dir := c.warmupDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
+	}
+	jarPath, err := ensureDaemonWarmupJar(c, dir, d8DaemonWarmupSource, nil)
+	if err != nil {
+		return "", err
 	}
 	argsFile := filepath.Join(dir, "d8.args")
 	args := []string{
@@ -204,15 +250,25 @@ func zipOneClass(jarPath, classPath, entryName string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	w := zip.NewWriter(f)
-	defer w.Close()
 	hdr := &zip.FileHeader{Name: entryName, Method: zip.Deflate}
 	hdr.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
 	entry, err := w.CreateHeader(hdr)
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
-	_, err = entry.Write(classBytes)
-	return err
+	if _, err := entry.Write(classBytes); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// Close explicitly, in order, surfacing errors: the warmup
+	// jar is reused across daemon restarts now
+	// (ensureDaemonWarmupJar), so a silently truncated write
+	// must fail here, not at the next warmup.
+	if err := w.Close(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }

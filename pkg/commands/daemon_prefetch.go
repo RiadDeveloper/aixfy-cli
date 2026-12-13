@@ -437,41 +437,62 @@ func (bc *BuildCommand) prefetchDaemons(cfg *config.Config, pgBuild, r8Build boo
 	}
 }
 
+// prefetchDaemonClient builds the client daemonAlreadyWarm
+// decides with. It MUST be the same client construction the
+// build's compile path uses — same jars, same extraClasspath —
+// or the fingerprint it computes can never match the running
+// daemon's and every build spawns a warmer child to no-op.
+// That was the R8 bug: this check hand-built the client with
+// extraClasspath=[r8Jar] only, while newR8DaemonClient also
+// appends tools/asm-9.11.1.jar + tools/strip-debug/ (the warm
+// strip service), so the warm check always missed, every R8
+// build spawned a detached warmer, and the wrong-list
+// fingerprint overwrote fingerprint.json — forcing the strip
+// decide to re-hash the 21 MB d8.jar as well. R8/D8 therefore
+// go through newR8DaemonClient/newD8DaemonClient here, with
+// the background semantics preserved (nil logLine, debug via
+// the mutex-guarded logger, debug=false — exactly
+// backgroundDaemonClient's contract; the fingerprint does not
+// depend on any of those, but the client stays safe to use
+// off the build goroutine).
+func (bc *BuildCommand) prefetchDaemonClient(tool string, javaMajor int) (*compilerDaemonClient, bool) {
+	switch tool {
+	case daemonToolXtend:
+		jar, err := bc.lib.AixfyXtendJar()
+		if err != nil {
+			return nil, false
+		}
+		return bc.backgroundDaemonClient(xtendDaemonTool, javaMajor, jar), true
+	case daemonToolKotlin:
+		jar, err := bc.lib.AixfycJar()
+		if err != nil {
+			return nil, false
+		}
+		return bc.backgroundDaemonClient(kotlinDaemonTool, javaMajor, jar), true
+	case daemonToolR8, daemonToolD8:
+		toolsJar, err := bc.lib.DaemonToolsJar()
+		if err != nil {
+			return nil, false
+		}
+		r8Jar, err := bc.lib.R8Jar()
+		if err != nil {
+			return nil, false
+		}
+		if tool == daemonToolD8 {
+			return newD8DaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, toolsJar, r8Jar), true
+		}
+		return newR8DaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, toolsJar, r8Jar), true
+	}
+	return nil, false
+}
+
 // daemonAlreadyWarm reports whether tool's daemon is live and
 // warm right now, so prefetch spawns no warmer child for it.
 // Any resolution failure reports false (the warmer child
 // resolves its own inputs and its start is idempotent).
 func (bc *BuildCommand) daemonAlreadyWarm(tool string, javaMajor int) bool {
-	var client *compilerDaemonClient
-	switch tool {
-	case daemonToolXtend:
-		jar, err := bc.lib.AixfyXtendJar()
-		if err != nil {
-			return false
-		}
-		client = bc.backgroundDaemonClient(xtendDaemonTool, javaMajor, jar)
-	case daemonToolKotlin:
-		jar, err := bc.lib.AixfycJar()
-		if err != nil {
-			return false
-		}
-		client = bc.backgroundDaemonClient(kotlinDaemonTool, javaMajor, jar)
-	case daemonToolR8, daemonToolD8:
-		toolsJar, err := bc.lib.DaemonToolsJar()
-		if err != nil {
-			return false
-		}
-		r8Jar, err := bc.lib.R8Jar()
-		if err != nil {
-			return false
-		}
-		daemonTool := r8DaemonTool
-		if tool == daemonToolD8 {
-			daemonTool = d8DaemonTool
-		}
-		client = bc.backgroundDaemonClient(daemonTool, javaMajor, toolsJar)
-		client.extraClasspath = []string{r8Jar}
-	default:
+	client, ok := bc.prefetchDaemonClient(tool, javaMajor)
+	if !ok {
 		return false
 	}
 	decision, _ := client.decideCompile()

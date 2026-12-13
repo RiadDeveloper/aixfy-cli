@@ -581,3 +581,98 @@ func TestDaemonStopEpochFreshEachStop(t *testing.T) {
 		seen[epoch] = true
 	}
 }
+
+// The prefetch warm-check must fingerprint the SAME client the
+// build's compile path constructs, or it can never see the
+// daemon as warm: the R8 check used to hand-build
+// extraClasspath=[r8Jar] while newR8DaemonClient also appends
+// tools/asm-9.11.1.jar + tools/strip-debug/, so every R8 build
+// spawned a detached warmer and overwrote fingerprint.json
+// with the wrong jar list (forcing a 21 MB re-hash in the
+// strip decide). Prefetch fingerprint == build fingerprint,
+// for R8 and D8, against a fake install tree carrying the
+// strip tools.
+func TestPrefetchFingerprintMatchesBuildFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIXFY_HOME", dir)
+	write := func(rel, content string) {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("platform/android-36/android.jar", "fake android.jar")
+	write("tools/aixfy-daemon-tools.jar", "fake daemon tools")
+	write("tools/asm-9.11.1.jar", "fake asm")
+	write("tools/strip-debug/StripDebug.class", "fake strip class")
+	write("optimizers/r8/d8.jar", "fake d8/r8")
+
+	fs, err := services.NewFileService(dir, services.NewDiscardingLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewDiscardingLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := NewBuildCommand(fs, services.NewDiscardingLogger(), lib)
+
+	toolsJar, err := lib.DaemonToolsJar()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r8Jar, err := lib.R8Jar()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		tool  string
+		build *compilerDaemonClient
+	}{
+		{daemonToolR8, newR8DaemonClient(fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), 17, toolsJar, r8Jar)},
+		{daemonToolD8, newD8DaemonClient(fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), 17, toolsJar, r8Jar)},
+	}
+	for _, tc := range cases {
+		prefetch, ok := bc.prefetchDaemonClient(tc.tool, 17)
+		if !ok {
+			t.Fatalf("%s: prefetchDaemonClient not ok", tc.tool)
+		}
+		if prefetch.logLine != nil {
+			t.Errorf("%s: prefetch client must carry a nil logLine (background-safe)", tc.tool)
+		}
+		if strings.Join(prefetch.fingerprintJars(), ",") != strings.Join(tc.build.fingerprintJars(), ",") {
+			t.Errorf("%s: prefetch jars %v != build jars %v", tc.tool, prefetch.fingerprintJars(), tc.build.fingerprintJars())
+		}
+		// Same daemon dir for both, like a real build: the
+		// fingerprint.json one writes is the one the other
+		// reads.
+		stateDir := filepath.Join(dir, tc.tool+"-daemon-state")
+		prefetch.dirOverride = stateDir
+		tc.build.dirOverride = stateDir
+		prefetchFP, err := prefetch.fingerprint()
+		if err != nil {
+			t.Fatalf("%s prefetch fingerprint: %v", tc.tool, err)
+		}
+		buildFP, err := tc.build.fingerprint()
+		if err != nil {
+			t.Fatalf("%s build fingerprint: %v", tc.tool, err)
+		}
+		if prefetchFP != buildFP {
+			t.Errorf("%s: prefetch fingerprint %q != build fingerprint %q — the warm check can never match", tc.tool, prefetchFP, buildFP)
+		}
+	}
+	// The R8 fingerprint really covers the strip tools (the
+	// entries the old hand-built client dropped): 4 jars =
+	// daemon-tools + d8.jar + asm + strip-debug dir.
+	r8Prefetch, ok := bc.prefetchDaemonClient(daemonToolR8, 17)
+	if !ok {
+		t.Fatal("r8 prefetch client not ok")
+	}
+	if got := len(r8Prefetch.fingerprintJars()); got != 4 {
+		t.Errorf("r8 prefetch fingerprint jars = %v, want 4 entries incl. asm + strip-debug", r8Prefetch.fingerprintJars())
+	}
+}

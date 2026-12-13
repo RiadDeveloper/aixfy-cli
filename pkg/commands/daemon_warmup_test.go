@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/services"
 )
@@ -217,5 +219,91 @@ func TestWarmMarkerLandsBeforeExtras(t *testing.T) {
 	}
 	if !sawWarm {
 		t.Fatal("warm marker must land before the extra preloads run")
+	}
+}
+
+// ensureDaemonWarmupJar reuses an existing warmup.jar beside
+// an unchanged source (no cold javac spawn on every daemon
+// restart), and rebuilds when the source changed or the jar
+// is not a usable zip. The reuse leg needs no javac at all —
+// the jar's bytes and mtime must be untouched; the rebuild
+// legs skip without javac on PATH, like the other warmup
+// tests.
+func TestEnsureDaemonWarmupJarReuseAndRebuild(t *testing.T) {
+	root := t.TempDir()
+	c := warmupTestClient(t, d8DaemonTool, root)
+	dir := filepath.Join(root, "warmup")
+	srcDir := filepath.Join(dir, "src")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "Warmup.java"), []byte(d8DaemonWarmupSource), 0644); err != nil {
+		t.Fatal(err)
+	}
+	classPath := filepath.Join(dir, "Warmup.class")
+	if err := os.WriteFile(classPath, []byte("fake class bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	jarPath := filepath.Join(dir, "warmup.jar")
+	if err := zipOneClass(jarPath, classPath, "Warmup.class"); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-24 * time.Hour)
+	if err := os.Chtimes(jarPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ensureDaemonWarmupJar(c, dir, d8DaemonWarmupSource, nil)
+	if err != nil {
+		t.Fatalf("reuse: %v", err)
+	}
+	if got != jarPath {
+		t.Errorf("reuse jar = %q, want %q", got, jarPath)
+	}
+	after, err := os.ReadFile(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Error("reuse rewrote warmup.jar — the cold javac spawn was not skipped")
+	}
+	if info, err := os.Stat(jarPath); err != nil || !info.ModTime().Equal(old) {
+		t.Errorf("reuse touched warmup.jar mtime (err=%v) — the cold javac spawn was not skipped", err)
+	}
+
+	// Rebuild legs need a real javac.
+	if _, err := exec.LookPath("javac"); err != nil {
+		t.Skip("no javac on PATH — rebuild legs need the cold javac step")
+	}
+	// Truncated jar beside an unchanged source: rebuilds
+	// instead of failing every later warmup.
+	if err := os.WriteFile(jarPath, []byte("not a zip"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureDaemonWarmupJar(c, dir, d8DaemonWarmupSource, nil); err != nil {
+		t.Fatalf("rebuild truncated jar: %v", err)
+	}
+	if !warmupJarUsable(jarPath) {
+		t.Error("truncated warmup.jar was not rebuilt into a usable jar")
+	}
+	// Changed source (a new binary's warmup source): rebuilds
+	// and rewrites the source file.
+	newSource := strings.Replace(d8DaemonWarmupSource, "Hello ", "Hi ", 1)
+	if _, err := ensureDaemonWarmupJar(c, dir, newSource, nil); err != nil {
+		t.Fatalf("rebuild changed source: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(srcDir, "Warmup.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != newSource {
+		t.Error("changed warmup source was not rewritten")
+	}
+	if !warmupJarUsable(jarPath) {
+		t.Error("warmup.jar not usable after source-change rebuild")
 	}
 }

@@ -56,7 +56,6 @@ import (
 
 	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/services"
-	"aixfy/pkg/utils"
 )
 
 // r8DaemonState is the R8 daemon's state file record — the
@@ -172,10 +171,12 @@ const r8DaemonWarmupSource = `public class Warmup {
 `
 
 // r8DaemonWarmupArgs builds the R8 warmup shrink: the trivial
-// source, cold-compiled once with javac into a one-class jar
-// (a ~1s one-time cost at start), shrunk against android.jar as
-// the library so the warmup loads R8's hierarchy model and
-// JIT-compiles the library-parsing code a real shrink spends
+// source compiled into a one-class jar (ensureDaemonWarmupJar
+// — reused across daemon restarts at --release 8, cold javac
+// only when missing or the source changed), shrunk against
+// android.jar as the library so the warmup loads R8's
+// hierarchy model and JIT-compiles the library-parsing code
+// a real shrink spends
 // its time in — a lib-less warmup would load almost nothing
 // (and fail: java.lang.Object must resolve). classpath[0] is
 // the android.jar path the start command resolved; without it
@@ -189,28 +190,14 @@ func r8DaemonWarmupArgs(c *compilerDaemonClient, classpath []string, _ string) (
 	}
 	androidJar := classpath[0]
 	dir := c.warmupDir()
-	srcDir := filepath.Join(dir, "src")
-	classesDir := filepath.Join(dir, "classes")
-	if err := os.MkdirAll(srcDir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
 	}
-	if err := os.MkdirAll(classesDir, 0755); err != nil {
-		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
-	}
-	srcPath := filepath.Join(srcDir, "Warmup.java")
-	if err := os.WriteFile(srcPath, []byte(r8DaemonWarmupSource), 0644); err != nil {
-		return "", fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
-	}
-	// Cold javac, once, at --release 8 (see the source comment).
-	// Through ProcessRunner, so on Android it takes the
-	// jvm-runner javac path exactly like a cold build's javac.
-	pr := &utils.ProcessRunner{LogCallback: c.logLine}
-	if err := pr.RunExecutable(c.fs.JavacExe(), []string{"--release", "8", "-d", getShortPath(classesDir), getShortPath(srcPath)}, nil); err != nil {
-		return "", fmt.Errorf("cannot compile the warmup source %s: %w", srcPath, err)
-	}
-	jarPath := filepath.Join(dir, "warmup.jar")
-	if err := zipOneClass(jarPath, filepath.Join(classesDir, "Warmup.class"), "Warmup.class"); err != nil {
-		return "", fmt.Errorf("cannot write the warmup jar %s: %w", jarPath, err)
+	// --release 8 (see the source comment): no invokedynamic
+	// string concat for R8 to fail on.
+	jarPath, err := ensureDaemonWarmupJar(c, dir, r8DaemonWarmupSource, []string{"--release", "8"})
+	if err != nil {
+		return "", err
 	}
 	rulesPath := filepath.Join(dir, "warmup.pro")
 	if err := os.WriteFile(rulesPath, []byte("-keep class Warmup { *; }\n"), 0644); err != nil {
