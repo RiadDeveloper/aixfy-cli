@@ -27,6 +27,17 @@ import (
 // log carries informational lines, warn carries the missing-manifest
 // warning; either may be nil.
 func mergeProjectManifests(fs *services.FileService, lib *services.LibService, cfg *config.Config, log func(string), warn func(string)) error {
+	return mergeProjectManifestsResolved(fs, cfg, func() ([]resolver.Artifact, error) {
+		return lib.ExtensionDependencies(cfg, false, false, true)
+	}, log, warn)
+}
+
+// mergeProjectManifestsResolved is mergeProjectManifests with
+// the dependency resolution supplied by the caller: the build
+// passes its extDepsMemo resolver so the closure resolves once
+// per build. The resolver runs only after the main-manifest
+// check, preserving the original error order.
+func mergeProjectManifestsResolved(fs *services.FileService, cfg *config.Config, resolveDeps func() ([]resolver.Artifact, error), log func(string), warn func(string)) error {
 	mainManifest := filepath.Join(fs.SrcDir(), "AndroidManifest.xml")
 	outputManifest := filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml")
 
@@ -44,7 +55,7 @@ func mergeProjectManifests(fs *services.FileService, lib *services.LibService, c
 		return fmt.Errorf("cannot check src/AndroidManifest.xml at %s: %w", mainManifest, err)
 	}
 
-	deps, err := lib.ExtensionDependencies(cfg, false, false, true)
+	deps, err := resolveDeps()
 	if err != nil {
 		return err
 	}

@@ -4,9 +4,7 @@ import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
 	"aixfy/pkg/sourcewalk"
-	"archive/zip"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1860,7 +1858,7 @@ func collectDepJarOptionEnums(fs *services.FileService, extraJars []string) (map
 	if len(jars) == 0 {
 		return enums, ifaces
 	}
-	set := scanDepJars(jars)
+	set := scanDepJarsCached(fs, jars)
 	resolve := func(name string) (classInfo, bool) {
 		ci, ok := set.byName[name]
 		return ci, ok
@@ -1903,34 +1901,21 @@ type jarClassSet struct {
 
 // scanDepJars parses the header of every .class file in every jar. A
 // class that appears in more than one jar keeps the first jar's copy,
-// like a classpath: the earlier jar shadows the later one.
+// like a classpath: the earlier jar shadows the later one. The build
+// path goes through scanDepJarsCached (depjar_cache.go); this
+// uncached form stays for tests.
 func scanDepJars(jars []string) *jarClassSet {
 	set := &jarClassSet{byName: make(map[string]classInfo)}
 	for _, jarPath := range jars {
-		r, err := zip.OpenReader(jarPath)
-		if err != nil {
+		classes, ok := scanOneDepJar(jarPath)
+		if !ok {
 			continue
 		}
-		for _, f := range r.File {
-			if !strings.HasSuffix(f.Name, ".class") {
-				continue
-			}
-			rc, err := f.Open()
-			if err != nil {
-				continue
-			}
-			data, err := io.ReadAll(rc)
-			rc.Close()
-			if err != nil {
-				continue
-			}
-			if ci, ok := parseClassInfo(data); ok {
-				if _, exists := set.byName[ci.name]; !exists {
-					set.byName[ci.name] = ci
-				}
+		for _, ci := range classes {
+			if _, exists := set.byName[ci.name]; !exists {
+				set.byName[ci.name] = ci
 			}
 		}
-		r.Close()
 	}
 	return set
 }

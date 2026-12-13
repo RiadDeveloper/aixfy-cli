@@ -80,7 +80,21 @@ type BuildCommand struct {
 	// list can never corrupt the memoized one. An error is
 	// cached too, like the classpath cache above.
 	extDepsMemo map[extDepsKey]extDepsResult
-	blocks      bool
+	// providedMemo / mitProvidedMemo memoize
+	// ProvidedDependencies / MitProvidedDependencies per
+	// build, same lifetime and invalidation as extDepsMemo:
+	// the desugar classpath, library jars, MIT library jars
+	// and provided resource defs each re-resolved them.
+	providedMemo    *extDepsResult
+	mitProvidedMemo *extDepsResult
+	// libraryTrioMemo memoizes the dedupe -> android.jar
+	// filter -> overlap-trim trio over the provided library
+	// jars, keyed by the input list + android.jar: R8,
+	// ProGuard and D8 each ran the whole trio (and rewrote
+	// the trimmed jars) on the identical list. Cleared with
+	// the other dep-resolution caches.
+	libraryTrioMemo map[string]libraryTrioResult
+	blocks          bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -2334,7 +2348,7 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// version skew) must reach the console and the warnings
 	// recap, and warnOnce dedups by message so the later
 	// buildCompileClasspath call never prints them twice.
-	depClasspath, cpErr := compileClasspath(bc.lib, cfg, bc.warnOnce)
+	depClasspath, cpErr := bc.compileClasspath(cfg)
 	bc.profile("pre-compile classpath", preCheckT0)
 	// Memoize for compile(): the boxes do not change between the
 	// checks and the compile, so buildCompileClasspath reuses
@@ -2698,7 +2712,9 @@ func (bc *BuildCommand) fileHashCache() *buildstate.FileHashCache {
 }
 
 func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
-	return mergeProjectManifests(bc.fs, bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) }, func(msg string) { bc.lgr.Warn(msg) })
+	return mergeProjectManifestsResolved(bc.fs, cfg, func() ([]resolver.Artifact, error) {
+		return bc.extensionDependencies(cfg, false, false, true)
+	}, func(msg string) { bc.lgr.Dbg(msg) }, func(msg string) { bc.lgr.Warn(msg) })
 }
 
 // listSourceFiles collects the .java/.kt/.aidl/.xtend sources under
@@ -3043,7 +3059,7 @@ func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, err
 	if bc.compileClasspathCacheOK {
 		cp, err = bc.compileClasspathCache, bc.compileClasspathCacheErr
 	} else {
-		cp, err = compileClasspath(bc.lib, cfg, bc.warnOnce)
+		cp, err = bc.compileClasspath(cfg)
 		bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = cp, err, true
 	}
 	if err != nil {
@@ -3079,7 +3095,7 @@ func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, err
 			// classpath is stale: clear it before recomputing
 			// and store the fresh one.
 			bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
-			if cp2, err2 := compileClasspath(bc.lib, cfg, bc.warnOnce); err2 == nil {
+			if cp2, err2 := bc.compileClasspath(cfg); err2 == nil {
 				cp = cp2
 				bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = cp2, nil, true
 			}
@@ -4224,7 +4240,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			// scope promotion alone could never put them in the
 			// .aix. A class MIT genuinely provides is still
 			// filtered — it is in the AI2 jars themselves.
-			provDeps, err := bc.lib.MitProvidedDependencies(cfg)
+			provDeps, err := bc.mitProvidedDependencies(cfg)
 			if err != nil {
 				// FIMP-2: a failed lookup used to disable the
 				// filter_mit_classes filter silently — providedClasses
@@ -4923,7 +4939,7 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 		return err
 	}
 
-	provided, err := bc.lib.ProvidedDependencies(cfg)
+	provided, err := bc.providedDependencies(cfg)
 	if err != nil {
 		return fmt.Errorf("failed to list provided dependencies for the desugar classpath: %w", err)
 	}
@@ -5025,7 +5041,7 @@ func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]
 	if bc.libraryJarsCacheOK {
 		return bc.libraryJarsCache, bc.libraryJarsCacheErr
 	}
-	provided, err := bc.lib.ProvidedDependencies(cfg)
+	provided, err := bc.providedDependencies(cfg)
 	if err != nil {
 		bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, fmt.Errorf("failed to list provided dependencies for the %s library classpath: %w", what, err), true
 		return nil, bc.libraryJarsCacheErr
@@ -5047,7 +5063,7 @@ func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]
 // library copy lives in a user provided jar would vanish from the
 // shipped .aix if stripped, so it must never be stripped.
 func (bc *BuildCommand) mitLibraryJars(cfg *config.Config, what string) ([]string, error) {
-	provided, err := bc.lib.MitProvidedDependencies(cfg)
+	provided, err := bc.mitProvidedDependencies(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list MIT-provided dependencies for the %s library classpath: %w", what, err)
 	}
@@ -5091,18 +5107,11 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
-	libraryJars, err := bc.providedLibraryJars(cfg, "ProGuard")
-	if err != nil {
-		return err
-	}
-	libraryJars = bc.deduplicateClasspathJars(libraryJars)
-
 	androidJar, err := bc.lib.AndroidJarForConfig(cfg)
 	if err != nil {
 		return err
 	}
-	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
-	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
+	libraryJars, err := bc.libraryJarsTrio(cfg, "ProGuard", androidJar)
 	if err != nil {
 		return err
 	}
@@ -5250,15 +5259,7 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	// do (same dedup, same android.jar overlap filter). A raw .aar
 	// passed as --lib made D8 resolve the wrong classes — or fail.
 	dedupT0 := time.Now()
-	libraryJars, err := bc.providedLibraryJars(cfg, "D8")
-	if err != nil {
-		return err
-	}
-	bc.profile("dex provided libs", dedupT0)
-	dedupT0 = time.Now()
-	libraryJars = bc.deduplicateClasspathJars(libraryJars)
-	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
-	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
+	libraryJars, err := bc.libraryJarsTrio(cfg, "D8", androidJar)
 	if err != nil {
 		return err
 	}
@@ -5404,13 +5405,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	libraryJars, err := bc.providedLibraryJars(cfg, "R8")
-	if err != nil {
-		return err
-	}
-	libraryJars = bc.deduplicateClasspathJars(libraryJars)
-	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
-	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
+	libraryJars, err := bc.libraryJarsTrio(cfg, "R8", androidJar)
 	if err != nil {
 		return err
 	}
@@ -5755,6 +5750,9 @@ type extDepsResult struct {
 // of Run so a reused BuildCommand starts clean.
 func (bc *BuildCommand) clearDepResolutionCaches() {
 	bc.extDepsMemo = nil
+	bc.providedMemo = nil
+	bc.mitProvidedMemo = nil
+	bc.libraryTrioMemo = nil
 	bc.compileClasspathCache, bc.compileClasspathCacheErr, bc.compileClasspathCacheOK = nil, nil, false
 	bc.libraryJarsCache, bc.libraryJarsCacheErr, bc.libraryJarsCacheOK = nil, nil, false
 }
@@ -5782,6 +5780,75 @@ func (bc *BuildCommand) extensionDependencies(cfg *config.Config, includeAi2Prov
 	deps, err := bc.lib.ExtensionDependencies(cfg, includeAi2ProvidedDeps, includeProjectProvidedDeps, includeLocal)
 	bc.extDepsMemo[key] = extDepsResult{deps: deps, err: err}
 	return append([]resolver.Artifact(nil), deps...), err
+}
+
+// providedDependencies is LibService.ProvidedDependencies
+// memoized per build (see providedMemo). Callers get a fresh
+// shallow copy, like extensionDependencies.
+func (bc *BuildCommand) providedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {
+	if bc.providedMemo == nil {
+		deps, err := bc.lib.ProvidedDependencies(cfg)
+		bc.providedMemo = &extDepsResult{deps: deps, err: err}
+	}
+	return append([]resolver.Artifact(nil), bc.providedMemo.deps...), bc.providedMemo.err
+}
+
+// mitProvidedDependencies is LibService.MitProvidedDependencies
+// memoized per build (see mitProvidedMemo).
+func (bc *BuildCommand) mitProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {
+	if bc.mitProvidedMemo == nil {
+		deps, err := bc.lib.MitProvidedDependencies(cfg)
+		bc.mitProvidedMemo = &extDepsResult{deps: deps, err: err}
+	}
+	return append([]resolver.Artifact(nil), bc.mitProvidedMemo.deps...), bc.mitProvidedMemo.err
+}
+
+// compileClasspath is the free compileClasspath routed through
+// the extDepsMemo: the (true,true,true) IDE/build set and the
+// (false,false,true) closure the stdlib collapse needs both
+// resolve once per build instead of on every classpath ask
+// (pre-compile checks, compile, the stdlib-fetch recompute,
+// the javac daemon env).
+func (bc *BuildCommand) compileClasspath(cfg *config.Config) ([]string, error) {
+	deps, err := bc.extensionDependencies(cfg, true, true, true)
+	if err != nil {
+		return nil, err
+	}
+	closure, closureErr := bc.extensionDependencies(cfg, false, false, true)
+	return compileClasspathWithDepsAndClosure(bc.lib, cfg, deps, closure, closureErr, bc.warnOnce, true)
+}
+
+// libraryTrioResult is one memoized dedupe/filter/trim answer.
+type libraryTrioResult struct {
+	jars []string
+	err  error
+}
+
+// libraryJarsTrio runs the dedupe -> android.jar-filter ->
+// overlap-trim trio over the provided library jars, memoized
+// per build on the input list + android.jar: R8, ProGuard and
+// D8 all ask for the identical list, and the trio (plus the
+// trimmed-jar writes) used to run once per asker. The trimmed
+// jars land at deterministic paths with deterministic bytes,
+// so the second asker reuses the first asker's files. Callers
+// get a copy: ProGuard appends android.jar to its list.
+func (bc *BuildCommand) libraryJarsTrio(cfg *config.Config, what, androidJar string) ([]string, error) {
+	libraryJars, err := bc.providedLibraryJars(cfg, what)
+	if err != nil {
+		return nil, err
+	}
+	key := androidJar + "\x00" + strings.Join(libraryJars, "\x00")
+	if bc.libraryTrioMemo == nil {
+		bc.libraryTrioMemo = make(map[string]libraryTrioResult)
+	}
+	if r, ok := bc.libraryTrioMemo[key]; ok {
+		return append([]string(nil), r.jars...), r.err
+	}
+	jars := bc.deduplicateClasspathJars(libraryJars)
+	jars = bc.filterJarsAgainstLibJar(jars, androidJar)
+	jars, err = bc.trimOverlappingClasspathJars(jars, bc.fs.BuildFilesDir())
+	bc.libraryTrioMemo[key] = libraryTrioResult{jars: jars, err: err}
+	return append([]string(nil), jars...), err
 }
 
 // kotlinRefResult is one memoized mergedJarsRefKotlin answer (S14).
@@ -8620,6 +8687,17 @@ type jarClassScan struct {
 	mtime   int64 // UnixNano
 	classes []string
 	sigs    map[string]classSig
+	// fresh marks an entry validated or scanned in this
+	// build: jarScan serves it without re-statting the jar
+	// (the trio asks for the same jars repeatedly, and library
+	// jars are immutable inputs for one Run — the cache resets
+	// at the top of Run). Entries loaded from disk start
+	// un-fresh and validate by size+mtime once. The hit is
+	// only trusted inside a real build (bc.fs set) and never
+	// for jars under the build dir: scratch jars there (the
+	// trio's trimmed outputs) can be rewritten mid-build and
+	// must revalidate.
+	fresh bool
 }
 
 // jarScan returns the cached listing of one jar: the .class entry
@@ -8628,13 +8706,33 @@ type jarClassScan struct {
 // every classpath jar three times per D8/shrinker step, and the
 // listing + signature read is one central-directory pass per jar
 // per build.
+// pathUnderDir reports whether path lives under dir (both made
+// absolute first; a relative path reads against the cwd).
+func pathUnderDir(path, dir string) bool {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absPath)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 	if !bc.jarScanCacheLoaded {
 		bc.jarScanCacheLoaded = true
 		bc.jarClassCache = loadJarScanCache(bc.fs)
 	}
+	if e, ok := bc.jarClassCache[path]; ok && e.fresh && bc.fs != nil && !pathUnderDir(path, bc.fs.BuildDir()) {
+		return e, nil
+	}
 	if info, err := os.Stat(path); err == nil {
 		if e, ok := bc.jarClassCache[path]; ok && e.size == info.Size() && e.mtime == info.ModTime().UnixNano() {
+			e.fresh = true
+			bc.jarClassCache[path] = e
 			return e, nil
 		}
 	}
@@ -8656,6 +8754,7 @@ func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 		}
 		scan.size = info.Size()
 		scan.mtime = info.ModTime().UnixNano()
+		scan.fresh = true
 		bc.jarClassCache[path] = scan
 		// S7: a fresh listing means the persistent cache has
 		// something new to save when Run exits.

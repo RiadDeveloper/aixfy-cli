@@ -203,7 +203,7 @@ func (bc *BuildCommand) tryJavacDaemonCompile(daemonToolsJar string, javaMajor i
 // compile itself needs no env at all (-proc:none).
 func javacDaemonEnvForStart(bc *BuildCommand) ([]string, string) {
 	if cfg, err := config.LoadConfig(bc.fs.ConfigFile()); err == nil {
-		if cp, err := compileClasspath(bc.lib, cfg, bc.warnOnce); err == nil {
+		if cp, err := bc.compileClasspath(cfg); err == nil {
 			env := javacDaemonEnv(bc, cp)
 			return env, javacDaemonEnvHash(env)
 		}

@@ -224,7 +224,7 @@ func compileClasspathWithDepsAndClosure(lib *services.LibService, cfg *config.Co
 	// stdlib after let the editor list and the javac list (this
 	// function backs both, via BuildCommand.buildCompileClasspath)
 	// diverge on overlapping jars.
-	compileClasspath = dedupeClasspathJars(compileClasspath)
+	compileClasspath = dedupeClasspathJars(lib, compileClasspath)
 
 	return compileClasspath, nil
 }
@@ -261,28 +261,22 @@ func validStdlibJar(jar string) bool {
 // overlap, which would silently lose the jar's unique classes. It has
 // no logger, so dropped jars are not reported here — the build path
 // keeps its own logging version, and a fully-duplicate jar is routine
-// in the editor classpath, not something the user can act on.
-func dedupeClasspathJars(jarPaths []string) []string {
+// in the editor classpath, not something the user can act on. The
+// per-jar class lists come from the persistent classpath cache
+// (classpath_dedupe_cache.go): listing ~106 jars serially on every
+// build was most of the pre-compile classpath step, and the dedupe
+// decision itself — order-dependent, so never cached — stays
+// sequential over the lists. A nil lib lists uncached, in parallel.
+func dedupeClasspathJars(lib *services.LibService, jarPaths []string) []string {
 	type jarInfo struct {
 		path    string
 		classes []string
 	}
 
-	var jars []jarInfo
-	for _, path := range jarPaths {
-		r, err := zip.OpenReader(path)
-		if err != nil {
-			jars = append(jars, jarInfo{path: path, classes: nil})
-			continue
-		}
-		var classes []string
-		for _, f := range r.File {
-			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-				classes = append(classes, f.Name)
-			}
-		}
-		r.Close()
-		jars = append(jars, jarInfo{path: path, classes: classes})
+	lists := classpathJarCacheFor(lib).classesFor(jarPaths)
+	jars := make([]jarInfo, len(jarPaths))
+	for i, path := range jarPaths {
+		jars[i] = jarInfo{path: path, classes: lists[i]}
 	}
 
 	seenClasses := make(map[string]string)

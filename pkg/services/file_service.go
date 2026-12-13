@@ -412,6 +412,17 @@ func (fs *FileService) ResolveLibPath(subPaths ...string) (string, bool) {
 	return "", false
 }
 
+// SharedCacheDir returns the shared dependency-cache directory:
+// cache/ next to the binary (portable install) or <home>/cache.
+// The fingerprint cache, jar-scan cache and classpath caches
+// live there, shared by every project on the install.
+func (fs *FileService) SharedCacheDir() string {
+	if p, ok := fs.ResolveLibPath("cache"); ok {
+		return p
+	}
+	return filepath.Join(fs.AIXFYHomeDir, "cache")
+}
+
 func (fs *FileService) LibsDir() string {
 	if localPath, ok := fs.ResolveLibPath("libs"); ok {
 		return localPath

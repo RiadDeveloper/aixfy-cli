@@ -447,7 +447,7 @@ func (bc *BuildCommand) aarDeclaredClasses(cfg *config.Config) (map[string][]str
 	if bc.lib == nil {
 		return declared, nil
 	}
-	deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
+	deps, err := bc.extensionDependencies(cfg, false, false, true)
 	if err != nil {
 		return nil, err
 	}

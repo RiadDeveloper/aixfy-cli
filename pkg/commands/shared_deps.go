@@ -180,7 +180,7 @@ func (bc *BuildCommand) validateSharedDeps(cfg *config.Config) error {
 	if len(cfg.SharedDeps) == 0 {
 		return nil
 	}
-	deps, err := bc.lib.ExtensionDependencies(cfg, false, true, true)
+	deps, err := bc.extensionDependencies(cfg, false, true, true)
 	if err != nil {
 		return fmt.Errorf("shared_deps: could not list resolved dependencies: %w", err)
 	}

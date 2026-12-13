@@ -162,6 +162,13 @@ func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {
 // bundled android.jar for. It falls back to the platform constant
 // only when no bundled jar exists at all, so the error in
 // AndroidJarPath still names a level.
+// SharedCacheDir is the install's shared cache directory (see
+// FileService.SharedCacheDir): where the per-jar classpath
+// caches live.
+func (ls *LibService) SharedCacheDir() string {
+	return ls.fs.SharedCacheDir()
+}
+
 func (ls *LibService) bundledDefaultLevel() int {
 	if levels := ls.BundledAndroidLevels(); len(levels) > 0 {
 		return levels[len(levels)-1]

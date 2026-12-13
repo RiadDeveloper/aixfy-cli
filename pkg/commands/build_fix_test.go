@@ -85,7 +85,7 @@ func TestDedupeClasspathJarsMirrorBoundary(t *testing.T) {
 	jarB := makeTestClassJar(t, almost...)
 	jarC := makeTestClassJar(t, first...)
 
-	got := dedupeClasspathJars([]string{jarA, jarB, jarC})
+	got := dedupeClasspathJars(nil, []string{jarA, jarB, jarC})
 	if len(got) != 2 || got[0] != jarA || got[1] != jarB {
 		t.Fatalf("mirror: expected [jarA jarB], got %v", got)
 	}

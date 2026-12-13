@@ -823,7 +823,7 @@ func unionStyleableAttrs(dst, src []string) []string {
 // provided AARs (App Inventor's own runtime libraries) — the
 // exclusion set: resources they define are not renamed.
 func (bc *BuildCommand) providedResDefs(cfg *config.Config) (*resourceDefs, error) {
-	provided, err := bc.lib.ProvidedDependencies(cfg)
+	provided, err := bc.providedDependencies(cfg)
 	if err != nil {
 		return nil, err
 	}

@@ -1460,10 +1460,7 @@ func loadCacheBox(path string) map[string]string {
 // SharedCacheDir returns the shared dependency-cache directory: cache/
 // next to the binary (portable install) or <home>/cache.
 func SharedCacheDir(fs *services.FileService) string {
-	if p, ok := fs.ResolveLibPath("cache"); ok {
-		return p
-	}
-	return filepath.Join(fs.AIXFYHomeDir, "cache")
+	return fs.SharedCacheDir()
 }
 
 // hashCachedArtifacts feeds the contents of the resolved remote
