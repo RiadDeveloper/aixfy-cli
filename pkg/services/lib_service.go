@@ -316,6 +316,25 @@ func (ls *LibService) ai2ProvidedParts(cfg *config.Config) (local, cached []reso
 			}
 		}
 	}
+	// CacheBox.Keys iterates a Go map, so the cached order flipped
+	// between builds (kotlin-stdlib vs annotations first) — and
+	// with it the R8/D8 library-jar order and their cache keys, so
+	// Kotlin projects carried two dex/R8 cache variants and paid
+	// an extra miss per variant. Sort the cached half by
+	// coordinate (then file), the same canonical order
+	// ExtensionDependencies already returns. Only this half is
+	// sorted: the local runtime jars keep their directory order
+	// after it, exactly as before, so the chosen order is one of
+	// the two the random iteration already produced — and the two
+	// jars in this box today (kotlin-stdlib, annotations) share
+	// no classes, so their relative order cannot change
+	// duplicate-class resolution either.
+	sort.Slice(cached, func(i, j int) bool {
+		if cached[i].Coordinate != cached[j].Coordinate {
+			return cached[i].Coordinate < cached[j].Coordinate
+		}
+		return cached[i].ArtifactFile < cached[j].ArtifactFile
+	})
 	return local, cached, appinventorDir, androidErr
 }
 
