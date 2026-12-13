@@ -472,7 +472,7 @@ func TestInstallShC8R11TamperedGradleLauncherRefusedByR22Gate(t *testing.T) {
 	// jar-security line and exits 0 (a warn-only doctor run).
 	bad := fakeDist(t)
 	distProcessor(t, bad, "good-processor-jar")
-	if err := os.WriteFile(filepath.Join(bad, "tools", "aixfy-gradle-9.9.3.jar"), distProcessorBytes(t, "tampered-gradle-launcher"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(bad, "tools", "aixfy-gradle-9.9.4.jar"), distProcessorBytes(t, "tampered-gradle-launcher"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runInstallSh(t, home, bad, "--no-modify-path")
@@ -493,7 +493,7 @@ func TestInstallShC8R11TamperedGradleLauncherRefusedByR22Gate(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-processor.jar")); string(got) != string(distProcessorBytes(t, "good-processor-jar")) {
 		t.Errorf("processor jar after refused install is %q, want the good jar back", got)
 	}
-	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-gradle-9.9.3.jar")); string(got) != string(minimalZip) {
+	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-gradle-9.9.4.jar")); string(got) != string(minimalZip) {
 		t.Errorf("launcher jar after refused install is not the good jar back (D8R11-02)")
 	}
 	for _, name := range []string{"platform.old", "runtime.old", "compilers.old", "optimizers.old", "tools.old", "aixfy.old"} {
@@ -629,7 +629,7 @@ func TestInstallPs1C8R11JarSecurityWarnRefusal(t *testing.T) {
 	}
 	launcherLine := ""
 	for _, line := range strings.Split(fakeText, "\n") {
-		if strings.Contains(line, "grep -q tampered") && strings.Contains(line, "aixfy-gradle-9.9.3.jar") {
+		if strings.Contains(line, "grep -q tampered") && strings.Contains(line, "aixfy-gradle-9.9.4.jar") {
 			launcherLine = line
 			break
 		}

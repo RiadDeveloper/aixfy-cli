@@ -413,7 +413,7 @@ func TestPackageApkAssemble(t *testing.T) {
 	}
 	assets := []packageApkAsset{
 		{name: "cli/aixfy-android-bundle.zip", path: bundlePath},
-		{name: "tools/aixfy-gradle-9.9.3.jar", path: gradlePath},
+		{name: "tools/aixfy-gradle-9.9.4.jar", path: gradlePath},
 	}
 	out := filepath.Join(dir, "out.apk")
 	if err := assemblePackageApk(linked, dexDir, soPath, runnerPath, aapt2Path, assets, out); err != nil {
@@ -447,7 +447,7 @@ func TestPackageApkAssemble(t *testing.T) {
 		"lib/arm64-v8a/libaixfy_jvm_runner.so": zip.Store,
 		"lib/arm64-v8a/libaapt2.so":            zip.Store,
 		"assets/cli/aixfy-android-bundle.zip":  zip.Store,
-		"assets/tools/aixfy-gradle-9.9.3.jar":  zip.Store,
+		"assets/tools/aixfy-gradle-9.9.4.jar":  zip.Store,
 	}
 	if len(methods) != len(want) {
 		t.Fatalf("assembled entries = %v, want %v", methods, want)

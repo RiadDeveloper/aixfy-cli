@@ -226,7 +226,7 @@ func TestInstallPs1C8R6FromDirGateAndDoctorCwd(t *testing.T) {
 		"tools/aixfy-processor.jar",
 		"tools/aixfy-desugar.jar",
 		"tools/aixfy-relocator.jar",
-		"tools/aixfy-gradle-9.9.3.jar",
+		"tools/aixfy-gradle-9.9.4.jar",
 		"optimizers/r8/d8.jar",
 		"tools/jetifier.jar",
 		"tools/asm-9.11.1.jar",

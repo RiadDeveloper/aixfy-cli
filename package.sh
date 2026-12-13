@@ -87,10 +87,10 @@ GRADLE_PKG_GRADLEW="$AIXFY_HOME/aixfy-gradle-package/gradlew"
 if [ -f "$GRADLE_PKG_GRADLEW" ]; then
     echo "==> Rebuilding Gradle launcher jar..."
     if ! (cd "$AIXFY_HOME/aixfy-gradle-package" && ./gradlew shadowJar --no-daemon -q); then
-        note_gradle_failed "tools/aixfy-gradle-9.9.3.jar" "gradlew shadowJar failed"
+        note_gradle_failed "tools/aixfy-gradle-9.9.4.jar" "gradlew shadowJar failed"
     fi
 else
-    note_gradle_failed "tools/aixfy-gradle-9.9.3.jar" "gradlew not found in aixfy-gradle-package"
+    note_gradle_failed "tools/aixfy-gradle-9.9.4.jar" "gradlew not found in aixfy-gradle-package"
 fi
 
 AIXFYC_GRADLEW="$AIXFY_HOME/aixfy-kotlin-compiler/gradlew"
@@ -139,7 +139,7 @@ fi
 # The Gradle launcher jar is a Git LFS file: a fresh clone without
 # `git lfs pull` only has a 134-byte pointer for it — fail fast instead
 # of shipping the pointer in dist/ (same guard as scripts/release.sh).
-GRADLE_JAR="$AIXFY_HOME/tools/aixfy-gradle-9.9.3.jar"
+GRADLE_JAR="$AIXFY_HOME/tools/aixfy-gradle-9.9.4.jar"
 if [ -f "$GRADLE_JAR" ]; then
     if [ "$(wc -c < "$GRADLE_JAR" | tr -d ' ')" -le 1000 ]; then
         echo "Error: $GRADLE_JAR is an LFS pointer, not the real jar. Run 'git lfs pull' first."
@@ -176,7 +176,7 @@ for jar in \
     "tools/desugar_jdk_libs-2.1.5.jar" \
     "tools/desugar_jdk_libs_configuration-2.1.5.jar" \
     "tools/aixfy-relocator.jar" \
-    "tools/aixfy-gradle-9.9.3.jar" \
+    "tools/aixfy-gradle-9.9.4.jar" \
     "optimizers/r8/d8.jar" \
     "tools/jetifier.jar" \
     "tools/asm-9.11.1.jar" \

@@ -61,7 +61,7 @@ cause of the last setup failure is persisted in
 - The CLI bundle zip (`dist-release/aixfy-android-bundle.zip`,
   built by `scripts/release.sh --android-bundle`) — shipped as
   an APK asset. The Gradle launcher jar
-  (`tools/aixfy-gradle-9.9.3.jar`) is shipped as its own asset
+  (`tools/aixfy-gradle-9.9.4.jar`) is shipped as its own asset
   only when the bundle does not already carry it (newer bundles
   include it under `tools/`; the released v1.0.0 bundle does not,
   so the standalone copy is used there).
@@ -114,6 +114,6 @@ exception in `pkg/commands/deps.go`, the Termux-clang mode in
 `pkg/commands/doctor.go` all hang off `termuxLikeEnv()` in
 `doctor.go` and keep compiling either way — reverting them is
 optional. If the bundle should go back to Maven-only, restore
-the `rm -f "$BUNDLE_STAGE/tools/aixfy-gradle-9.9.3.jar"` line in
+the `rm -f "$BUNDLE_STAGE/tools/aixfy-gradle-9.9.4.jar"` line in
 `scripts/release.sh` (the bundle grows ~134 MB while the jar is
 included).

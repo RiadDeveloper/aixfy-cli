@@ -80,7 +80,7 @@ const packageApkTemplateEnv = "AIXFY_APK_TEMPLATE"
 
 // packageApkGradleJar is the Gradle launcher jar shipped as an
 // asset so Gradle works on-device.
-const packageApkGradleJar = "aixfy-gradle-9.9.3.jar"
+const packageApkGradleJar = "aixfy-gradle-9.9.4.jar"
 
 // packageApkBundleName is the release bundle zip shipped as an
 // asset (the CLI input the app extracts).

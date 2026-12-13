@@ -1,9 +1,9 @@
 #!/bin/bash
-# Manual rebuild of the Gradle launcher jar (tools/aixfy-gradle-9.9.3.jar)
+# Manual rebuild of the Gradle launcher jar (tools/aixfy-gradle-9.9.4.jar)
 # without Gradle (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-gradle-package/build.gradle.kts (kotlinc, jvmToolchain 11,
 # shadowJar of gradle-tooling-api + slf4j-simple + stdlib, embedding the
-# gradle-9.9.3-bin.zip resource). The module's own classes are obfuscated
+# gradle-9.9.4-bin.zip resource). The module's own classes are obfuscated
 # with ProGuard 7.4.2 (own code only — the ~140 MB tooling API stays a
 # library jar) and the final jar is signed with jarsigner
 # (docs/jar-security.md §3).
@@ -15,21 +15,21 @@
 # is not an option. Instead this script starts from the shipped jar
 # (same version — see PREV_VERSION below) and swaps exactly the parts
 # that changed with the Gradle version:
-#   1. the gradle-tooling-api payload (2,394 entries in 9.9.2): every
+#   1. the gradle-tooling-api payload (the entry count shifts a little per release): every
 #      entry of the old tooling-api jar is dropped, every entry of the
 #      new one is added. Safe because the shadow build does no
 #      relocation, and the ONLY entry the tooling-api shares with any
 #      other merged jar (kotlin-stdlib, slf4j-simple, slf4j-api) is
 #      META-INF/MANIFEST.MF, which is the shadow jar's own manifest
-#      and is never touched. The 9.9.2 -> 9.9.3 tooling-api POMs
+#      and is never touched. The 9.9.3 -> 9.9.4 tooling-api POMs
 #      differ only in the version number (sole dependency slf4j-api
 #      2.0.17 in both), so no transitive jar is added or lost.
-#   2. the embedded distribution: gradle-9.9.2-bin.zip out,
-#      gradle-9.9.3-bin.zip in (SHA-256 verified against the checksum
+#   2. the embedded distribution: gradle-9.9.3-bin.zip out,
+#      gradle-9.9.4-bin.zip in (SHA-256 verified against the checksum
 #      published by services.gradle.org).
 #   3. this module's own classes + .kotlin_module, freshly compiled
 #      with kotlinc against the new tooling-api (Main.kt's default
-#      version is 9.9.3).
+#      version is 9.9.4).
 #   4. the kotlin-stdlib payload: the build file pins 2.4.21, and
 #      the shipped jar already carries 2.4.21 (the 9.9.2 rebuild
 #      swapped it in) — so the drop set covers BOTH the 1.9.24
@@ -55,7 +55,7 @@
 # with AIXFY_HOME_DIR. No absolute /home/hatch paths are hardcoded.
 set -euo pipefail
 
-GRADLE_VERSION="9.9.3"
+GRADLE_VERSION="9.9.4"
 # Bump: the base is the currently shipped jar
 # (tools/aixfy-gradle-9.9.3.jar). To bump the Gradle version again,
 # set PREV_VERSION to the currently shipped version and
@@ -68,15 +68,15 @@ PREV_VERSION="9.9.3"
 # repo.gradle.org (Gradle's own repo; the artifact is NOT on Maven
 # Central). Verify with: sha1sum <jar> (the .sha1 file beside it on
 # the repo carries the bare hash, no filename).
-TOOLING_API_SHA1="71ddca1b69e6b80a014d0fef4ab09defb7dc6328"
+TOOLING_API_SHA1="cc0b714c8dcaf70bb1558f896b073dc523f98a46"
 # SHA-1 of gradle-tooling-api-$PREV_VERSION.jar, same source — the
 # drop set when the old jar is no longer in the Gradle cache (it is
-# the value this script carried for 9.9.2 before the bump; the
+# the value this script carried for 9.9.3 before the bump; the
 # download below verifies it before trusting it).
-OLD_TOOLING_API_SHA1="5a34432c70ccca685eba009056adb30b7882d2a2"
+OLD_TOOLING_API_SHA1="71ddca1b69e6b80a014d0fef4ab09defb7dc6328"
 # SHA-256 of gradle-$GRADLE_VERSION-bin.zip as published by
 # https://services.gradle.org/distributions/ (checksumUrl beside it).
-GRADLE_ZIP_SHA256="4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
+GRADLE_ZIP_SHA256="b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b"
 
 # Portable file hashes: macOS ships shasum, not sha1sum/sha256sum.
 sha1_file() { if command -v sha1sum >/dev/null 2>&1; then sha1sum < "$1" | awk '{print $1}'; else shasum -a 1 < "$1" | awk '{print $1}'; fi; }

@@ -516,10 +516,10 @@ func TestCheckToolJarsGradleTamperWarns(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tree, "platform"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	makeTestJar(t, filepath.Join(tree, "tools", "aixfy-gradle-9.9.3.jar"), "com/example/Fake.class")
+	makeTestJar(t, filepath.Join(tree, "tools", "aixfy-gradle-9.9.4.jar"), "com/example/Fake.class")
 	manifest := `{
   "files": {
-    "tools/aixfy-gradle-9.9.3.jar": "0000000000000000000000000000000000000000000000000000000000000000"
+    "tools/aixfy-gradle-9.9.4.jar": "0000000000000000000000000000000000000000000000000000000000000000"
   }
 }
 `

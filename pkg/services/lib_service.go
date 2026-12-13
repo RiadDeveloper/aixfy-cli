@@ -58,7 +58,7 @@ const (
 	// instead of as a hardcoded version at every use site. A bump
 	// changes GradleLauncherJar and the uninstall daemon-stop
 	// together — neither can silently fall behind the other.
-	GradleVersion = "9.9.3"
+	GradleVersion = "9.9.4"
 	// GradleLauncherJar is the bundled Gradle launcher jar the
 	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
 	// instead of a hardcoded filename at every use site.

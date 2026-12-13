@@ -13,7 +13,7 @@ func TestGradleNoiseLine(t *testing.T) {
 		"SLF4J(W): Defaulting to no-operation (NOP) logger implementation",
 		"SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.",
 		"SLF4J(W): Class path contains SLF4J bindings targeting slf4j-api versions 1.7.x or earlier.",
-		"SLF4J(W): Ignoring binding found at [jar:file:/C:/Users/Riad/.aixfy/tools/aixfy-gradle-9.9.3.jar!/org/slf4j/impl/StaticLoggerBinder.class]",
+		"SLF4J(W): Ignoring binding found at [jar:file:/C:/Users/Riad/.aixfy/tools/aixfy-gradle-9.9.4.jar!/org/slf4j/impl/StaticLoggerBinder.class]",
 		"SLF4J(W): See https://www.slf4j.org/codes.html#ignoredBindings for an explanation.",
 		"   SLF4J(I): some info line with leading spaces",
 	}

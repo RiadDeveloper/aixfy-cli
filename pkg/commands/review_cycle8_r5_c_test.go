@@ -147,7 +147,7 @@ func TestPackageBatC8R5GradleFailureFailsClosed(t *testing.T) {
 		`tools\aixfy-processor.jar`,
 		`tools\aixfy-desugar.jar`,
 		`tools\aixfy-relocator.jar`,
-		`tools\aixfy-gradle-9.9.3.jar`,
+		`tools\aixfy-gradle-9.9.4.jar`,
 		`compilers\kotlin-compiler\kotlin-compiler-*.jar`,
 	} {
 		if !strings.Contains(batText, "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! "+jar) {

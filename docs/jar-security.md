@@ -17,7 +17,7 @@ Own jars (scope — only these):
 | Annotation processor | `aixfy-annotation-processor/` | `tools/aixfy-processor.jar` |
 | Desugar core | `aixfy-desugar-core/` | `tools/aixfy-desugar.jar` |
 | Relocator | `aixfy-relocator/` | `tools/aixfy-relocator.jar` |
-| Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.3.jar` |
+| Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.4.jar` |
 | Kotlin driver (AixfyC) | `aixfy-kotlin-compiler/` | `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` |
 | Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` |
 | Category check (diagnostic-only, ungated — see §2) | `aixfy-category-check/` | `tools/aixfy-category-check.jar` |
@@ -490,7 +490,7 @@ No behaviour change besides the security checks.
   the tool refuses to run the changed jar (hash mismatch) — that is the
   check working, not a bug.
 - **Gradle launcher rebuild is a bump:** `scripts/rebuild-gradle-launcher-jar.sh`
-  uses the currently shipped jar (`tools/aixfy-gradle-9.9.3.jar`) as its
+  uses the currently shipped jar (`tools/aixfy-gradle-9.9.4.jar`) as its
   base and swaps in the new version's tooling-api payload and embedded
   distribution. To bump Gradle again, set PREV_VERSION to the shipped
   version and GRADLE_VERSION to the new one. (A same-version rebuild

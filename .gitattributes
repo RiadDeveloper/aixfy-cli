@@ -14,8 +14,8 @@
 # - If a file is only needed to rebuild/regenerate something, or only
 #   for docs (e.g. assets/aixfy-logo-4k.png, 8 MB, README-only),
 #   track that path in LFS here instead of adding it as a plain blob.
-aixfy-gradle-package/src/main/resources/gradle-9.9.3-bin.zip filter=lfs diff=lfs merge=lfs -text
-tools/aixfy-gradle-9.9.3.jar filter=lfs diff=lfs merge=lfs -text
+aixfy-gradle-package/src/main/resources/gradle-9.9.4-bin.zip filter=lfs diff=lfs merge=lfs -text
+tools/aixfy-gradle-9.9.4.jar filter=lfs diff=lfs merge=lfs -text
 *.jar binary
 
 # Real-key fixture (2026-12-02, CI run 46814299198): the manifest is

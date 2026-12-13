@@ -251,7 +251,7 @@ build_and_zip android arm64 "AIXFY-arm64-android.zip"       "aixfy"
 # package.sh first if the Kotlin tool jars need rebuilding). A fresh
 # clone without `git lfs pull` only has a 134-byte LFS pointer for
 # the Gradle launcher jar — fail fast instead of shipping the pointer.
-GRADLE_JAR="tools/aixfy-gradle-9.9.3.jar"
+GRADLE_JAR="tools/aixfy-gradle-9.9.4.jar"
 if [ -f "$GRADLE_JAR" ]; then
   if [ "$(wc -c < "$GRADLE_JAR" | tr -d ' ')" -le 1000 ]; then
     echo "Error: $GRADLE_JAR is an LFS pointer, not the real jar. Run 'git lfs pull' first."
@@ -464,7 +464,7 @@ if $ANDROID_BUNDLE; then
   #     jdk/etc/profile.d/java.sh: nothing on the phone execs or
   #     reads them (javac/keytool stay: `aixfy apk` execs them).
   #   - KEPT deliberately: jdk/legal (licence notices), the
-  #     bundle-root `aixfy` binary, tools/aixfy-gradle-9.9.3.jar
+  #     bundle-root `aixfy` binary, tools/aixfy-gradle-9.9.4.jar
   #     (Gradle on-device), jdk/lib/modules + libjvm.so (the JVM),
   #     compilers/*, tools/rt.jar (desugar bootclasspath).
   # Saves ~30.8 MB compressed off the bundle (~464 MB APK -> ~433 MB).

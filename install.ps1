@@ -634,7 +634,7 @@ if ($FromDir) {
     # C8R11-01: every gate jar gets the deep check, not just asm/rt
     # (C8R10-01) -- a CRC-corrupt processor, runtime jar or bundled
     # AAR passed the 2-byte check and installed with exit 0.
-    foreach ($jar in @("tools/aixfy-processor.jar", "tools/aixfy-desugar.jar", "tools/aixfy-relocator.jar", "tools/aixfy-gradle-9.9.3.jar", "optimizers/r8/d8.jar", "tools/jetifier.jar", "tools/asm-9.11.1.jar", "optimizers/proguard/proguard-7.10.0.jar", "tools/rt.jar", "platform/android-36/android.jar")) {
+    foreach ($jar in @("tools/aixfy-processor.jar", "tools/aixfy-desugar.jar", "tools/aixfy-relocator.jar", "tools/aixfy-gradle-9.9.4.jar", "optimizers/r8/d8.jar", "tools/jetifier.jar", "tools/asm-9.11.1.jar", "optimizers/proguard/proguard-7.10.0.jar", "tools/rt.jar", "platform/android-36/android.jar")) {
         $full = Join-Path $FromDir $jar
         if (-not (Test-Path -LiteralPath $full)) { $missingJars += $jar }
         elseif ((Get-Item -LiteralPath $full).Length -eq 0) { $invalidJars += "$jar (empty)" }
