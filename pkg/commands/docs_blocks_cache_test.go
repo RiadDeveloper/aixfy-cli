@@ -60,7 +60,7 @@ func mtime(t *testing.T, path string) time.Time {
 
 func TestDocsBlocksCacheHitSkipsAndRestoresPlaceholder(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, ".AIXFY", docsBlocksCacheFileName)); err != nil {
@@ -81,7 +81,7 @@ func TestDocsBlocksCacheHitSkipsAndRestoresPlaceholder(t *testing.T) {
 	}
 	old := ageOutputs(t, cwd)
 
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := mtime(t, docsBlocksPNG(t, cwd)); !got.Equal(old) {
@@ -148,7 +148,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 	for name, damage := range cases {
 		t.Run(name, func(t *testing.T) {
 			raw, cwd := docsBlocksCacheFixture(t)
-			if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 				t.Fatal(err)
 			}
 			wantPNG, err := os.ReadFile(docsBlocksPNG(t, cwd))
@@ -157,7 +157,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 			}
 			damage(t, cwd)
 			old := ageOutputs(t, cwd)
-			if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 				t.Fatal(err)
 			}
 			if got := mtime(t, docsBlocksPNG(t, cwd)); got.Equal(old) {
@@ -176,7 +176,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 			}
 			// And the next call hits again.
 			old = ageOutputs(t, cwd)
-			if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 				t.Fatal(err)
 			}
 			if got := mtime(t, docsBlocksPNG(t, cwd)); !got.Equal(old) {
@@ -188,7 +188,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 
 func TestDocsBlocksCacheInvalidation(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -198,7 +198,7 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(changed), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "blocks", "appinventor", "Demo", "Method", "Salute.png")); err != nil {
@@ -210,7 +210,7 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 
 	// shadow_blocks toggle regenerates (different PNG bytes).
 	old := ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "", true); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", true); err != nil {
 		t.Fatal(err)
 	}
 	salute := filepath.Join(cwd, "out", "blocks", "appinventor", "Demo", "Method", "Salute.png")
@@ -220,7 +220,7 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 
 	// target_platform change regenerates the docs for that builder.
 	old = ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "kodular", true); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "kodular", true); err != nil {
 		t.Fatal(err)
 	}
 	if got := mtime(t, salute); got.Equal(old) {
@@ -234,16 +234,16 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 		t.Error("docs must be regenerated for the new target platform")
 	}
 
-	// A different aixfy binary (generator change) regenerates.
-	orig := docsBlocksBinaryHash
-	docsBlocksBinaryHash = func() (string, error) { return "different-binary", nil }
-	defer func() { docsBlocksBinaryHash = orig }()
+	// The key carries no binary hash: an Aixfy release whose
+	// generators did not change keeps hitting (the generator
+	// version constant is the invalidation lever, covered in
+	// TestDocsBlocksCacheKeyCoverage).
 	old = ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "kodular", true); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "kodular", true); err != nil {
 		t.Fatal(err)
 	}
-	if got := mtime(t, salute); got.Equal(old) {
-		t.Error("binary change must regenerate")
+	if got := mtime(t, salute); !got.Equal(old) {
+		t.Error("unchanged inputs must hit regardless of the binary")
 	}
 }
 
@@ -251,14 +251,14 @@ func TestDocsBlocksCacheModes(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
 
 	// Blocks only: no docs, and a second call hits.
-	if err := generateDocsAndBlocks(raw, cwd, false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "documentation.md")); !os.IsNotExist(err) {
 		t.Error("blocks-only build must not write documentation.md")
 	}
 	old := ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := mtime(t, docsBlocksPNG(t, cwd)); !got.Equal(old) {
@@ -267,13 +267,13 @@ func TestDocsBlocksCacheModes(t *testing.T) {
 
 	// Neither: stale images removed (existing behaviour), and
 	// re-enabling regenerates rather than trusting the manifest.
-	if err := generateDocsAndBlocks(raw, cwd, false, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "blocks")); !os.IsNotExist(err) {
 		t.Error("neither-mode must remove out/blocks")
 	}
-	if err := generateDocsAndBlocks(raw, cwd, false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(docsBlocksPNG(t, cwd)); err != nil {
@@ -281,7 +281,7 @@ func TestDocsBlocksCacheModes(t *testing.T) {
 	}
 
 	// Docs on top of a blocks-only manifest regenerates both.
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "documentation.md")); err != nil {
@@ -296,26 +296,26 @@ func TestDocsBlocksCachePreservesErrorSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Missing components.json: docs fail loudly, blocks-only no-op.
-	if err := generateDocsAndBlocks(raw, cwd, true, false, "", false); err == nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err == nil {
 		t.Error("docs without components.json must fail")
 	}
-	if err := generateDocsAndBlocks(raw, cwd, false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
 		t.Errorf("blocks-only without components.json must be a no-op: %v", err)
 	}
 	// Unknown target platform fails loudly even with a manifest
 	// from a previous good build present.
 	raw2, cwd2 := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw2, cwd2, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw2, cwd2, true, false, "no-such-builder", false); err == nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), true, false, "no-such-builder", false); err == nil {
 		t.Error("unknown target platform must fail")
 	}
 	// Empty component set wipes stale images and is not cached.
 	if err := os.WriteFile(filepath.Join(raw2, "components.json"), []byte("[]"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw2, cwd2, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd2, "out", "blocks", "appinventor")); !os.IsNotExist(err) {
@@ -344,18 +344,94 @@ func TestNormalizeDocsSizeLine(t *testing.T) {
 }
 
 func TestDocsBlocksCacheKeyCoverage(t *testing.T) {
-	base := docsBlocksCacheKey([]byte("[]"), true, false, "appinventor", false, "font-a", "bin-a")
+	base := docsBlocksCacheKey([]byte("[]"), true, false, "appinventor", false, "font-a")
 	variants := map[string]string{
-		"components": docsBlocksCacheKey([]byte("[ ]"), true, false, "appinventor", false, "font-a", "bin-a"),
-		"genDocs":    docsBlocksCacheKey([]byte("[]"), false, true, "", false, "font-a", "bin-a"),
-		"platform":   docsBlocksCacheKey([]byte("[]"), true, false, "kodular", false, "font-a", "bin-a"),
-		"shadow":     docsBlocksCacheKey([]byte("[]"), true, false, "appinventor", true, "font-a", "bin-a"),
-		"font":       docsBlocksCacheKey([]byte("[]"), true, false, "appinventor", false, "font-b", "bin-a"),
-		"binary":     docsBlocksCacheKey([]byte("[]"), true, false, "appinventor", false, "font-a", "bin-b"),
+		"components": docsBlocksCacheKey([]byte("[ ]"), true, false, "appinventor", false, "font-a"),
+		"genDocs":    docsBlocksCacheKey([]byte("[]"), false, true, "", false, "font-a"),
+		"platform":   docsBlocksCacheKey([]byte("[]"), true, false, "kodular", false, "font-a"),
+		"shadow":     docsBlocksCacheKey([]byte("[]"), true, false, "appinventor", true, "font-a"),
+		"font":       docsBlocksCacheKey([]byte("[]"), true, false, "appinventor", false, "font-b"),
 	}
 	for name, key := range variants {
 		if key == base {
 			t.Errorf("cache key must change with %s", name)
 		}
+	}
+}
+
+// A fresh project copy (no .AIXFY, no out/) restores the exact
+// outputs from the shared store instead of re-rendering; the
+// restored docs carry the size placeholder, stale extras in a
+// pre-existing out/blocks are wiped, and a corrupt shared entry
+// regenerates rather than failing or serving bad bytes.
+func TestDocsBlocksSharedStoreFreshCopyRestore(t *testing.T) {
+	raw, cwd := docsBlocksCacheFixture(t)
+	shared := filepath.Join(t.TempDir(), "docs-blocks-cache")
+	if err := generateDocsAndBlocks(raw, cwd, shared, true, false, "", false); err != nil {
+		t.Fatal(err)
+	}
+	wantPNG, err := os.ReadFile(docsBlocksPNG(t, cwd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := filepath.Glob(filepath.Join(shared, "*.zip"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("shared store must hold one entry, got %v (%v)", entries, err)
+	}
+
+	// Fresh copy: same components.json, no manifest, no out/,
+	// plus a stale extra PNG sitting in out/blocks.
+	raw2, cwd2 := docsBlocksCacheFixture(t)
+	stale := filepath.Join(cwd2, "out", "blocks", "appinventor", "Demo", "Method", "Stale.png")
+	if err := os.MkdirAll(filepath.Dir(stale), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := generateDocsAndBlocks(raw2, cwd2, shared, true, false, "", false); err != nil {
+		t.Fatal(err)
+	}
+	gotPNG, err := os.ReadFile(docsBlocksPNG(t, cwd2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotPNG) != string(wantPNG) {
+		t.Error("restored PNG differs from the generated original")
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Error("stale extra PNG must be wiped by the restore")
+	}
+	doc, err := os.ReadFile(filepath.Join(cwd2, "out", "documentation.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(doc), "Extension Size: :aix-size: KB") {
+		t.Error("restored docs must carry the size placeholder")
+	}
+	if _, err := os.Stat(filepath.Join(cwd2, ".AIXFY", docsBlocksCacheFileName)); err != nil {
+		t.Errorf("restore must record the project manifest: %v", err)
+	}
+
+	// Corrupt the shared zip: a third fresh copy regenerates
+	// byte-identical outputs instead of failing.
+	zipBytes, err := os.ReadFile(entries[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipBytes[len(zipBytes)/2] ^= 0xff
+	if err := os.WriteFile(entries[0], zipBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	raw3, cwd3 := docsBlocksCacheFixture(t)
+	if err := generateDocsAndBlocks(raw3, cwd3, shared, true, false, "", false); err != nil {
+		t.Fatal(err)
+	}
+	gotPNG, err = os.ReadFile(docsBlocksPNG(t, cwd3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotPNG) != string(wantPNG) {
+		t.Error("regenerated PNG after corrupt shared entry differs")
 	}
 }

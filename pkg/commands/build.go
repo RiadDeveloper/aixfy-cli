@@ -8470,6 +8470,7 @@ type docsBlocksResult struct {
 func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	rawDir := bc.fs.BuildRawDir()
 	cwd := bc.fs.Cwd
+	sharedDir := docsBlocksSharedDir(bc.fs)
 	genDocs := cfg.GenDocs
 	targetPlatform := cfg.TargetPlatform
 	shadowBlocks := cfg.ShadowBlocks
@@ -8477,7 +8478,7 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	job := &docsBlocksJob{done: make(chan docsBlocksResult, 1)}
 	go func() {
 		t0 := time.Now()
-		job.done <- docsBlocksResult{err: generateDocsAndBlocks(rawDir, cwd, genDocs, blocks, targetPlatform, shadowBlocks), took: time.Since(t0)}
+		job.done <- docsBlocksResult{err: generateDocsAndBlocks(rawDir, cwd, sharedDir, genDocs, blocks, targetPlatform, shadowBlocks), took: time.Since(t0)}
 	}()
 	return job
 }

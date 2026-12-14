@@ -1,19 +1,26 @@
 package commands
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	pkgblocks "aixfy/pkg/blocks"
+	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
+	"aixfy/pkg/services"
 )
 
 // docs_blocks_cache.go — content-hash cache for docs + block-image
@@ -27,17 +34,26 @@ import (
 // unchanged and the outputs already on disk are provably the
 // bytes generation would write.
 //
-// Design: in-place reuse, no copied outputs. After a successful
+// Design: two layers. (1) In-place reuse: after a successful
 // generation a manifest (.AIXFY/docs-blocks-cache.json — project
 // state, never shipped in the .aix, which packs only the raw
 // staging tree) records the cache key plus every output's path,
 // size and SHA-256. A later build recomputes the key; on a match
 // it verifies the whole output inventory — exact file set under
 // out/blocks (no missing, no extra, no modified file) and the
-// documentation.md hash — and only then skips generation. Any
-// mismatch, missing/corrupt manifest or unreadable output is a
-// miss and regenerates exactly as before; a cache failure never
-// fails the build and never changes a byte of output.
+// documentation.md hash — and only then skips generation.
+// (2) A shared per-install content store
+// (cache/docs-blocks-cache/<key>.zip + <key>.json, the compile
+// cache's shape): the same outputs packed once, so a fresh
+// project copy / clone / `aixfy clean` (no .AIXFY, no out/)
+// restores them instead of re-rendering — AdMob's 1,124 PNGs
+// cost 8.4s of a 9.7s fresh-copy build before this layer, while
+// every other stage already hit its shared cache. A shared hit
+// is hash-verified entry by entry before anything is written,
+// the restored tree is verified again against the manifest,
+// and any mismatch, missing/corrupt entry or unreadable output
+// is a miss that regenerates exactly as before; a cache failure
+// never fails the build and never changes a byte of output.
 //
 // Key coverage — everything that determines docs/blocks bytes:
 //   - components.json content (the final merged metadata: block
@@ -51,10 +67,14 @@ import (
 //     system font file actually loaded, path + content hash, or
 //     the embedded GoRegular fallback — Arial vs fallback renders
 //     different PNGs from the same components.json);
-//   - the aixfy binary's own SHA-256: both generators, the SVG
-//     templates, the rasterizer/PNG encoder and the embedded
-//     font all live in this binary, so any generator change is a
-//     new binary and a new key (same rule as the R8/strip caches).
+//   - the generator-version constant below (NOT the binary
+//     hash — that made every release re-render every project's
+//     blocks even when the generators did not change, the exact
+//     fresh-copy cost this round removes; same discipline as
+//     the M1 compile cache: a change to pkg/docs / pkg/blocks
+//     output semantics MUST bump the constant), plus GOOS/GOARCH
+//     (rasterizer/PNG-encoder float behaviour is not proven
+//     identical across architectures).
 //
 // Neither generator reads anything else: no other files, no
 // environment, no clock (audited pkg/docs + pkg/blocks — the only
@@ -75,7 +95,26 @@ import (
 // run and joins the job before returning (watch rebuilds
 // included), so manifest and outputs have a single writer.
 
-const docsBlocksCacheVersion = "docs-blocks-cache-v1"
+const docsBlocksCacheVersion = "docs-blocks-cache-v2"
+
+// docsBlocksGeneratorVersion is bumped whenever pkg/docs or
+// pkg/blocks changes in a way that can change output bytes for
+// the same inputs (templates, layout, rasterizer, PNG encoding,
+// embedded font). It is part of the key domain, so a bump
+// orphans old entries instead of trusting them — this replaces
+// binary-hash keying so hits survive an Aixfy release whose
+// generators did not change.
+const docsBlocksGeneratorVersion = "docs-blocks-generator-v1"
+
+// Caps for the shared docs/blocks store. One entry is a
+// project's block PNGs + docs (AdMob: 1,124 PNGs, ~22 MiB
+// stored). 12 entries / 256 MiB keeps several projects' current
+// shapes without letting the store grow unbounded on a phone.
+// Eviction is least-recently-used, like the compile cache.
+const (
+	maxDocsBlocksCacheEntries = 12
+	maxDocsBlocksCacheBytes   = 256 << 20
+)
 const docsBlocksCacheFileName = "docs-blocks-cache.json"
 
 type docsBlocksCacheEntry struct {
@@ -93,23 +132,41 @@ type docsBlocksCacheManifest struct {
 	Files     []docsBlocksCacheEntry `json:"files,omitempty"`
 }
 
-// docsBlocksBinaryHash hashes the running executable for the
-// cache key. A variable so tests can simulate a generator
-// change. An error disables the cache for this build
-// (regenerate, store nothing) — e.g. an unreadable executable
-// on Android must never fail or stale the docs.
-var docsBlocksBinaryHash = func() (string, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return sha256File(self)
+// docsBlocksSharedEntry is one shared-store entry's metadata:
+// the stored zip's hash (verified on load), the output
+// inventory it must restore (same shape as the project
+// manifest), and creation/access times (prune order).
+type docsBlocksSharedEntry struct {
+	Version      string                 `json:"version"`
+	ZipSHA256    string                 `json:"zipSha256"`
+	DocSHA256    string                 `json:"docSha256,omitempty"`
+	Files        []docsBlocksCacheEntry `json:"files,omitempty"`
+	CreatedUnix  int64                  `json:"createdUnix"`
+	AccessedUnix int64                  `json:"accessedUnix"`
 }
 
-// generateDocsAndBlocks is the docs/blocks job body: cache check,
-// then generateDocsAndBlocksUncached on a miss. Behaviour on a
-// miss — including every error — is exactly the uncached path.
-func generateDocsAndBlocks(rawDir, cwd string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
+// docsBlocksSharedDir is the shared per-install store dir, next
+// to the compile/R8/strip caches. Empty when there is no file
+// service to resolve one: the shared layer is then disabled
+// (the project-local manifest still works), never an error.
+func docsBlocksSharedDir(fs *services.FileService) string {
+	if fs == nil {
+		return ""
+	}
+	return filepath.Join(buildstate.SharedCacheDir(fs), "docs-blocks-cache")
+}
+
+func docsBlocksSharedPaths(dir, key string) (zipPath, metaPath string) {
+	return filepath.Join(dir, key+".zip"), filepath.Join(dir, key+".json")
+}
+
+// generateDocsAndBlocks is the docs/blocks job body: project
+// manifest check, shared-store restore, then
+// generateDocsAndBlocksUncached on a miss. sharedDir is the
+// shared per-install store (docsBlocksSharedDir); empty disables
+// that layer. Behaviour on a miss — including every error — is
+// exactly the uncached path.
+func generateDocsAndBlocks(rawDir, cwd, sharedDir string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
 	if !genDocs && !blocks {
 		return removeStaleBlockImages(cwd)
 	}
@@ -140,11 +197,7 @@ func generateDocsAndBlocks(rawDir, cwd string, genDocs, blocks bool, targetPlatf
 		}
 		platform = p
 	}
-	binHash, err := docsBlocksBinaryHash()
-	if err != nil {
-		return uncached()
-	}
-	key := docsBlocksCacheKey(componentsJSON, genDocs, blocks, platform, shadowBlocks, pkgblocks.FontIdentity(), binHash)
+	key := docsBlocksCacheKey(componentsJSON, genDocs, blocks, platform, shadowBlocks, pkgblocks.FontIdentity())
 	manifestPath := filepath.Join(cwd, ".AIXFY", docsBlocksCacheFileName)
 
 	if m, ok := loadDocsBlocksManifest(manifestPath); ok && m.Key == key {
@@ -159,25 +212,50 @@ func generateDocsAndBlocks(rawDir, cwd string, genDocs, blocks bool, targetPlatf
 					return uncached()
 				}
 			}
+			// Backfill the shared store when this project
+			// predates it (or the entry was pruned), so the
+			// next fresh copy restores instead of rendering.
+			if sharedDir != "" {
+				if _, metaPath := docsBlocksSharedPaths(sharedDir, key); !docsBlocksFileExists(metaPath) {
+					storeDocsBlocksShared(sharedDir, cwd, key, m)
+				}
+			}
 			return nil
 		}
+	}
+
+	// Fresh copy / cleaned project: restore the exact outputs
+	// from the shared store when this content was generated
+	// before. Any failure falls through to generation, which
+	// wipes and rewrites the whole tree.
+	if sharedDir != "" && restoreDocsBlocksShared(sharedDir, cwd, key, genDocs) {
+		return nil
 	}
 
 	if err := uncached(); err != nil {
 		return err
 	}
-	// Best effort: a manifest that cannot be stored only costs
-	// the next build its skip.
-	storeDocsBlocksManifest(manifestPath, cwd, key, genDocs)
+	// Best effort: a manifest/store entry that cannot be
+	// written only costs the next build its skip.
+	if m := storeDocsBlocksManifest(manifestPath, cwd, key, genDocs); m != nil && sharedDir != "" {
+		storeDocsBlocksShared(sharedDir, cwd, key, m)
+	}
 	return nil
 }
 
-func docsBlocksCacheKey(componentsJSON []byte, genDocs, blocks bool, platform string, shadowBlocks bool, fontIdentity, binHash string) string {
+func docsBlocksFileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func docsBlocksCacheKey(componentsJSON []byte, genDocs, blocks bool, platform string, shadowBlocks bool, fontIdentity string) string {
 	h := sha256.New()
 	line := func(format string, args ...any) {
 		fmt.Fprintf(h, format+"\n", args...)
 	}
 	line(docsBlocksCacheVersion)
+	line("generator:%s", docsBlocksGeneratorVersion)
+	line("os:%s/%s", runtime.GOOS, runtime.GOARCH)
 	line("genDocs:%v", genDocs)
 	line("blocks:%v", blocks)
 	if genDocs {
@@ -189,7 +267,6 @@ func docsBlocksCacheKey(componentsJSON []byte, genDocs, blocks bool, platform st
 	line("font:%s", fontIdentity)
 	compSum := sha256.Sum256(componentsJSON)
 	line("components:%s", hex.EncodeToString(compSum[:]))
-	line("bin:%s", binHash)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -339,10 +416,10 @@ func hashDocsBlocksEntries(cwd string, entries []docsBlocksCacheEntry) bool {
 	return !failed.Load()
 }
 
-func storeDocsBlocksManifest(manifestPath, cwd, key string, genDocs bool) {
+func storeDocsBlocksManifest(manifestPath, cwd, key string, genDocs bool) *docsBlocksCacheManifest {
 	rels, ok := listDocsBlocksFiles(cwd)
 	if !ok || len(rels) == 0 {
-		return
+		return nil
 	}
 	entries := make([]docsBlocksCacheEntry, len(rels))
 	const workers = 8
@@ -376,25 +453,28 @@ func storeDocsBlocksManifest(manifestPath, cwd, key string, genDocs bool) {
 	close(jobs)
 	wg.Wait()
 	if failed.Load() {
-		return
+		return nil
 	}
 	m := docsBlocksCacheManifest{Version: docsBlocksCacheVersion, Key: key, Files: entries}
 	if genDocs {
 		docBytes, err := os.ReadFile(filepath.Join(cwd, "out", "documentation.md"))
 		if err != nil {
-			return
+			return nil
 		}
 		sum := sha256.Sum256(normalizeDocsSizeLine(docBytes))
 		m.DocSHA256 = hex.EncodeToString(sum[:])
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
-		return
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(manifestPath), 0755); err != nil {
-		return
+		return nil
 	}
-	_ = replaceFileAtomic(manifestPath, data)
+	if err := replaceFileAtomic(manifestPath, data); err != nil {
+		return nil
+	}
+	return &m
 }
 
 // normalizeDocsSizeLine rewrites the stamped extension-size line
@@ -454,4 +534,280 @@ func isStampedDocsSize(v string) bool {
 		}
 	}
 	return true
+}
+
+// storeDocsBlocksShared packs the outputs the manifest just
+// proved (block PNGs + placeholder-form documentation.md) into
+// the shared store under key. Best-effort: any failure only
+// costs a future fresh copy its restore. Entries are STORED,
+// not deflated — PNGs are already compressed, and restore is
+// then a plain copy.
+func storeDocsBlocksShared(sharedDir, cwd, key string, m *docsBlocksCacheManifest) {
+	if m == nil || len(m.Files) == 0 {
+		return
+	}
+	type item struct {
+		rel  string
+		data []byte
+	}
+	items := make([]item, 0, len(m.Files)+1)
+	if m.DocSHA256 != "" {
+		docBytes, err := os.ReadFile(filepath.Join(cwd, "out", "documentation.md"))
+		if err != nil {
+			return
+		}
+		// Always the placeholder form: assemble stamps the
+		// size per build, a restored doc must not carry the
+		// storing build's size.
+		items = append(items, item{"out/documentation.md", normalizeDocsSizeLine(docBytes)})
+	}
+	pngs := make([]item, len(m.Files))
+	var failed atomic.Bool
+	parallelCacheWork(len(m.Files), func(i int) {
+		e := m.Files[i]
+		data, err := os.ReadFile(filepath.Join(cwd, filepath.FromSlash(e.Path)))
+		if err != nil || int64(len(data)) != e.Size {
+			failed.Store(true)
+			return
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != e.SHA256 {
+			failed.Store(true)
+			return
+		}
+		pngs[i] = item{e.Path, data}
+	})
+	if failed.Load() {
+		return
+	}
+	items = append(items, pngs...)
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, it := range items {
+		hdr := &zip.FileHeader{Name: it.rel, Method: zip.Store}
+		hdr.SetMode(0644)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return
+		}
+		if _, err := w.Write(it.data); err != nil {
+			return
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return
+	}
+	zipBytes := buf.Bytes()
+	now := time.Now().Unix()
+	meta := docsBlocksSharedEntry{
+		Version:      docsBlocksCacheVersion,
+		ZipSHA256:    fmt.Sprintf("%x", sha256.Sum256(zipBytes)),
+		DocSHA256:    m.DocSHA256,
+		Files:        m.Files,
+		CreatedUnix:  now,
+		AccessedUnix: now,
+	}
+	rawMeta, err := json.Marshal(meta)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(sharedDir, 0755); err != nil {
+		return
+	}
+	zipPath, metaPath := docsBlocksSharedPaths(sharedDir, key)
+	if err := writeFileAtomic(zipPath, zipBytes, 0644); err != nil {
+		return
+	}
+	if err := writeFileAtomic(metaPath, rawMeta, 0644); err != nil {
+		return
+	}
+	pruneDocsBlocksShared(sharedDir, key)
+}
+
+// restoreDocsBlocksShared restores the exact generated outputs
+// for key from the shared store into cwd and records the
+// project manifest, so the next build takes the in-place hit.
+// The zip hash and every entry's size+hash are verified BEFORE
+// the project tree is touched; the restored tree is verified
+// again against the manifest. Any discrepancy reports false
+// and the caller regenerates (which wipes out/blocks whole).
+func restoreDocsBlocksShared(sharedDir, cwd, key string, genDocs bool) bool {
+	zipPath, metaPath := docsBlocksSharedPaths(sharedDir, key)
+	rawMeta, err := os.ReadFile(metaPath)
+	if err != nil {
+		return false
+	}
+	var meta docsBlocksSharedEntry
+	if err := json.Unmarshal(rawMeta, &meta); err != nil {
+		return false
+	}
+	if meta.Version != docsBlocksCacheVersion || len(meta.Files) == 0 ||
+		genDocs != (meta.DocSHA256 != "") {
+		return false
+	}
+	zipBytes, err := os.ReadFile(zipPath)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(zipBytes)) != meta.ZipSHA256 {
+		return false
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		return false
+	}
+	want := make(map[string]docsBlocksCacheEntry, len(meta.Files)+1)
+	for _, e := range meta.Files {
+		if !validDocsBlocksEntryPath(e.Path) {
+			return false
+		}
+		if _, dup := want[e.Path]; dup {
+			return false
+		}
+		want[e.Path] = e
+	}
+	if meta.DocSHA256 != "" {
+		want["out/documentation.md"] = docsBlocksCacheEntry{
+			Path: "out/documentation.md", Size: -1, SHA256: meta.DocSHA256,
+		}
+	}
+	if len(zr.File) != len(want) {
+		return false
+	}
+	type item struct {
+		rel  string
+		data []byte
+	}
+	items := make([]item, len(zr.File))
+	var failed atomic.Bool
+	parallelCacheWork(len(zr.File), func(i int) {
+		f := zr.File[i]
+		e, ok := want[f.Name]
+		if !ok || f.FileInfo().IsDir() {
+			failed.Store(true)
+			return
+		}
+		rc, err := f.Open()
+		if err != nil {
+			failed.Store(true)
+			return
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil || (e.Size >= 0 && int64(len(data)) != e.Size) {
+			failed.Store(true)
+			return
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != e.SHA256 {
+			failed.Store(true)
+			return
+		}
+		items[i] = item{f.Name, data}
+	})
+	if failed.Load() {
+		return false
+	}
+
+	// Verified. Replace the block tree whole (generation does
+	// the same wipe), then write every output in parallel.
+	if err := os.RemoveAll(filepath.Join(cwd, "out", "blocks")); err != nil {
+		return false
+	}
+	parallelCacheWork(len(items), func(i int) {
+		it := items[i]
+		path := filepath.Join(cwd, filepath.FromSlash(it.rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			failed.Store(true)
+			return
+		}
+		if err := os.WriteFile(path, it.data, 0644); err != nil {
+			failed.Store(true)
+		}
+	})
+	if failed.Load() {
+		return false
+	}
+	m := &docsBlocksCacheManifest{
+		Version: docsBlocksCacheVersion, Key: key,
+		DocSHA256: meta.DocSHA256, Files: meta.Files,
+	}
+	if _, hit := verifyDocsBlocksOutputs(cwd, m, genDocs); !hit {
+		return false
+	}
+	// Record the project manifest so the next build is an
+	// in-place hit; failure only costs that skip.
+	if data, err := json.Marshal(m); err == nil {
+		manifestPath := filepath.Join(cwd, ".AIXFY", docsBlocksCacheFileName)
+		if os.MkdirAll(filepath.Dir(manifestPath), 0755) == nil {
+			_ = replaceFileAtomic(manifestPath, data)
+		}
+	}
+	// Touch for LRU pruning, best-effort.
+	meta.AccessedUnix = time.Now().Unix()
+	if raw, err := json.Marshal(meta); err == nil {
+		_ = writeFileAtomic(metaPath, raw, 0644)
+	}
+	return true
+}
+
+// pruneDocsBlocksShared drops least-recently-used entries while
+// the store exceeds its caps, never the entry keepKey (the one
+// just stored). Best-effort and race-tolerant: a concurrent
+// prune of the same victim is a no-op remove.
+func pruneDocsBlocksShared(sharedDir, keepKey string) {
+	des, err := os.ReadDir(sharedDir)
+	if err != nil {
+		return
+	}
+	type entry struct {
+		key      string
+		accessed int64
+		bytes    int64
+	}
+	var entries []entry
+	var total int64
+	for _, de := range des {
+		name := de.Name()
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		key := strings.TrimSuffix(name, ".json")
+		zipPath, metaPath := docsBlocksSharedPaths(sharedDir, key)
+		fi, err := os.Stat(zipPath)
+		if err != nil {
+			continue
+		}
+		var accessed int64
+		if raw, err := os.ReadFile(metaPath); err == nil {
+			var meta docsBlocksSharedEntry
+			if json.Unmarshal(raw, &meta) == nil {
+				accessed = meta.AccessedUnix
+			}
+		}
+		entries = append(entries, entry{key, accessed, fi.Size()})
+		total += fi.Size()
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].accessed != entries[j].accessed {
+			return entries[i].accessed < entries[j].accessed
+		}
+		return entries[i].key < entries[j].key
+	})
+	for len(entries) > maxDocsBlocksCacheEntries || total > maxDocsBlocksCacheBytes {
+		idx := -1
+		for i, e := range entries {
+			if e.key != keepKey {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return
+		}
+		victim := entries[idx]
+		entries = append(entries[:idx], entries[idx+1:]...)
+		total -= victim.bytes
+		zipPath, metaPath := docsBlocksSharedPaths(sharedDir, victim.key)
+		os.Remove(zipPath)
+		os.Remove(metaPath)
+	}
 }
