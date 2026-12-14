@@ -40,12 +40,11 @@
 // this one serves any project with no restart rule beyond the
 // jar fingerprint.
 //
-// Enablement: on by default on Android (GOOS=android), where
-// shrink builds hurt most and rebuilds are frequent; off by
-// default on desktop — the user declined warm daemons on
-// desktop 2026-12-08. AIXFY_R8_DAEMON=1 forces it on anywhere.
-// --no-daemon / AIXFY_NO_DAEMON=1 forces it off anywhere (the
-// flag wins over the env opt-in).
+// Enablement: on by default everywhere (desktop and
+// Android) since 2026-12-14. AIXFY_R8_DAEMON=0 turns
+// just this daemon off per shell; --no-daemon /
+// AIXFY_NO_DAEMON=1 / `aixfy daemon disable` turn every
+// daemon off (see daemon_config.go for the precedence).
 package commands
 
 import (

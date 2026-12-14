@@ -3,8 +3,8 @@ package commands
 // One-shot javac: the pre-pass and the processor pass in ONE
 // cold JVM, sequentially, when no warm daemon may serve them.
 //
-// A desktop build (daemon opt-in off — the user declined warm
-// daemons on desktop 2026-12-08) paid a fresh JVM plus javac
+// A build with daemons off (--no-daemon, AIXFY_NO_DAEMON,
+// `aixfy daemon disable`) paid a fresh JVM plus javac
 // class loading twice per build: sandbox PropTest pre-pass
 // ~1.2–3.2s + processor pass ~2.1–2.4s, AdMob ~2.7+2.5s, almost
 // all of it JVM start + compiler init, not compilation. The two
@@ -22,9 +22,9 @@ package commands
 // compiled classes, after the pre-pass, exactly once. Only the
 // JVM is shared.
 //
-// Scope: only when the javac daemon is NOT enabled (desktop
-// default, --no-daemon). With the daemon enabled (Android
-// default, desktop opt-in) the existing cold-if-not-warm daemon
+// Scope: only when the javac daemon is NOT enabled (an
+// opt-out). With the daemon enabled (the default) the
+// existing cold-if-not-warm daemon
 // path is untouched. Any one-shot unavailability — daemon-tools
 // jar missing/unverifiable (old install), helper exit 70 —
 // falls back to the two cold spawns, so the build never fails

@@ -38,11 +38,22 @@ func testXtendDaemonClient(t *testing.T) (*xtendDaemonClient, string) {
 }
 
 func TestXtendDaemonEnabled(t *testing.T) {
-	// Sandbox GOOS is linux: default off (desktop daemon declined).
+	// Default-on everywhere (desktop and Android): with no
+	// config and no env, the daemon is on. Isolate the config
+	// so a developer machine's `aixfy daemon disable` cannot
+	// leak in.
+	daemonConfigPathOverride = filepath.Join(t.TempDir(), "daemons.json")
+	defer func() { daemonConfigPathOverride = "" }()
 	t.Setenv("AIXFY_XTEND_DAEMON", "")
 	t.Setenv("AIXFY_NO_DAEMON", "")
+	os.Unsetenv("AIXFY_XTEND_DAEMON")
+	os.Unsetenv("AIXFY_NO_DAEMON")
+	if !xtendDaemonEnabled(false) {
+		t.Error("daemon should be on by default")
+	}
+	t.Setenv("AIXFY_XTEND_DAEMON", "0")
 	if xtendDaemonEnabled(false) {
-		t.Error("daemon should be off by default on desktop Linux")
+		t.Error("AIXFY_XTEND_DAEMON=0 should turn the daemon off")
 	}
 	t.Setenv("AIXFY_XTEND_DAEMON", "1")
 	if !xtendDaemonEnabled(false) {
@@ -50,14 +61,14 @@ func TestXtendDaemonEnabled(t *testing.T) {
 	}
 	t.Setenv("AIXFY_NO_DAEMON", "1")
 	if xtendDaemonEnabled(false) {
-		t.Error("AIXFY_NO_DAEMON=1 should win over the opt-in")
+		t.Error("AIXFY_NO_DAEMON=1 should win over everything")
 	}
 	t.Setenv("AIXFY_XTEND_DAEMON", "")
 	t.Setenv("AIXFY_NO_DAEMON", "")
 	if xtendDaemonEnabled(true) {
 		t.Error("--no-daemon should force the daemon off")
 	}
-	// The Kotlin opt-in must not enable the Xtend daemon: one
+	// The Kotlin env var must not enable the Xtend daemon: one
 	// daemon per tool, each with its own env var.
 	t.Setenv("AIXFY_KOTLIN_DAEMON", "1")
 	if xtendDaemonEnabled(false) {

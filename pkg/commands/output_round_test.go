@@ -75,8 +75,8 @@ func TestTypoOutputShape(t *testing.T) {
 	}
 }
 
-// Daemon help names the opt-in rule and the env var; sync build
-// carries --no-daemon like build does.
+// Daemon help names the default-on rule, the opt-outs and the
+// env var; sync build carries --no-daemon like build does.
 func TestDaemonHelpAndSyncBuildNoDaemon(t *testing.T) {
 	root := newRootCmd()
 	for _, name := range []string{"kotlin-daemon", "xtend-daemon", "javac-daemon", "d8-daemon", "r8-daemon"} {
@@ -84,11 +84,11 @@ func TestDaemonHelpAndSyncBuildNoDaemon(t *testing.T) {
 		if err != nil || cmd == nil {
 			t.Fatalf("find %s: %v", name, err)
 		}
-		if !strings.Contains(cmd.Long, "opt-in") || !strings.Contains(cmd.Long, "AIXFY_") || !strings.Contains(cmd.Long, "AIXFY_NO_DAEMON") {
-			t.Fatalf("%s help does not name opt-in/env: %q", name, cmd.Long)
+		if !strings.Contains(cmd.Long, "on by default") || !strings.Contains(cmd.Long, "aixfy daemon disable") || !strings.Contains(cmd.Long, "AIXFY_") || !strings.Contains(cmd.Long, "AIXFY_NO_DAEMON") {
+			t.Fatalf("%s help does not name default-on/opt-out/env: %q", name, cmd.Long)
 		}
-		if strings.Contains(cmd.Long, "starts itself on the first") {
-			t.Fatalf("%s help still claims desktop auto-start: %q", name, cmd.Long)
+		if strings.Contains(cmd.Long, "opt-in") {
+			t.Fatalf("%s help still claims desktop opt-in: %q", name, cmd.Long)
 		}
 	}
 	sb, _, err := root.Find([]string{"sync", "build"})

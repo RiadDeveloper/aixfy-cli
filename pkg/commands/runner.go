@@ -710,13 +710,11 @@ Simply type aixfy help [path to command] for full details.`,
 }
 
 // daemonLong is the shared help text for the five *-daemon
-// commands: what the daemon buys, and the enablement rule the
-// old text got wrong — it claimed the daemon "starts itself on
-// the first build" everywhere, but on desktop daemons are
-// opt-in (the user declined them there); only the Android app
-// enables them by default.
+// commands: what the daemon buys, and the enablement rule
+// (default-on everywhere since 2026-12-14, with the opt-outs
+// named).
 func daemonLong(benefit, envVar string) string {
-	return benefit + " On Android it is on by default and starts itself when a build needs it (the app also warms it at launch). On desktop it is opt-in: run `aixfy daemon enable` once to enable every daemon for every build, set " + envVar + "=1 to enable just this one per shell, or start it by hand with the start subcommand below. --no-daemon on a build (or AIXFY_NO_DAEMON=1) forces it off anywhere. It exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold run)."
+	return benefit + " It is on by default on desktop and Android alike and starts itself when a build needs it (the Android app also warms it at launch). Run `aixfy daemon disable` to turn every daemon off persistently, set " + envVar + "=0 to turn just this one off per shell, or start it by hand with the start subcommand below. --no-daemon on a build (or AIXFY_NO_DAEMON=1) forces it off anywhere. It exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold run)."
 }
 
 // daemonStepStart/daemonStepDone bracket a daemon start/stop:

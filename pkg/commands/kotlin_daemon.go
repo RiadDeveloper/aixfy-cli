@@ -18,13 +18,11 @@
 // state file and fallback all live in compiler_daemon.go and are
 // shared with the Xtend daemon (and later javac/D8).
 //
-// Enablement: on by default on Android (GOOS=android), where
-// Kotlin builds hurt most and rebuilds are frequent; off by
-// default on desktop — the user declined a desktop warm-JVM
-// daemon 2026-12-08 ("5s builds are enough").
-// AIXFY_KOTLIN_DAEMON=1 forces it on anywhere. --no-daemon /
-// AIXFY_NO_DAEMON=1 forces it off anywhere (the flag wins over
-// the env opt-in).
+// Enablement: on by default everywhere (desktop and
+// Android) since 2026-12-14. AIXFY_KOTLIN_DAEMON=0 turns
+// just this daemon off per shell; --no-daemon /
+// AIXFY_NO_DAEMON=1 / `aixfy daemon disable` turn every
+// daemon off (see daemon_config.go for the precedence).
 //
 // The daemon serves any project: every compile input arrives in
 // the args file, and kapt runs stubs-only (the annotation

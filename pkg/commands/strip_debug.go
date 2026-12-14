@@ -157,7 +157,7 @@ var stripDaemonTimeout = 30 * time.Second
 
 // tryStripDaemon attempts one strip pass through the warm R8
 // daemon (see runStripToolWithLog). served=false means "run the
-// cold spawn": daemon disabled (desktop without opt-in,
+// cold spawn": daemon disabled (an opt-out such as
 // --no-daemon), not warm, unresolvable jars, or the daemon failed
 // to answer — a strip failure inside the daemon is reported by
 // it as a transport error, so the cold spawn reproduces a real

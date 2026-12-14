@@ -61,16 +61,15 @@
 // non-zero) is returned as an error — it must NOT be retried
 // cold, it would only print the same errors twice.
 //
-// Enablement: on by default on Android (GOOS=android), where
-// builds hurt most and rebuilds are frequent; off by default on
-// desktop — the user declined warm daemons on desktop
-// 2026-12-08 ("5s builds are enough"). Desktop opt-in is
-// one-time persistent (`aixfy daemon enable`, daemon_config.go)
-// or per-shell per-tool (<TOOL>_DAEMON=1, e.g.
-// AIXFY_KOTLIN_DAEMON, AIXFY_XTEND_DAEMON — the env var wins
-// over the config in both directions). --no-daemon /
-// AIXFY_NO_DAEMON=1 forces it off anywhere (the flag wins over
-// every opt-in).
+// Enablement: on by default everywhere (desktop and Android)
+// since 2026-12-14 — the user delegated the desktop default
+// ("do whatever will be better") and warm daemons are what make
+// repeat builds fast. Opt-outs, highest first: --no-daemon,
+// AIXFY_NO_DAEMON=1, per-tool env (<TOOL>_DAEMON=0, e.g.
+// AIXFY_KOTLIN_DAEMON — the env var wins over the config in
+// both directions), and the persistent per-user choice
+// (`aixfy daemon disable`, daemon_config.go). No config file
+// means the default: on.
 //
 // The daemon serves any project: every compile input arrives in
 // the args file, so the daemon JVM needs no per-project
@@ -99,7 +98,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,7 +206,7 @@ func isTimeoutError(err error) bool {
 // client. Name is the display name ("Kotlin", "Xtend") used in
 // log and error text; DirName is the state dir under
 // <toolRoot>/temp/ ("kotlin-daemon", "xtend-daemon"); EnvVar is
-// the opt-in env var ("AIXFY_KOTLIN_DAEMON"); TokenJarID is the
+// the per-tool env var ("AIXFY_KOTLIN_DAEMON"); TokenJarID is the
 // jarsecurity jar-id the per-request tokens are minted for;
 // MainClass is the daemon server's main class inside JarPath.
 // SpawnExtraArgs are the extra JVM args the daemon spawn needs
@@ -274,14 +272,15 @@ func compilerDaemonEnabled(tool compilerDaemonTool, noDaemon bool) bool {
 			return false
 		}
 	}
-	// Persistent one-time opt-in (`aixfy daemon enable`):
-	// turns every tool on until disabled. Absent/false is
-	// "no opt-in", never a force-off — Android's default-on
-	// below is untouched by a disable.
-	if daemonConfigEnabled() {
-		return true
+	// Persistent per-user choice (`aixfy daemon
+	// enable|disable`): an explicit disable turns every tool
+	// off, an explicit enable turns every tool on. No config
+	// (or a corrupt one) means the default below.
+	if enabled, set := daemonConfigState(); set {
+		return enabled
 	}
-	return runtime.GOOS == "android"
+	// Default: on, desktop and Android alike.
+	return true
 }
 
 // compilerDaemonState is the daemon's state file (written by the

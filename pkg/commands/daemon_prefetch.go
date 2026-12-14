@@ -45,8 +45,9 @@
 //
 // Safety rules, all load-bearing:
 //   - Per-tool enablement is respected exactly as in the
-//     compile path: Android default-on, desktop only on the
-//     per-tool env opt-in, --no-daemon / AIXFY_NO_DAEMON wins.
+//     compile path: default-on everywhere, --no-daemon /
+//     AIXFY_NO_DAEMON / per-tool env / `aixfy daemon disable`
+//     turn a tool off.
 //     A disabled tool is never prefetched or background-started.
 //   - Only tools this build will use are started: the language
 //     daemon(s) the sources need, R8 only when the shrinker

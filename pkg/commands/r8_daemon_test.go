@@ -41,11 +41,22 @@ func testR8DaemonClient(t *testing.T) (*r8DaemonClient, string) {
 }
 
 func TestR8DaemonEnabled(t *testing.T) {
-	// Sandbox GOOS is linux: default off (desktop daemon declined).
+	// Default-on everywhere (desktop and Android): with no
+	// config and no env, the daemon is on. Isolate the config
+	// so a developer machine's `aixfy daemon disable` cannot
+	// leak in.
+	daemonConfigPathOverride = filepath.Join(t.TempDir(), "daemons.json")
+	defer func() { daemonConfigPathOverride = "" }()
 	t.Setenv("AIXFY_R8_DAEMON", "")
 	t.Setenv("AIXFY_NO_DAEMON", "")
+	os.Unsetenv("AIXFY_R8_DAEMON")
+	os.Unsetenv("AIXFY_NO_DAEMON")
+	if !r8DaemonEnabled(false) {
+		t.Error("daemon should be on by default")
+	}
+	t.Setenv("AIXFY_R8_DAEMON", "0")
 	if r8DaemonEnabled(false) {
-		t.Error("daemon should be off by default on desktop Linux")
+		t.Error("AIXFY_R8_DAEMON=0 should turn the daemon off")
 	}
 	t.Setenv("AIXFY_R8_DAEMON", "1")
 	if !r8DaemonEnabled(false) {
@@ -53,16 +64,16 @@ func TestR8DaemonEnabled(t *testing.T) {
 	}
 	t.Setenv("AIXFY_NO_DAEMON", "1")
 	if r8DaemonEnabled(false) {
-		t.Error("AIXFY_NO_DAEMON=1 should win over the opt-in")
+		t.Error("AIXFY_NO_DAEMON=1 should win over everything")
 	}
 	t.Setenv("AIXFY_R8_DAEMON", "")
 	t.Setenv("AIXFY_NO_DAEMON", "")
 	if r8DaemonEnabled(true) {
 		t.Error("--no-daemon should force the daemon off")
 	}
-	// The other tools' opt-ins must not enable the R8 daemon:
+	// The other tools' env vars must not enable the R8 daemon:
 	// one daemon per tool, each with its own env var. The D8
-	// opt-in especially must not: same jar, different daemon.
+	// env var especially must not: same jar, different daemon.
 	t.Setenv("AIXFY_KOTLIN_DAEMON", "1")
 	t.Setenv("AIXFY_XTEND_DAEMON", "1")
 	t.Setenv("AIXFY_JAVAC_DAEMON", "1")

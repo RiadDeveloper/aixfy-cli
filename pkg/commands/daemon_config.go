@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -15,21 +14,22 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// daemon_config.go — the persistent desktop daemon opt-in
-// (M3-config, speed-mechanism round 2026-12-14).
+// daemon_config.go — the persistent per-user daemon choice
+// (M3-config, speed-mechanism round 2026-12-14; default
+// flipped the same day, speed round 2026-12-14b).
 //
-// Warm daemons are default-on on Android and opt-in on
-// desktop (the user declined desktop default-on 2026-12-08:
-// the five JVMs together hold ~1.09 GB resident). Until now
-// the desktop opt-in was five per-shell env vars
-// (AIXFY_KOTLIN_DAEMON=1 and friends), so enabling daemons
-// meant re-setting them in every shell. `aixfy daemon enable`
-// writes a one-time per-user config that every later build
-// reads; `aixfy daemon disable` removes the opt-in;
+// Warm daemons are default-on everywhere, desktop and
+// Android: the user removed background-build-on-save ("build
+// happens when the user builds") and delegated the desktop
+// daemon default ("do whatever will be better") — warm
+// daemons are what make the explicit build fast (a Kotlin
+// edit compiles in ~1s warm instead of ~17s of cold JVM
+// class loading). The cost is RAM: the five JVMs together
+// hold ~1.09 GB resident while running, each exiting by
+// itself after 600s idle. `aixfy daemon disable` is the
+// persistent opt-out for a machine that cannot spare it;
+// `aixfy daemon enable` turns them back on;
 // `aixfy daemon status` shows the effective state per tool.
-//
-// This is NOT a desktop default flip: a fresh install has no
-// config and stays opt-in until the user enables it once.
 //
 // Precedence (compilerDaemonEnabled, highest first):
 //  1. --no-daemon on the build: off, always.
@@ -37,10 +37,10 @@ import (
 //  3. The per-tool env var when set: truthy on, falsy/empty
 //     off — an explicit per-shell choice beats the config in
 //     both directions.
-//  4. This config: daemonsEnabled=true turns every tool on.
-//     Absent/false is "no opt-in", never a force-off, so
-//     Android's default-on is untouched by a disable.
-//  5. Platform default: on for Android, off for desktop.
+//  4. This config when present: daemonsEnabled=true is on,
+//     false is off (an explicit disable really turns the
+//     default off for this user, on desktop and Android).
+//  5. No config: the default — on, desktop and Android.
 //
 // The config lives in the per-user Aixfy data dir
 // (paths.DefaultAixfyHomeDir — ~/.config/aixfy on Linux,
@@ -51,8 +51,9 @@ import (
 // is about this machine's RAM, not the extension) and not in
 // the install tree (which an upgrade replaces).
 //
-// A missing or corrupt config reads as "not enabled": the
-// config can never fail a build.
+// A missing or corrupt config reads as "no choice made" and
+// the default (on) applies: the config can never fail a
+// build.
 
 const daemonConfigVersion = 1
 
@@ -66,8 +67,8 @@ type daemonConfig struct {
 var daemonConfigPathOverride string
 
 // daemonConfigPath resolves the config file location. Empty
-// when no per-user dir can be determined (the opt-in then
-// simply does not exist).
+// when no per-user dir can be determined (no persistent
+// choice then exists; the default applies).
 func daemonConfigPath() string {
 	if daemonConfigPathOverride != "" {
 		return daemonConfigPathOverride
@@ -85,7 +86,7 @@ func daemonConfigPath() string {
 
 // loadDaemonConfig reads the config. The second result is
 // false when the file is absent, unreadable or corrupt —
-// all read as "no opt-in".
+// all read as "no choice made" (the default applies).
 func loadDaemonConfig() (daemonConfig, bool) {
 	path := daemonConfigPath()
 	if path == "" {
@@ -102,7 +103,7 @@ func loadDaemonConfig() (daemonConfig, bool) {
 	return cfg, true
 }
 
-// saveDaemonConfig writes the opt-in atomically, creating
+// saveDaemonConfig writes the choice atomically, creating
 // the per-user dir on first use.
 func saveDaemonConfig(enabled bool) (string, error) {
 	path := daemonConfigPath()
@@ -133,34 +134,37 @@ var daemonConfigCache struct {
 	mtime   int64
 	size    int64
 	enabled bool
+	set     bool
 	loaded  bool
 }
 
-// daemonConfigEnabled reports the persistent opt-in.
-func daemonConfigEnabled() bool {
+// daemonConfigState reports the persistent choice: enabled
+// is the stored value, set is false when no usable config
+// exists (absent or corrupt — the default then applies).
+func daemonConfigState() (enabled, set bool) {
 	path := daemonConfigPath()
 	if path == "" {
-		return false
+		return false, false
 	}
 	st, err := os.Stat(path)
 	if err != nil {
-		return false
+		return false, false
 	}
 	daemonConfigCache.mu.Lock()
 	defer daemonConfigCache.mu.Unlock()
 	if daemonConfigCache.loaded && daemonConfigCache.path == path &&
 		daemonConfigCache.mtime == st.ModTime().UnixNano() &&
 		daemonConfigCache.size == st.Size() {
-		return daemonConfigCache.enabled
+		return daemonConfigCache.enabled, daemonConfigCache.set
 	}
 	cfg, ok := loadDaemonConfig()
-	enabled := ok && cfg.DaemonsEnabled
 	daemonConfigCache.path = path
 	daemonConfigCache.mtime = st.ModTime().UnixNano()
 	daemonConfigCache.size = st.Size()
-	daemonConfigCache.enabled = enabled
+	daemonConfigCache.enabled = ok && cfg.DaemonsEnabled
+	daemonConfigCache.set = ok
 	daemonConfigCache.loaded = true
-	return enabled
+	return daemonConfigCache.enabled, daemonConfigCache.set
 }
 
 // daemonEnablementReason explains one tool's effective state
@@ -182,13 +186,13 @@ func daemonEnablementReason(tool compilerDaemonTool) (bool, string) {
 			return false, "off (" + tool.EnvVar + "=" + v + ")"
 		}
 	}
-	if daemonConfigEnabled() {
-		return true, "on (enabled by `aixfy daemon enable`)"
+	if enabled, set := daemonConfigState(); set {
+		if enabled {
+			return true, "on (enabled by `aixfy daemon enable`)"
+		}
+		return false, "off (disabled by `aixfy daemon disable` — `aixfy daemon enable` turns daemons back on)"
 	}
-	if runtime.GOOS == "android" {
-		return true, "on (Android default)"
-	}
-	return false, "off (desktop default — `aixfy daemon enable` turns daemons on for every build)"
+	return true, "on (default — `aixfy daemon disable` turns daemons off for every build)"
 }
 
 // newDaemonConfigCmd builds `aixfy daemon enable|disable|status`.
@@ -196,45 +200,39 @@ func newDaemonConfigCmd() *cobra.Command {
 	daemonCmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Turn the warm build daemons on or off for every build on this machine.",
-		Long:  "The five warm daemons (Kotlin, Xtend, javac, R8, D8) keep one JVM per tool hot across builds, so repeat builds skip the compiler JVM startup — a Kotlin edit compiles in ~1s instead of ~17s cold, for example. On Android they are on by default. On desktop they are opt-in, because together they hold about 1.09 GB of RAM while running; each one exits by itself after 600s idle.\n\n`aixfy daemon enable` opts in once, persistently, for every later build on this machine — no per-shell environment variables. `aixfy daemon disable` removes the opt-in. A per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) still overrides the config in both directions, and --no-daemon / AIXFY_NO_DAEMON=1 on a build always wins. The individual *-daemon commands (kotlin-daemon, xtend-daemon, javac-daemon, r8-daemon, d8-daemon) start, stop and inspect each daemon by hand.",
+		Long:  "The five warm daemons (Kotlin, Xtend, javac, R8, D8) keep one JVM per tool hot across builds, so repeat builds skip the compiler JVM startup — a Kotlin edit compiles in ~1s instead of ~17s cold, for example. They are on by default on desktop and Android alike. Together they hold about 1.09 GB of RAM while running; each one exits by itself after 600s idle.\n\n`aixfy daemon disable` turns them off persistently for every later build on this machine (for a machine that cannot spare the RAM), and `aixfy daemon enable` turns them back on — no per-shell environment variables either way. A per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) still overrides the config in both directions, and --no-daemon / AIXFY_NO_DAEMON=1 on a build always wins. The individual *-daemon commands (kotlin-daemon, xtend-daemon, javac-daemon, r8-daemon, d8-daemon) start, stop and inspect each daemon by hand.",
 		Args:  noPositionalArgs,
 	}
 	enableCmd := &cobra.Command{
 		Use:   "enable",
-		Short: "Enable warm daemons for every build on this machine (one-time opt-in).",
+		Short: "Enable warm daemons for every build on this machine (the default).",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			path, err := saveDaemonConfig(true)
 			if err != nil {
-				lgr.Err(fmt.Sprintf("Could not save the daemon opt-in: %v", err))
+				lgr.Err(fmt.Sprintf("Could not save the daemon choice: %v", err))
 				os.Exit(1)
 			}
 			lgr.Info("Warm daemons enabled for every build on this machine.")
 			lgr.Info("Saved to " + path + " — builds read it automatically, no environment variables needed.")
-			lgr.Info("Cost: the five daemons (Kotlin, Xtend, javac, R8, D8) together hold about 1.09 GB of RAM while running, and each exits by itself after 600s idle. They start in the background when a build first needs them, so the first build after enabling may still compile cold while they warm up.")
-			lgr.Info("Overrides still win: AIXFY_<TOOL>_DAEMON=0 turns one tool off, and --no-daemon (or AIXFY_NO_DAEMON=1) turns them all off for one build. Run `aixfy daemon disable` to remove this opt-in.")
-			if runtime.GOOS == "android" {
-				lgr.Info("Note: on Android daemons are already on by default; this opt-in changes nothing here.")
-			}
+			lgr.Info("Cost: the five daemons (Kotlin, Xtend, javac, R8, D8) together hold about 1.09 GB of RAM while running, and each exits by itself after 600s idle. They start in the background when a build first needs them, so the first build may still compile cold while they warm up.")
+			lgr.Info("Overrides still win: AIXFY_<TOOL>_DAEMON=0 turns one tool off, and --no-daemon (or AIXFY_NO_DAEMON=1) turns them all off for one build. Run `aixfy daemon disable` to turn them off persistently.")
 		},
 	}
 	disableCmd := &cobra.Command{
 		Use:   "disable",
-		Short: "Remove the persistent daemon opt-in (desktop builds go back to cold JVMs).",
+		Short: "Disable warm daemons for every build on this machine (builds go back to cold JVMs).",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			path, err := saveDaemonConfig(false)
 			if err != nil {
-				lgr.Err(fmt.Sprintf("Could not save the daemon opt-in: %v", err))
+				lgr.Err(fmt.Sprintf("Could not save the daemon choice: %v", err))
 				os.Exit(1)
 			}
-			lgr.Info("Warm daemon opt-in removed (" + path + ").")
-			lgr.Info("Desktop builds compile in fresh JVMs again unless a per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) opts in. Daemons already running are no longer used by builds and exit by themselves after 600s idle; the *-daemon stop commands stop them now.")
-			if runtime.GOOS == "android" {
-				lgr.Info("Note: on Android daemons stay on by default — this only removes the desktop opt-in.")
-			}
+			lgr.Info("Warm daemons disabled for every build on this machine (" + path + ").")
+			lgr.Info("Builds compile in fresh JVMs again — slower, but no daemon RAM — unless a per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) turns one back on for a shell. Daemons already running are no longer used by builds and exit by themselves after 600s idle; the *-daemon stop commands stop them now. Run `aixfy daemon enable` to turn them back on.")
 		},
 	}
 	statusCmd := &cobra.Command{
@@ -249,15 +247,15 @@ func newDaemonConfigCmd() *cobra.Command {
 				if cfg.DaemonsEnabled {
 					state = "enabled"
 				}
-				lgr.Info(fmt.Sprintf("Persistent opt-in: %s (%s)", state, path))
+				lgr.Info(fmt.Sprintf("Persistent choice: %s (%s)", state, path))
 			} else if path != "" {
 				if _, err := os.Stat(path); err == nil {
-					lgr.Warn(fmt.Sprintf("Persistent opt-in: %s exists but could not be read as a daemon config — treating it as not enabled. Run `aixfy daemon enable` to rewrite it.", path))
+					lgr.Warn(fmt.Sprintf("Persistent choice: %s exists but could not be read as a daemon config — ignoring it, so the default (on) applies. Run `aixfy daemon enable` or `aixfy daemon disable` to rewrite it.", path))
 				} else {
-					lgr.Info(fmt.Sprintf("Persistent opt-in: not set (%s does not exist — `aixfy daemon enable` creates it)", path))
+					lgr.Info(fmt.Sprintf("Persistent choice: not set (%s does not exist — the default applies; `aixfy daemon disable` creates it)", path))
 				}
 			} else {
-				lgr.Info("Persistent opt-in: no per-user config directory could be determined on this machine")
+				lgr.Info("Persistent choice: no per-user config directory could be determined on this machine (the default applies)")
 			}
 			for _, tool := range []compilerDaemonTool{kotlinDaemonTool, xtendDaemonTool, javacDaemonTool, r8DaemonTool, d8DaemonTool} {
 				_, reason := daemonEnablementReason(tool)

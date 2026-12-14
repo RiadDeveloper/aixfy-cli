@@ -39,11 +39,22 @@ func testJavacDaemonClient(t *testing.T) (*javacDaemonClient, string) {
 }
 
 func TestJavacDaemonEnabled(t *testing.T) {
-	// Sandbox GOOS is linux: default off (desktop daemon declined).
+	// Default-on everywhere (desktop and Android): with no
+	// config and no env, the daemon is on. Isolate the config
+	// so a developer machine's `aixfy daemon disable` cannot
+	// leak in.
+	daemonConfigPathOverride = filepath.Join(t.TempDir(), "daemons.json")
+	defer func() { daemonConfigPathOverride = "" }()
 	t.Setenv("AIXFY_JAVAC_DAEMON", "")
 	t.Setenv("AIXFY_NO_DAEMON", "")
+	os.Unsetenv("AIXFY_JAVAC_DAEMON")
+	os.Unsetenv("AIXFY_NO_DAEMON")
+	if !javacDaemonEnabled(false) {
+		t.Error("daemon should be on by default")
+	}
+	t.Setenv("AIXFY_JAVAC_DAEMON", "0")
 	if javacDaemonEnabled(false) {
-		t.Error("daemon should be off by default on desktop Linux")
+		t.Error("AIXFY_JAVAC_DAEMON=0 should turn the daemon off")
 	}
 	t.Setenv("AIXFY_JAVAC_DAEMON", "1")
 	if !javacDaemonEnabled(false) {
@@ -51,7 +62,7 @@ func TestJavacDaemonEnabled(t *testing.T) {
 	}
 	t.Setenv("AIXFY_NO_DAEMON", "1")
 	if javacDaemonEnabled(false) {
-		t.Error("AIXFY_NO_DAEMON=1 should win over the opt-in")
+		t.Error("AIXFY_NO_DAEMON=1 should win over everything")
 	}
 	t.Setenv("AIXFY_JAVAC_DAEMON", "")
 	t.Setenv("AIXFY_NO_DAEMON", "")

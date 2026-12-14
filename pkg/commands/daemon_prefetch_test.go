@@ -276,12 +276,16 @@ func TestSelectDaemonPrefetchTools(t *testing.T) {
 }
 
 // Enablement gates prefetch exactly as it gates compiles:
-// --no-daemon disables every tool, and on desktop a tool
-// prefetches only on its own env opt-in.
+// default-on everywhere, and every opt-out (--no-daemon,
+// AIXFY_NO_DAEMON, per-tool env off, `aixfy daemon disable`)
+// stops the prefetch for the tools it covers.
 func TestDaemonPrefetchEnablement(t *testing.T) {
 	for _, env := range []string{"AIXFY_XTEND_DAEMON", "AIXFY_KOTLIN_DAEMON", "AIXFY_JAVAC_DAEMON", "AIXFY_D8_DAEMON", "AIXFY_R8_DAEMON", "AIXFY_NO_DAEMON"} {
 		t.Setenv(env, "")
+		os.Unsetenv(env)
 	}
+	daemonConfigPathOverride = filepath.Join(t.TempDir(), "daemons.json")
+	defer func() { daemonConfigPathOverride = "" }()
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewDiscardingLogger())
 	if err != nil {
@@ -289,16 +293,27 @@ func TestDaemonPrefetchEnablement(t *testing.T) {
 	}
 	bc := NewBuildCommand(fs, services.NewDiscardingLogger(), nil)
 
-	// Desktop default: nothing prefetches.
+	// Default (no config, no env): every needed tool prefetches.
+	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); strings.Join(got, ",") != "xtend,kotlin,javac,d8,r8" {
+		t.Errorf("default prefetch = %v, want all five", got)
+	}
+	// Per-tool env off: only that tool drops out.
+	t.Setenv("AIXFY_XTEND_DAEMON", "0")
+	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); strings.Join(got, ",") != "kotlin,javac,d8,r8" {
+		t.Errorf("xtend env-off prefetch = %v, want the other four", got)
+	}
+	os.Unsetenv("AIXFY_XTEND_DAEMON")
+	// Persistent disable: nothing prefetches.
+	if _, err := saveDaemonConfig(false); err != nil {
+		t.Fatal(err)
+	}
 	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); len(got) != 0 {
-		t.Errorf("desktop default prefetch = %v, want none", got)
+		t.Errorf("disabled prefetch = %v, want none", got)
 	}
-	// Per-tool opt-in: only that tool.
-	t.Setenv("AIXFY_XTEND_DAEMON", "1")
-	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); strings.Join(got, ",") != "xtend" {
-		t.Errorf("xtend opt-in prefetch = %v, want [xtend]", got)
+	if _, err := saveDaemonConfig(true); err != nil {
+		t.Fatal(err)
 	}
-	// --no-daemon wins over the opt-in.
+	// --no-daemon wins over the default.
 	bc.noDaemon = true
 	if got := selectDaemonPrefetchTools(true, true, true, bc.daemonToolEnabled); len(got) != 0 {
 		t.Errorf("--no-daemon prefetch = %v, want none", got)
