@@ -2843,7 +2843,9 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	// classpath resolution (the key hashes it) and before the
 	// javac-daemon prefetch, so a hit starts no daemon.
 	srcs := compileCacheSources{java: javaFiles, kt: ktFiles, aidl: aidlFiles, xtend: xtendFiles}
+	keyT0 := time.Now()
 	cacheKey, cacheKeyErr := bc.computeCompileCacheKey(cfg, compileClasspath, srcs)
+	bc.profile("compile cache key", keyT0)
 	if cacheKeyErr != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Compile cache disabled for this build: %v", cacheKeyErr))
 	} else if bc.tryCompileCacheHit(cacheKey) {

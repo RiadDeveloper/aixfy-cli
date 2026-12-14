@@ -152,6 +152,51 @@ type compileCacheSources struct {
 	java, kt, aidl, xtend []string
 }
 
+// parallelCacheWork runs fn(i) for i in [0,n) on a worker
+// pool, preserving no order of completion — callers write
+// results into per-index slots and consume them in index
+// order, so keys and assembled jars stay deterministic. Used
+// for the hashing/read/verify phases of the compile and
+// strip-entry caches: on a phone with several cores, hashing
+// ~100 classpath jars or ~5,000 class entries serially is
+// pure waiting. Small inputs run inline (goroutine overhead
+// would cost more than the work).
+func parallelCacheWork(n int, fn func(i int)) {
+	if n < 16 {
+		for i := 0; i < n; i++ {
+			fn(i)
+		}
+		return
+	}
+	workers := runtime.NumCPU() * 2
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > 16 {
+		workers = 16
+	}
+	if workers > n {
+		workers = n
+	}
+	jobs := make(chan int)
+	done := make(chan struct{}, workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			for i := range jobs {
+				fn(i)
+			}
+			done <- struct{}{}
+		}()
+	}
+	for i := 0; i < n; i++ {
+		jobs <- i
+	}
+	close(jobs)
+	for w := 0; w < workers; w++ {
+		<-done
+	}
+}
+
 // computeCompileCacheKey hashes everything that can change the
 // compile output bytes (see the file header). Any component
 // that cannot be hashed is an error; the caller then compiles
@@ -238,34 +283,70 @@ func (bc *BuildCommand) computeCompileCacheKey(cfg *config.Config, classpath []s
 	// relative path (not the absolute one) is what a fresh
 	// clone/copy shares with the original project.
 	srcDir := bc.fs.SrcDir()
-	for _, group := range []struct {
+	groups := []struct {
 		name  string
 		files []string
 	}{
 		{"java", srcs.java}, {"kt", srcs.kt}, {"aidl", srcs.aidl}, {"xtend", srcs.xtend},
-	} {
-		line("sources:%s:%d", group.name, len(group.files))
-		for _, f := range group.files {
+	}
+	// Hash every source in parallel (results consumed in
+	// group/file order below, so the key is unchanged).
+	type srcHash struct {
+		rel, sha string
+		err      error
+	}
+	groupHashes := make([][]srcHash, len(groups))
+	for gi, group := range groups {
+		groupHashes[gi] = make([]srcHash, len(group.files))
+	}
+	{
+		type job struct{ gi, fi int }
+		var jobs []job
+		for gi, group := range groups {
+			for fi := range group.files {
+				jobs = append(jobs, job{gi, fi})
+			}
+		}
+		parallelCacheWork(len(jobs), func(i int) {
+			j := jobs[i]
+			f := groups[j.gi].files[j.fi]
 			rel, err := filepath.Rel(srcDir, f)
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return "", fmt.Errorf("source %s is not under src/ (%s)", f, srcDir)
+				groupHashes[j.gi][j.fi].err = fmt.Errorf("source %s is not under src/ (%s)", f, srcDir)
+				return
 			}
 			sha, err := sha256File(f)
 			if err != nil {
-				return "", fmt.Errorf("hashing source %s for the compile cache key: %w", f, err)
+				groupHashes[j.gi][j.fi].err = fmt.Errorf("hashing source %s for the compile cache key: %w", f, err)
+				return
 			}
-			line("src:%s:%s", filepath.ToSlash(rel), sha)
+			groupHashes[j.gi][j.fi] = srcHash{rel: filepath.ToSlash(rel), sha: sha}
+		})
+	}
+	for gi, group := range groups {
+		line("sources:%s:%d", group.name, len(group.files))
+		for _, sh := range groupHashes[gi] {
+			if sh.err != nil {
+				return "", sh.err
+			}
+			line("src:%s:%s", sh.rel, sh.sha)
 		}
 	}
 
 	// Compile classpath, in order, name + content per entry.
+	// Hashing runs in parallel; the key lines stay in
+	// classpath order.
 	line("classpath:%d", len(classpath))
-	for _, jar := range classpath {
-		sha, err := hashPath("classpath entry", jar)
-		if err != nil {
-			return "", err
+	cpHashes := make([]string, len(classpath))
+	cpErrs := make([]error, len(classpath))
+	parallelCacheWork(len(classpath), func(i int) {
+		cpHashes[i], cpErrs[i] = hashPath("classpath entry", classpath[i])
+	})
+	for i, jar := range classpath {
+		if cpErrs[i] != nil {
+			return "", cpErrs[i]
 		}
-		line("cp:%s:%s", filepath.Base(jar), sha)
+		line("cp:%s:%s", filepath.Base(jar), cpHashes[i])
 	}
 
 	// The tools that will actually run.
@@ -427,16 +508,20 @@ func (bc *BuildCommand) computeCompileCacheKey(cfg *config.Config, classpath []s
 		}
 		sort.Strings(assetFiles)
 		line("assets:%d", len(assetFiles))
-		for _, p := range assetFiles {
+		assetHashes := make([]string, len(assetFiles))
+		assetErrs := make([]error, len(assetFiles))
+		parallelCacheWork(len(assetFiles), func(i int) {
+			assetHashes[i], assetErrs[i] = hashCached("asset", assetFiles[i])
+		})
+		for i, p := range assetFiles {
 			rel, err := filepath.Rel(assetsDir, p)
 			if err != nil {
 				return "", err
 			}
-			sha, err := hashCached("asset", p)
-			if err != nil {
-				return "", err
+			if assetErrs[i] != nil {
+				return "", assetErrs[i]
 			}
-			line("asset:%s:%s", filepath.ToSlash(rel), sha)
+			line("asset:%s:%s", filepath.ToSlash(rel), assetHashes[i])
 		}
 	} else {
 		line("assets:absent")

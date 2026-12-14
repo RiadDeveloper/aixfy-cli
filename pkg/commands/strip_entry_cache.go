@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -197,6 +198,7 @@ type stripJarEntry struct {
 	key      string
 	dropped  bool
 	warn     string
+	crc      uint32 // CRC-32 of the output bytes, precomputed in parallel for assembly
 }
 
 // tryStripEntryCache strips jarPath (meta-only) through the
@@ -228,9 +230,9 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 	defer zr.Close()
 
 	keepMetadata := bc.refOnlyHasKotlinReflect()
-	var entries []*stripJarEntry
+	entries := make([]*stripJarEntry, len(zr.File))
 	seenNames := map[string]bool{}
-	for _, f := range zr.File {
+	for i, f := range zr.File {
 		if seenNames[f.Name] {
 			// Duplicate entry names: the subset/assembly
 			// bookkeeping is name-keyed, so bail to the
@@ -245,60 +247,98 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		}
 		e := &stripJarEntry{name: f.Name, modified: f.Modified, isDir: strings.HasSuffix(f.Name, "/")}
 		e.isClass = !e.isDir && strings.HasSuffix(f.Name, ".class")
-		if !e.isDir {
-			rc, err := f.Open()
-			if err != nil {
-				return nil, false
-			}
-			data, err := io.ReadAll(rc)
-			rc.Close()
-			if err != nil {
-				return nil, false
-			}
-			e.data = data
+		entries[i] = e
+	}
+	// Inflate every entry in parallel (zip.File reads are
+	// ReaderAt-based, so concurrent Open is safe); ~5,000
+	// classes serially is pure waiting on a multi-core phone.
+	readErrs := make([]error, len(entries))
+	parallelCacheWork(len(entries), func(i int) {
+		e := entries[i]
+		if e.isDir {
+			return
 		}
-		entries = append(entries, e)
+		rc, err := zr.File[i].Open()
+		if err != nil {
+			readErrs[i] = err
+			return
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			readErrs[i] = err
+			return
+		}
+		e.data = data
+	})
+	for _, err := range readErrs {
+		if err != nil {
+			return nil, false
+		}
 	}
 
-	// Resolve hits from the index + segments.
+	// Resolve hits from the index + segments: keys in
+	// parallel, segment files loaded in parallel, slice
+	// verification in parallel — results consumed in entry
+	// order, so the assembled jar is unchanged.
 	idx := loadStripEntryIndex(dir)
-	segments := map[string][]byte{}
-	loadSegment := func(name string) []byte {
-		if data, ok := segments[name]; ok {
-			return data
+	var classes []*stripJarEntry
+	for _, e := range entries {
+		if e.isClass {
+			classes = append(classes, e)
 		}
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			segments[name] = nil
-			return nil
-		}
-		segments[name] = data
-		return data
 	}
+	parallelCacheWork(len(classes), func(i int) {
+		classes[i].key = stripEntryKey(toolID, jdk, keepMetadata, classes[i].data)
+	})
+	segNames := map[string]bool{}
+	for _, e := range classes {
+		if ref, ok := idx.Entries[e.key]; ok {
+			segNames[ref.Seg] = true
+		}
+	}
+	segList := make([]string, 0, len(segNames))
+	for name := range segNames {
+		segList = append(segList, name)
+	}
+	segments := map[string][]byte{}
+	segData := make([][]byte, len(segList))
+	parallelCacheWork(len(segList), func(i int) {
+		data, err := os.ReadFile(filepath.Join(dir, segList[i]))
+		if err == nil {
+			segData[i] = data
+		}
+	})
+	for i, name := range segList {
+		segments[name] = segData[i]
+	}
+	hit := make([]bool, len(classes))
+	parallelCacheWork(len(classes), func(i int) {
+		e := classes[i]
+		ref, ok := idx.Entries[e.key]
+		if !ok {
+			return
+		}
+		seg := segments[ref.Seg]
+		if seg == nil || ref.Off < 0 || ref.Len < 0 || ref.Off+int64(ref.Len) > int64(len(seg)) {
+			return // corrupt/missing slice: a miss, regenerated below
+		}
+		out := seg[ref.Off : ref.Off+int64(ref.Len)]
+		if fmt.Sprintf("%x", sha256.Sum256(out)) != ref.SHA256 {
+			return
+		}
+		e.out = append([]byte(nil), out...)
+		e.dropped = ref.Dropped
+		e.warn = ref.Warn
+		hit[i] = true
+	})
 	var misses []*stripJarEntry
 	usedKeys := map[string]bool{}
-	for _, e := range entries {
-		if !e.isClass {
-			continue
-		}
-		e.key = stripEntryKey(toolID, jdk, keepMetadata, e.data)
+	for i, e := range classes {
 		usedKeys[e.key] = true
-		ref, ok := idx.Entries[e.key]
-		if ok {
-			if seg := loadSegment(ref.Seg); seg != nil &&
-				ref.Off >= 0 && ref.Len >= 0 && ref.Off+int64(ref.Len) <= int64(len(seg)) {
-				out := seg[ref.Off : ref.Off+int64(ref.Len)]
-				if fmt.Sprintf("%x", sha256.Sum256(out)) == ref.SHA256 {
-					e.out = append([]byte(nil), out...)
-					e.dropped = ref.Dropped
-					e.warn = ref.Warn
-					continue
-				}
-			}
-			// Corrupt/missing segment slice: a miss, and the
-			// subset strip below regenerates the entry.
+		if !hit[i] {
+			misses = append(misses, e)
 		}
-		misses = append(misses, e)
 	}
 
 	// Mostly-miss (first build on this install, a tool/JDK
@@ -318,6 +358,17 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		}
 	}
 
+	// Precompute assembly CRCs in parallel; the write itself
+	// stays sequential (one zip stream, original order).
+	parallelCacheWork(len(entries), func(i int) {
+		e := entries[i]
+		data := e.data
+		if e.isClass {
+			data = e.out
+		}
+		e.crc = crc32.ChecksumIEEE(data)
+	})
+
 	// Assemble the output jar in the original entry order.
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -336,7 +387,9 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		// STORED entries ("only DEFLATED entries can have EXT
 		// descriptor") — and R8/ProGuard read this jar with
 		// Java zip code (same rule as the merge, build.go).
-		setStoredHeaderSizes(hdr, data)
+		hdr.CRC32 = e.crc
+		hdr.CompressedSize64 = uint64(len(data))
+		hdr.UncompressedSize64 = uint64(len(data))
 		w, err := zw.CreateRaw(hdr)
 		if err != nil {
 			return nil, false
