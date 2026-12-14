@@ -2697,7 +2697,9 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	upgradeCmd.GroupID = "system"
 	uninstallCmd.GroupID = "system"
 	versionCmd.GroupID = "system"
-	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, newDaemonConfigCmd(), kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd, r8DaemonCmd)
+	daemonCmd := newDaemonConfigCmd()
+	daemonCmd.GroupID = "tooling"
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, daemonCmd, kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd, r8DaemonCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

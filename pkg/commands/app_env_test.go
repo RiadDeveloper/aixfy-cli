@@ -71,9 +71,13 @@ func TestAppDisabledCommandsAllowedElsewhere(t *testing.T) {
 }
 
 // The sync-time upgrade check never runs inside the app: there is
-// no upgrade there the user could act on.
+// no upgrade there the user could act on. Outside the app it is
+// off by default too (zero-download fresh setup, 2026-12-14) and
+// only the explicit AIXFY_UPGRADE_CHECK=1 opt-in enables it —
+// which still does not enable it inside the app.
 func TestUpgradeCheckDisabledInAppEnv(t *testing.T) {
 	t.Setenv("AIXFY_NO_UPGRADE_CHECK", "")
+	t.Setenv("AIXFY_UPGRADE_CHECK", "")
 	t.Setenv("AIXFY_TERMUX_ENV", "1")
 	if !upgradeCheckDisabled() {
 		t.Fatal("upgrade check enabled inside the app")
@@ -82,8 +86,16 @@ func TestUpgradeCheckDisabledInAppEnv(t *testing.T) {
 	if newer || !strings.Contains(skipped, "inside the Aixfy app") {
 		t.Errorf("checkForNewerVersion in app: newer=%v skipped=%q", newer, skipped)
 	}
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
+	if !upgradeCheckDisabled() {
+		t.Fatal("upgrade check enabled inside the app with the opt-in")
+	}
 	t.Setenv("AIXFY_TERMUX_ENV", "")
 	if upgradeCheckDisabled() {
-		t.Fatal("upgrade check disabled outside the app without the opt-out")
+		t.Fatal("upgrade check disabled outside the app with the opt-in")
+	}
+	t.Setenv("AIXFY_UPGRADE_CHECK", "")
+	if !upgradeCheckDisabled() {
+		t.Fatal("upgrade check enabled outside the app without the opt-in")
 	}
 }

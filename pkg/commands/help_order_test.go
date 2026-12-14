@@ -51,7 +51,7 @@ func TestRootHelpCommandOrder(t *testing.T) {
 	want := []string{
 		"create", "add",
 		"build", "check", "apk", "test", "size", "retrace", "diff", "classes", "clean",
-		"sync", "deps", "ide", "ci", "doctor", "jetify", "migrate", "copy",
+		"sync", "deps", "ide", "ci", "doctor", "jetify", "migrate", "copy", "daemon",
 		"upgrade", "uninstall", "version", "completion", "help",
 	}
 	prev = -1
