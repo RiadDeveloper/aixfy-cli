@@ -431,6 +431,55 @@ func anyScopeToFetch(m map[resolver.Scope][]string) bool {
 	return false
 }
 
+// dropCoord removes one coordinate from a list, if present.
+func dropCoord(coords []string, drop string) []string {
+	out := coords[:0]
+	for _, c := range coords {
+		if c != drop {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// bundledToolchainFetchCoords returns the bundled-toolchain
+// coordinates queued in the dev-deps fetch lists, sorted and
+// deduped: the own jars (processor, desugar), R8, ProGuard, the
+// Xtend compiler, the AI2 runtime/annotations pair, and the
+// Kotlin compiler/kapt/stdlib/reflect at the BUNDLED default
+// version. A coordinate at any other version (a user-pinned
+// Kotlin, a previously cached artifact) is not bundled toolchain
+// and is left alone. See the gate in RunSyncWithOptions.
+func bundledToolchainFetchCoords(ai2ProvidedToFetch, toolsToFetch map[resolver.Scope][]string) []string {
+	toolchain := map[string]bool{
+		services.AIXFYApCoord:   true,
+		services.R8Coord:        true,
+		services.PgCoord:        true,
+		services.DesugarCoord:   true,
+		services.XtendCoreCoord: true,
+		"io.github.RiadDeveloper.AIXFY:runtime:" + utils.Ai2RuntimeVersion:                            true,
+		"io.github.RiadDeveloper.AIXFY:annotations:" + utils.Ai2AnnotationVersion:                     true,
+		services.KotlinGroupId + ":kotlin-compiler-embeddable:" + utils.DefaultKtVersion:              true,
+		services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + utils.DefaultKtVersion: true,
+		"org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion:                                true,
+		services.KotlinGroupId + ":kotlin-reflect:" + utils.DefaultKtVersion:                          true,
+	}
+	seen := make(map[string]bool)
+	var missing []string
+	for _, fetch := range []map[resolver.Scope][]string{ai2ProvidedToFetch, toolsToFetch} {
+		for _, coords := range fetch {
+			for _, coord := range coords {
+				if toolchain[coord] && !seen[coord] {
+					seen[coord] = true
+					missing = append(missing, coord)
+				}
+			}
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
 func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven bool, opts SyncOptions) int {
 	dc.lgr.StartTask("Initializing dependency synchronization")
 
@@ -863,6 +912,48 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// nothing to fetch (see ensureXtendDevDeps). The fetch runs
 	// whether or not the own tool jars are local (NEW-10).
 	dc.ensureXtendDevDeps(cfg, buildList, toolsToFetch)
+
+	// Zero-download fresh setup (2026-12-14): a plain sync/build
+	// must never silently download the bundled toolchain. On a
+	// correct install the fetch lists above hold no toolchain
+	// coordinate at all; one appearing there means a bundled jar
+	// is missing — a broken or partial install — and the old
+	// behaviour fetched hundreds of MB from Maven instead of
+	// saying so. Fail loudly with the reinstall fix, before any
+	// download starts. The explicit repair paths keep fetching:
+	// `aixfy sync --self` (the tool's own jars, asked for by
+	// name) and a standalone `aixfy sync --dev-deps` (onlyDev
+	// without the build lock — the build's internal auto-sync
+	// always runs under its lock, so it can never pose as the
+	// explicit command). A Kotlin version the user pinned away
+	// from the bundled default is a real requested dependency,
+	// not the bundled toolchain, so its coordinates are not in
+	// the gated set (see bundledToolchainFetchCoords); previously
+	// cached non-toolchain artifacts whose store file vanished
+	// likewise re-fetch as before.
+	explicitDevSync := opts.Self || (onlyDev && !opts.LockHeld)
+	if !onlyProject && !explicitDevSync {
+		queued := bundledToolchainFetchCoords(ai2ProvidedToFetch, toolsToFetch)
+		missing := append([]string(nil), queued...)
+		// The !hasLocalTools scan queues every tool coordinate
+		// when the processor/desugar jar is gone, including ones
+		// whose bundled jar is present — do not name those as
+		// missing in the error below.
+		if hasLocalR8 {
+			missing = dropCoord(missing, services.R8Coord)
+		}
+		if _, err := dc.fs.ResolveFilePath("optimizers", "proguard", "proguard-7.10.0.jar"); err == nil {
+			missing = dropCoord(missing, services.PgCoord)
+		}
+		if len(missing) == 0 {
+			missing = queued
+		}
+		if len(queued) > 0 {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Aixfy install is incomplete: bundled tool jar(s) are missing (%s). A plain sync/build does not download the toolchain — reinstall Aixfy, or run `aixfy sync --self` inside the project to fetch the tool's own jars explicitly. Nothing was downloaded.", strings.Join(missing, ", ")))
+			return 1
+		}
+	}
 
 	dc.lgr.StopTask(true)
 

@@ -476,7 +476,7 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 	} else {
 		compilerJars, err := bc.lib.XtendCompilerJars()
 		if err != nil {
-			return nil, fmt.Errorf("Xtend compiler not found (no bundled compilers/xtend-compiler/aixfy-xtend-compiler-%s.jar, and %v) — run `aixfy sync` first: with `xtend: true` it fetches %s from Maven Central", services.XtendVersion, err, services.XtendCoreCoord)
+			return nil, fmt.Errorf("Xtend compiler not found (no bundled compilers/xtend-compiler/aixfy-xtend-compiler-%s.jar, and %v) — the Aixfy install is incomplete: reinstall Aixfy, or run `aixfy sync --self` to fetch %s explicitly", services.XtendVersion, err, services.XtendCoreCoord)
 		}
 		output, err = runXtendCompiler(compilerJars, compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir, bc.javaExe(), bc.logLine)
 		if err != nil {

@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // Zero-download fresh setup (2026-12-14): a default Xtend project
@@ -128,5 +130,107 @@ func TestSyncDefaultXtendBrokenBundleFailsLoudly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".aixfy-gradle")); !os.IsNotExist(err) {
 		t.Fatal("broken-bundle sync spawned Gradle (~/.aixfy-gradle exists)")
+	}
+}
+
+func TestBundledToolchainFetchCoords(t *testing.T) {
+	ai2 := map[resolver.Scope][]string{
+		resolver.ScopeCompile: {
+			"org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion,
+			"org.jetbrains.kotlin:kotlin-stdlib:1.9.24", // user-pinned: not bundled toolchain
+			"com.google.code.gson:gson:2.10.1",          // cached user artifact: not toolchain
+		},
+	}
+	tools := map[resolver.Scope][]string{
+		resolver.ScopeCompile: {
+			services.R8Coord,
+			services.R8Coord, // duplicate collapses
+			services.XtendCoreCoord,
+			services.KotlinGroupId + ":kotlin-compiler-embeddable:1.9.24",
+		},
+	}
+	got := bundledToolchainFetchCoords(ai2, tools)
+	want := []string{
+		services.R8Coord,
+		services.XtendCoreCoord,
+		"org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion,
+	}
+	// Sorted order.
+	if len(got) != len(want) {
+		t.Fatalf("bundledToolchainFetchCoords = %v, want %v (as a set)", got, want)
+	}
+	for _, w := range want {
+		found := false
+		for _, g := range got {
+			if g == w {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("bundledToolchainFetchCoords = %v, missing %s", got, w)
+		}
+	}
+	if got := bundledToolchainFetchCoords(nil, nil); len(got) != 0 {
+		t.Fatalf("empty fetch lists: got %v", got)
+	}
+}
+
+// A plain sync on a broken install (no tool tree at all) must fail
+// loudly with the reinstall fix and download nothing; the explicit
+// repair path (`aixfy sync --self`) must NOT hit that gate — it
+// attempts the fetch (and fails here only because the proxy is
+// dead), proving explicit repair still works.
+func TestPlainSyncBrokenInstallNoToolchainDownload(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	// Partial install: platform + runtime present (so provided
+	// deps resolve), compilers/optimizers/tools missing — the
+	// shape that used to silently download the toolchain.
+	root := ideRepoRoot(t)
+	for _, d := range []string{"platform", "runtime"} {
+		if err := os.Symlink(filepath.Join(root, d), filepath.Join(dir, d)); err != nil {
+			t.Skip("cannot create symlinks here: " + err.Error())
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("AIXFY_HOME", dir)
+	deadProxyEnv(t)
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: FreshKotlin\nkotlin:\n  enabled: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+
+	var code int
+	out, errOut := captureStdoutStderr(t, func() {
+		code = dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{})
+	})
+	out += errOut
+	if code == 0 {
+		t.Fatal("plain sync on a broken install must fail, not download the toolchain")
+	}
+	if !strings.Contains(out, "install is incomplete") || !strings.Contains(out, "reinstall Aixfy") || !strings.Contains(out, "Nothing was downloaded") {
+		t.Fatalf("plain-sync broken-install output must name the reinstall fix, got:\n%s", out)
+	}
+
+	// Explicit repair: --self inside the project scopes to dev
+	// deps and may fetch. With a dead proxy it fails on the fetch
+	// itself, never on the incomplete-install gate.
+	out, errOut = captureStdoutStderr(t, func() {
+		code = dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{Self: true})
+	})
+	out += errOut
+	if code == 0 {
+		t.Fatal("explicit repair with a dead proxy must fail on the fetch")
+	}
+	if strings.Contains(out, "A plain sync/build does not download the toolchain") {
+		t.Fatalf("explicit --self repair hit the plain-sync gate:\n%s", out)
 	}
 }
