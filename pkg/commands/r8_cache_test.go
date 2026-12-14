@@ -84,14 +84,16 @@ func TestR8CacheKeyChangesWithEachInput(t *testing.T) {
 		}
 	}
 	cases := []struct {
-		name string
+		name   string
 		mutate func()
-		key func() string
+		key    func() string
 	}{
 		{"merged jar bytes", func() { rewrite(merged, "different merged bytes") },
 			func() string { return r8CacheTestKey(t, bc, merged, r8Jar, libs, rules, "jdk-17-test", androidJar) }},
 		{"rules bytes", func() {},
-			func() string { return r8CacheTestKey(t, bc, merged, r8Jar, libs, []byte("-keep class Bar { *; }"), "jdk-17-test", androidJar) }},
+			func() string {
+				return r8CacheTestKey(t, bc, merged, r8Jar, libs, []byte("-keep class Bar { *; }"), "jdk-17-test", androidJar)
+			}},
 		{"r8 jar", func() { rewrite(r8Jar, "fake r8 v2") },
 			func() string { return r8CacheTestKey(t, bc, merged, r8Jar, libs, rules, "jdk-17-test", androidJar) }},
 		{"android.jar", func() { rewrite(androidJar, "fake android.jar v2") },
@@ -99,7 +101,9 @@ func TestR8CacheKeyChangesWithEachInput(t *testing.T) {
 		{"library jar", func() { rewrite(libs[1], "fake lib b v2") },
 			func() string { return r8CacheTestKey(t, bc, merged, r8Jar, libs, rules, "jdk-17-test", androidJar) }},
 		{"library order", func() {},
-			func() string { return r8CacheTestKey(t, bc, merged, r8Jar, []string{libs[1], libs[0]}, rules, "jdk-17-test", androidJar) }},
+			func() string {
+				return r8CacheTestKey(t, bc, merged, r8Jar, []string{libs[1], libs[0]}, rules, "jdk-17-test", androidJar)
+			}},
 		{"jdk", func() {},
 			func() string { return r8CacheTestKey(t, bc, merged, r8Jar, libs, rules, "jdk-21-test", androidJar) }},
 	}
@@ -173,7 +177,7 @@ func TestR8CacheCorruptNeverFails(t *testing.T) {
 	jarPath, mappingPath, metaPath := r8CacheFilePaths(dir, key)
 
 	cases := []struct {
-		name   string
+		name    string
 		corrupt func()
 	}{
 		{"missing files", func() {

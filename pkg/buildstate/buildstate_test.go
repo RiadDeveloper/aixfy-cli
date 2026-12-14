@@ -489,10 +489,10 @@ func TestFingerprintSkipsUnusedToolJars(t *testing.T) {
 	fs, cfg := fingerprintTestFS(t)
 	cfg.Resolver = "maven"
 	gatedJars := map[string]string{
-		filepath.Join("tools", services.GradleLauncherJar):                          "gradle-v1",
-		"tools/rt.jar":                                                             "rt-v1",
-		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar":                     "kotlinc-v1",
-		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar":                 "xtend-v1",
+		filepath.Join("tools", services.GradleLauncherJar): "gradle-v1",
+		"tools/rt.jar": "rt-v1",
+		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar":     "kotlinc-v1",
+		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar": "xtend-v1",
 	}
 	alwaysJar := filepath.Join("tools", "aixfy-processor.jar")
 	all := map[string]string{alwaysJar: "processor-v1"}
@@ -574,6 +574,7 @@ func TestFingerprintSkipsUnusedToolJarsKotlinSource(t *testing.T) {
 		t.Fatalf("editing the Kotlin compiler jar did not change the fingerprint for a project with .kt sources")
 	}
 }
+
 // (tools/deannotate/Deannotate.class) and the build-libs (dev-tools)
 // box — a rebuilt class or a re-downloaded Xtend fallback engine jar
 // used to leave the fingerprint untouched, so an incremental build
