@@ -1764,9 +1764,13 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				NoSources: syncNoSourcesFlag,
 			})
 			// After a successful sync, quietly say when a newer
-			// AIXFY version is out. The check never fails the sync
-			// and never downloads anything; --no-upgrade-check (or
-			// AIXFY_NO_UPGRADE_CHECK=1) skips it. In -v mode the
+			// AIXFY version is out — only when the user opted in
+			// with AIXFY_UPGRADE_CHECK=1 (zero-download fresh
+			// setup: by default sync touches no network for a
+			// version notice; `aixfy upgrade` is the explicit
+			// check). The check never fails the sync and never
+			// downloads anything; --no-upgrade-check (or
+			// AIXFY_NO_UPGRADE_CHECK=1) keeps it off. In -v mode the
 			// outcome is logged, so up-to-date and check-failed
 			// stop looking identical. In --format=json mode the
 			// notice stays silent: it is a plain-text line on
@@ -1783,7 +1787,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncCmd.Flags().BoolVarP(&forceDepsFlag, "force", "f", false, "Re-sync every dependency, ignoring the cache.")
 	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "Resolve dependencies with Gradle.")
 	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "Resolve dependencies with Maven.")
-	syncCmd.Flags().BoolVar(&noUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
+	syncCmd.Flags().BoolVar(&noUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing. The check is off by default (opt in with AIXFY_UPGRADE_CHECK=1); this flag is accepted for compatibility and keeps it off.")
 	syncCmd.Flags().BoolVar(&syncSelfFlag, "self", false, "Sync only the tool's own jars (android.jar, resolvers, compilers). Works outside any project, with no aixfy.yml; without it, sync outside a project fails naming the missing aixfy.yml.")
 	syncCmd.Flags().BoolVar(&syncManifestFlag, "manifest", false, "Merge src/AndroidManifest.xml with the dependency manifests after syncing, writing .AIXFY/build/files/AndroidManifest.xml (the same file a build writes).")
 	syncCmd.Flags().BoolVar(&syncDelRemoteFlag, "del-remote", false, "Remove this project's remote dependencies from the resolver cache, then stop (no sync runs). Run 'aixfy sync' again to download them.")
@@ -1958,7 +1962,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// said it takes the build command's flags except --watch.
 	syncBuildCmd.Flags().StringVar(&sbAgainstFlag, "against", "", "Compare the new build's blocks against this previous .aix for the version-bump guard (default: the last built .aix). Warns loudly when blocks changed without a @DesignerComponent version bump. A missing or unreadable file fails the build.")
 	syncBuildCmd.Flags().BoolVar(&sbNoDaemonFlag, "no-daemon", false, "Disable every warm daemon for the build step and run each tool in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
-	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
+	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing. The check is off by default (opt in with AIXFY_UPGRADE_CHECK=1); this flag is accepted for compatibility and keeps it off.")
 	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 	// No backticks in these usage strings: pflag renders a backquoted
 	// span as the flag's value name in --help, so `aixfy sync --self`

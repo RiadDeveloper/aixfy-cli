@@ -15,8 +15,10 @@ import (
 	"aixfy/pkg/utils"
 )
 
-// upgradeCheckTimeout bounds the version check `aixfy sync` runs
-// after a successful sync. A few seconds: long enough for a normal
+// upgradeCheckTimeout bounds the opt-in version check
+// (AIXFY_UPGRADE_CHECK=1) `aixfy sync` runs after a successful
+// sync; by default no check runs and sync touches no network
+// for it. A few seconds: long enough for a normal
 // GitHub round-trip, short enough that an offline sync is not
 // noticeably slowed down. The bound covers the mirror + source
 // pair together (C8-07), not each attempt: the client's Timeout is
@@ -118,10 +120,15 @@ func writeUpgradeCheckCache(path string, c *upgradeCheckCache) {
 	_ = os.Rename(tmp, path)
 }
 
-// upgradeCheckDisabled reports whether the user opted out of the
-// sync-time version check with AIXFY_NO_UPGRADE_CHECK=1. The
-// --no-upgrade-check flag is the same opt-out, checked by the
-// command wiring before this is even called.
+// upgradeCheckDisabled reports whether the sync-time version
+// check may run. Zero-download fresh setup (2026-12-14): it is
+// OFF by default — a sync must not touch the network for a
+// version notice, so only an explicit opt-in
+// (AIXFY_UPGRADE_CHECK=1) enables it, and the explicit
+// `aixfy upgrade` command is the normal way to check. The old
+// opt-outs still win over the opt-in: AIXFY_NO_UPGRADE_CHECK=1
+// and the --no-upgrade-check flag (checked by the command wiring
+// before this is even called) both keep it off.
 func upgradeCheckDisabled() bool {
 	// Inside the Android app there is no upgrade the user can
 	// act on (the app updates through Android), so the sync-time
@@ -132,8 +139,12 @@ func upgradeCheckDisabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIXFY_NO_UPGRADE_CHECK"))) {
 	case "1", "true", "yes":
 		return true
-	default:
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AIXFY_UPGRADE_CHECK"))) {
+	case "1", "true", "yes":
 		return false
+	default:
+		return true
 	}
 }
 
@@ -155,7 +166,7 @@ func checkForNewerVersion(cachePath string) (latest string, newer bool, skipped 
 		if isAppTermuxEnv() {
 			return "", false, "upgrade check skipped inside the Aixfy app", false
 		}
-		return "", false, "upgrade check disabled (AIXFY_NO_UPGRADE_CHECK=1)", false
+		return "", false, "upgrade check disabled by default (opt in with AIXFY_UPGRADE_CHECK=1, or run `aixfy upgrade`)", false
 	}
 	if c, ok := readUpgradeCheckCache(cachePath); ok {
 		return c.Latest, c.Newer, c.Skipped, true

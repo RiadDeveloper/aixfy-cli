@@ -151,6 +151,7 @@ func TestSyncUpgradeCheckSourceFallback(t *testing.T) {
 	// mirror-only check stayed silent here).
 	srv, paths := twoRepoServer(t, "", "v9.9.9")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", srv.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	var out bytes.Buffer
 	notifyNewerVersionAvailable(&out, "")
 	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
@@ -168,6 +169,7 @@ func TestSyncUpgradeCheckSourceFallback(t *testing.T) {
 	// be queried (mirror-first order, C5-L7 — do not reverse it).
 	srv2, paths2 := twoRepoServer(t, "v9.9.9", "v8.8.8")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", srv2.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	out.Reset()
 	notifyNewerVersionAvailable(&out, "")
 	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {

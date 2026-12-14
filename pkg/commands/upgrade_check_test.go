@@ -119,6 +119,7 @@ func TestSyncUpgradeCheckNotifiesWhenNewer(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 
 	var out bytes.Buffer
 	notifyNewerVersionAvailable(&out, "")
@@ -158,6 +159,7 @@ func TestSyncUpgradeCheckUsesEnvToken(t *testing.T) {
 			api := newFakeReleaseAPIServer(t)
 			api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
 			t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+			t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 			t.Setenv("GH_TOKEN", tc.ghToken)
 			t.Setenv("GITHUB_TOKEN", tc.githubTok)
 
@@ -178,6 +180,7 @@ func TestSyncUpgradeCheckSilentWhenCurrentOrOlder(t *testing.T) {
 		api := newFakeReleaseAPIServer(t)
 		api.releases["latest"] = api.release(tag, api.server.URL+"/"+tag)
 		t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+		t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 
 		var out bytes.Buffer
 		notifyNewerVersionAvailable(&out, "")
@@ -192,6 +195,7 @@ func TestSyncUpgradeCheckSilentOnAPIFailure(t *testing.T) {
 	// (the same status a private repo gives without a token).
 	api := newFakeReleaseAPIServer(t)
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 
 	var out bytes.Buffer
 	notifyNewerVersionAvailable(&out, "")
@@ -205,6 +209,7 @@ func TestSyncUpgradeCheckSilentOnAPIFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("AIXFY_UPGRADE_API_BASE", srv.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	out.Reset()
 	notifyNewerVersionAvailable(&out, "")
 	if out.Len() != 0 {
@@ -213,6 +218,7 @@ func TestSyncUpgradeCheckSilentOnAPIFailure(t *testing.T) {
 
 	// And so is an unreachable API base.
 	t.Setenv("AIXFY_UPGRADE_API_BASE", "http://127.0.0.1:1")
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	out.Reset()
 	notifyNewerVersionAvailable(&out, "")
 	if out.Len() != 0 {
@@ -226,6 +232,7 @@ func TestSyncUpgradeCheckSilentOnTimeout(t *testing.T) {
 	}))
 	defer slow.Close()
 	t.Setenv("AIXFY_UPGRADE_API_BASE", slow.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 
 	old := upgradeCheckTimeout
 	upgradeCheckTimeout = 50 * time.Millisecond
@@ -246,6 +253,7 @@ func TestSyncUpgradeCheckRespectsEnvOptOut(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	t.Setenv("AIXFY_NO_UPGRADE_CHECK", "1")
 
 	var out bytes.Buffer
@@ -296,6 +304,7 @@ func TestSyncUpgradeCheckVerboseLogsOutcome(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases["latest"] = api.release("v"+utils.PackageVersion, api.server.URL+"/v"+utils.PackageVersion)
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	logs, log := collectLog()
 	var out bytes.Buffer
 	notifyNewerVersionAvailableVerbose(&out, log, "")
@@ -321,6 +330,7 @@ func TestSyncUpgradeCheckVerboseLogsOutcome(t *testing.T) {
 	// API failure: no notice, one "skipped" log line naming the cause.
 	api2 := newFakeReleaseAPIServer(t)
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api2.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	logs, log = collectLog()
 	out.Reset()
 	notifyNewerVersionAvailableVerbose(&out, log, "")
@@ -352,6 +362,7 @@ func TestSyncUpgradeCheckCachesAnswer(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	cache := filepath.Join(t.TempDir(), "upgrade-check.json")
 
 	// First call checks live, prints the notice, and records it.
@@ -409,6 +420,7 @@ func TestSyncUpgradeCheckStaleCacheRechecksLive(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	cache := filepath.Join(t.TempDir(), "upgrade-check.json")
 
 	// A record older than the success TTL is ignored: live check.
@@ -462,6 +474,7 @@ func TestSyncUpgradeCheckStaleCacheRechecksLive(t *testing.T) {
 func TestSyncUpgradeCheckCachesFailuresBriefly(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 	cache := filepath.Join(t.TempDir(), "upgrade-check.json")
 
 	// No "latest" release: the fake API 404s, like a private repo
@@ -524,6 +537,7 @@ func TestNotifyUpgradeCheckFlagSkip(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "1")
 
 	var out bytes.Buffer
 	var logs []string
@@ -537,5 +551,27 @@ func TestNotifyUpgradeCheckFlagSkip(t *testing.T) {
 	}
 	if api.pathCount() != 0 {
 		t.Errorf("flag skip hit the API; paths seen: %v", api.pathsSnapshot())
+	}
+}
+
+// Zero-download fresh setup (2026-12-14): without the
+// AIXFY_UPGRADE_CHECK=1 opt-in, the sync-time check must not
+// touch the network at all — no API hit, no notice — even when a
+// newer version exists. `aixfy upgrade` is the explicit check.
+func TestSyncUpgradeCheckOffByDefault(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
+	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	t.Setenv("AIXFY_UPGRADE_CHECK", "")
+	t.Setenv("AIXFY_NO_UPGRADE_CHECK", "")
+	// Deliberately no AIXFY_UPGRADE_CHECK opt-in.
+
+	var out bytes.Buffer
+	notifyNewerVersionAvailable(&out, "")
+	if out.Len() != 0 {
+		t.Errorf("default-off check: want silence, got %q", out.String())
+	}
+	if api.pathCount() != 0 {
+		t.Errorf("default-off check still hit the API; paths seen: %v", api.pathsSnapshot())
 	}
 }
