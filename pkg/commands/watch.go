@@ -132,19 +132,33 @@ func changedFiles(old, new map[string]fileState) []string {
 	return changed
 }
 
-// watchAndBuild runs one build, then watches src/, cpp/, res/, deps/, assets/,
-// aixfy.yml and the xmls:/app_assets: files listed in it, and rebuilds
-// on every change until the user stops it with Ctrl+C. It uses plain polling
-// (no extra dependency), so it works the same on Windows, macOS and Linux.
-// A failed build does not stop the watcher — fix the error, save, and it
-// rebuilds.
+// watchAndBuild is the CLI half of background build on save
+// (M2, speed-mechanism round 2026-12-14): run one build, then
+// watch src/, cpp/, res/, deps/, assets/, aixfy.yml and the
+// xmls:/app_assets: files listed in it, rebuilding in the
+// background on every save until the user stops it with Ctrl+C
+// — so an explicit `aixfy build` afterwards is the fingerprint
+// skip (~0.04s) whenever the edit pause covered the rebuild.
+// Saves are debounced until the writes settle (a burst is one
+// build), edits during a build coalesce into exactly one
+// catch-up build, and never two builds run at once (the loop is
+// serial and the cross-process build lock covers other
+// terminals). Warm daemons + the content caches do the speed
+// work when daemons are enabled (`aixfy daemon enable`); the
+// post-build warmer keeps them warm between saves. Polling, no
+// extra dependency, same on Windows/macOS/Linux. A failed build
+// does not stop the watcher — the error is shown, fix it, save,
+// and it rebuilds.
 func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services.LibService, debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, force bool, noDaemon bool, alphabetical bool, against string) int {
 	if _, err := os.Stat(fs.SrcDir()); os.IsNotExist(err) {
 		lgr.Err("No src/ directory found — run this inside an extension project.")
 		return 1
 	}
 
+	lastBuildTook := time.Duration(0)
 	rebuild := func() int {
+		t0 := time.Now()
+		defer func() { lastBuildTook = time.Since(t0) }()
 		builder := NewBuildCommand(fs, lgr, lib)
 		builder.forceRebuild = force
 		builder.noDaemon = noDaemon
@@ -194,19 +208,22 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 		return 0
 	}
 
-	lgr.Log(color.CyanString("👀 Watch mode — rebuilding on every change. Stop with Ctrl+C."))
+	lgr.Log(color.CyanString("👀 Watch mode — building in the background on every save. Stop with Ctrl+C."))
+	if !noDaemon && !anyDaemonEnabled() {
+		lgr.Log(color.YellowString("  Daemons are off — rebuilds pay cold JVM starts. Run `aixfy daemon enable` once for warm background builds."))
+	}
 	lgr.Log("")
 	code := rebuild()
 	if stopping() {
 		return stopMessage()
 	}
 	if code == 0 {
-		lgr.Log(color.GreenString("  ✓ Watching for changes..."))
+		lgr.Log(color.GreenString(fmt.Sprintf("  ✓ Ready in %s — .aix is up to date, watching for changes...", formatWatchDuration(lastBuildTook))))
 	} else {
 		lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
 	}
 
-	ticker := time.NewTicker(500 * time.Millisecond)
+	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
 	prev := snapshotProject(fs)
@@ -219,10 +236,12 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 			if snapshotsEqual(prev, cur) {
 				continue
 			}
-			// Debounce: editors often write in a burst — wait for the
-			// writes to settle before rebuilding.
-			time.Sleep(400 * time.Millisecond)
-			cur = snapshotProject(fs)
+			// Debounce until the writes settle: a save burst
+			// (editor writing several files, formatter on
+			// save, branch checkout) is ONE background build,
+			// not one per file. Capped so continuous saving
+			// still builds.
+			cur = settleSnapshot(func() map[string]fileState { return snapshotProject(fs) }, cur, watchDebounceQuiet, watchDebounceCap)
 			if snapshotsEqual(prev, cur) {
 				continue
 			}
@@ -258,7 +277,7 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 				return stopMessage()
 			}
 			if code == 0 {
-				lgr.Log(color.GreenString("  ✓ Watching for changes..."))
+				lgr.Log(color.GreenString(fmt.Sprintf("  ✓ Ready in %s — .aix is up to date, watching for changes...", formatWatchDuration(lastBuildTook))))
 			} else {
 				lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
 			}
@@ -297,11 +316,61 @@ func rebuildUntilStableStop(beforeRebuild map[string]fileState, rebuild func() i
 		}
 		lgr.Log(color.CyanString("🔄 Files changed during the rebuild — rebuilding again."))
 		beforeRebuild = after
+		t0 := time.Now()
 		code := rebuild()
+		lastBuildTook := time.Since(t0)
 		if code == 0 {
-			lgr.Log(color.GreenString("  ✓ Watching for changes..."))
+			lgr.Log(color.GreenString(fmt.Sprintf("  ✓ Ready in %s — .aix is up to date, watching for changes...", formatWatchDuration(lastBuildTook))))
 		} else {
 			lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
 		}
 	}
+}
+
+// Background-build debounce: rebuild once the project snapshot
+// has been quiet this long, but never wait longer than the cap
+// while saves keep landing.
+const (
+	watchDebounceQuiet = 400 * time.Millisecond
+	watchDebounceCap   = 5 * time.Second
+)
+
+// settleSnapshot polls snapshot until it stops changing for
+// quiet, or cap elapses since the first change, and returns the
+// final snapshot. Poll interval is quiet/4 (min 25ms) so a
+// single save still rebuilds after ~quiet, not quiet+poll.
+func settleSnapshot(snapshot func() map[string]fileState, cur map[string]fileState, quiet, cap time.Duration) map[string]fileState {
+	poll := quiet / 4
+	if poll < 25*time.Millisecond {
+		poll = 25 * time.Millisecond
+	}
+	deadline := time.Now().Add(cap)
+	lastChange := time.Now()
+	for {
+		time.Sleep(poll)
+		next := snapshot()
+		if !snapshotsEqual(cur, next) {
+			cur = next
+			lastChange = time.Now()
+		}
+		if time.Since(lastChange) >= quiet || time.Now().After(deadline) {
+			return cur
+		}
+	}
+}
+
+// anyDaemonEnabled reports whether any per-tool daemon would
+// run for a build right now (Android default-on, desktop
+// opt-in) — watch mode uses it only for the hint line; the
+// build path's own enablement rules are untouched.
+func anyDaemonEnabled() bool {
+	return kotlinDaemonEnabled(false) || xtendDaemonEnabled(false) ||
+		javacDaemonEnabled(false) || r8DaemonEnabled(false) || d8DaemonEnabled(false)
+}
+
+func formatWatchDuration(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return fmt.Sprintf("%.1fs", d.Seconds())
 }

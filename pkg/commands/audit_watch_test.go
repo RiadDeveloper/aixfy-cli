@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"aixfy/pkg/services"
 )
@@ -124,5 +125,49 @@ func TestAuditWatchWatchesCpp(t *testing.T) {
 	after3 := snapshotProject(fs)
 	if snapshotsEqual(after2, after3) {
 		t.Error("adding cpp/extra.c did not change the snapshot")
+	}
+}
+
+// Background build on save (M2): a save burst settles into one
+// snapshot (one build), continuous saving is capped, and a
+// single save settles after the quiet window.
+func TestWatchSettleSnapshotCoalescesBurst(t *testing.T) {
+	base := map[string]fileState{"a.java": {size: 1}}
+	// Burst: snapshot keeps changing for ~300ms, then quiet.
+	calls := 0
+	start := time.Now()
+	snap := func() map[string]fileState {
+		calls++
+		if time.Since(start) < 300*time.Millisecond {
+			return map[string]fileState{"a.java": {size: int64(calls)}}
+		}
+		return map[string]fileState{"a.java": {size: 999}}
+	}
+	got := settleSnapshot(snap, base, 200*time.Millisecond, 5*time.Second)
+	if got["a.java"].size != 999 {
+		t.Fatalf("settled snapshot = %v, want final burst state", got)
+	}
+	if elapsed := time.Since(start); elapsed < 450*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("settle took %v, want ~burst+quiet", elapsed)
+	}
+
+	// Continuous saving: cap wins, never waits forever.
+	calls = 0
+	start = time.Now()
+	always := func() map[string]fileState {
+		calls++
+		return map[string]fileState{"a.java": {size: int64(calls)}}
+	}
+	settleSnapshot(always, base, 200*time.Millisecond, 600*time.Millisecond)
+	if elapsed := time.Since(start); elapsed < 550*time.Millisecond || elapsed > 1500*time.Millisecond {
+		t.Fatalf("capped settle took %v, want ~cap", elapsed)
+	}
+
+	// Single save: quiet window only.
+	start = time.Now()
+	settleSnapshot(func() map[string]fileState { return base }, base,
+		200*time.Millisecond, 5*time.Second)
+	if elapsed := time.Since(start); elapsed < 180*time.Millisecond || elapsed > 800*time.Millisecond {
+		t.Fatalf("quiet settle took %v, want ~quiet", elapsed)
 	}
 }
