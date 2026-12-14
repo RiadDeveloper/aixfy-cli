@@ -16,7 +16,7 @@ import (
 // Javac daemon tests (T4) — mirror the Xtend daemon tests
 // (xtend_daemon_test.go): the client is the generic one
 // (compiler_daemon.go) instantiated with the javac tool value,
-// so these tests pin the javac plug (env var, jar, spawn env,
+// so these tests pin the javac plug (env var, jar, env sidecar,
 // warmup args) while the shared protocol/lifecycle behaviour is
 // covered by both suites. fakeDaemon / hungDaemon live in
 // kotlin_daemon_test.go and are shared.
@@ -32,8 +32,7 @@ func testJavacDaemonClient(t *testing.T) (*javacDaemonClient, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"AIXFY_PROJECT_ROOT=" + dir, "AIXFY_HOME=" + dir, "AIXFY_DEPENDENCY_CLASSPATH=/fake/cp.jar"}
-	c := newJavacDaemonClient(fs, nil, nil, false, "java", 17, jar, env, javacDaemonEnvHash(env))
+	c := newJavacDaemonClient(fs, nil, nil, false, "java", 17, jar)
 	c.dirOverride = filepath.Join(dir, "daemon")
 	return c, dir
 }
@@ -153,65 +152,62 @@ func TestJavacDaemonFingerprintChangesWithJar(t *testing.T) {
 	}
 }
 
-// The fingerprint must change when the spawn env changes (a
-// different project, or different dependencies), and stay put
-// when the env is identical — otherwise a daemon spawned for
-// project A would serve project B with A's processor env.
-func TestJavacDaemonFingerprintChangesWithEnv(t *testing.T) {
-	c, dir := testJavacDaemonClient(t)
-	fp1, err := c.fingerprint()
+// The env sidecar carries every known key (absent = empty =
+// explicitly unset, so the daemon's spawn-time environment can
+// never leak into a later project), takes SOURCE_DATE_EPOCH
+// from the process env, and escapes values the Java properties
+// loader would otherwise mangle (backslash, control chars,
+// leading space).
+func TestWriteJavacEnvSidecar(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "1700000000")
+	argsFile := filepath.Join(t.TempDir(), "javac_proc.args")
+	env := []string{
+		"AIXFY_PROJECT_ROOT=C:\\Users\\my project",
+		"AIXFY_DEPENDENCY_CLASSPATH=/a/b.jar:/c d/e.jar",
+		"UNRELATED_KEY=nope",
+	}
+	if err := writeJavacEnvSidecar(argsFile, env); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(argsFile + ".env")
 	if err != nil {
 		t.Fatal(err)
 	}
-	env2 := []string{"AIXFY_PROJECT_ROOT=/other/project", "AIXFY_HOME=/other", "AIXFY_DEPENDENCY_CLASSPATH=/fake/cp.jar"}
-	c.fingerprintExtra = javacDaemonEnvHash(env2)
-	fp2, err := c.fingerprint()
-	if err != nil {
-		t.Fatal(err)
+	got := string(raw)
+	for _, want := range []string{
+		"AIXFY_PROJECT_ROOT=C:\\\\Users\\\\my project\n",
+		"AIXFY_VERSION=\n",
+		"AIXFY_BUILT_WITH=\n",
+		"AIXFY_HOME=\n",
+		"AIXFY_ANNOTATIONS_JAR=\n",
+		"AIXFY_DEPENDENCY_CLASSPATH=/a/b.jar:/c d/e.jar\n",
+		"SOURCE_DATE_EPOCH=1700000000\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("sidecar %q must contain %q", got, want)
+		}
 	}
-	if fp1 == fp2 {
-		t.Error("fingerprint must change when the spawn env changes")
+	if strings.Contains(got, "UNRELATED_KEY") {
+		t.Errorf("sidecar must carry only the known keys: %q", got)
 	}
-	// The same env again (same list, same order) is the same
-	// fingerprint — a rebuild of the same project must not
-	// restart the daemon.
-	c.fingerprintExtra = javacDaemonEnvHash([]string{"AIXFY_PROJECT_ROOT=" + dir, "AIXFY_HOME=" + dir, "AIXFY_DEPENDENCY_CLASSPATH=/fake/cp.jar"})
-	fp3, err := c.fingerprint()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fp1 != fp3 {
-		t.Error("fingerprint must be stable for the same spawn env")
+	if n := strings.Count(got, "\n"); n != len(javacEnvKeys) {
+		t.Errorf("sidecar has %d lines, want %d (one per known key)", n, len(javacEnvKeys))
 	}
 }
 
-// A javac client with no spawn-env hash cannot fingerprint:
-// status must report the fingerprint as unknown, never claim
-// a mismatch against a daemon spawned with a real env.
-func TestJavacDaemonFingerprintRequiresEnv(t *testing.T) {
-	c, _ := testJavacDaemonClient(t)
-	c.fingerprintExtra = ""
-	if _, err := c.fingerprint(); err == nil {
-		t.Error("fingerprint without a spawn-env hash must fail")
+func TestEscapeJavaPropertyValue(t *testing.T) {
+	cases := map[string]string{
+		"":              "",
+		"plain":         "plain",
+		`C:\path\x.jar`: `C:\\path\\x.jar`,
+		" leading":      `\ leading`,
+		"a=b:c":         "a=b:c",
+		"tab\there":     `tab\there`,
 	}
-}
-
-// The env hash is deterministic and order-sensitive: the same
-// list hashes the same, any change (value or order) hashes
-// differently.
-func TestJavacDaemonEnvHash(t *testing.T) {
-	env := []string{"A=a", "B=b"}
-	if got := javacDaemonEnvHash(env); got != javacDaemonEnvHash(env) {
-		t.Error("env hash must be deterministic")
-	}
-	if javacDaemonEnvHash(env) == javacDaemonEnvHash([]string{"A=a", "B=c"}) {
-		t.Error("env hash must change when a value changes")
-	}
-	if javacDaemonEnvHash(env) == javacDaemonEnvHash([]string{"B=b", "A=a"}) {
-		t.Error("env hash must change when the order changes")
-	}
-	if len(javacDaemonEnvHash(env)) != 64 {
-		t.Errorf("env hash = %q, want 64 hex chars (SHA-256)", javacDaemonEnvHash(env))
+	for in, want := range cases {
+		if got := escapeJavaPropertyValue(in); got != want {
+			t.Errorf("escapeJavaPropertyValue(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

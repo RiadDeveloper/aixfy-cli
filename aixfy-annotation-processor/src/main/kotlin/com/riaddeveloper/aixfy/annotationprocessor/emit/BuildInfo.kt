@@ -1,5 +1,7 @@
 package com.riaddeveloper.aixfy.annotationprocessor.emit
 
+import com.riaddeveloper.aixfy.annotationprocessor.util.aixfyEnv
+
 import com.riaddeveloper.aixfy.annotationprocessor.model.AixfyYaml
 import com.riaddeveloper.aixfy.annotationprocessor.model.Ext
 import com.riaddeveloper.aixfy.annotationprocessor.uses.CU
@@ -33,7 +35,7 @@ private val XML_RES_PATH =
 internal class InfoGen(
     private val exts: List<Ext>,
 ) {
-    private val projectRoot = System.getenv("AIXFY_PROJECT_ROOT")
+    private val projectRoot = aixfyEnv("AIXFY_PROJECT_ROOT")
         ?: throw IllegalStateException(
             "AIXFY_PROJECT_ROOT environment variable is not set; the build must set it to the " +
             "extension project directory before running the annotation processor."

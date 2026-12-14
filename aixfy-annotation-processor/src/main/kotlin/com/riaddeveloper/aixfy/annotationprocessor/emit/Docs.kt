@@ -1,5 +1,7 @@
 package com.riaddeveloper.aixfy.annotationprocessor.emit
 
+import com.riaddeveloper.aixfy.annotationprocessor.util.aixfyEnv
+
 import com.riaddeveloper.aixfy.annotationprocessor.model.Ext
 import org.commonmark.ext.autolink.AutolinkExtension
 import org.commonmark.ext.task.list.items.TaskListItemsExtension
@@ -37,7 +39,7 @@ internal class DocsGen(
     // Fail with a clear message when the build did not set the env
     // var, instead of a NullPointerException from Paths.get(null, ...)
     // at class-init time.
-    private val projectRoot = System.getenv("AIXFY_PROJECT_ROOT")
+    private val projectRoot = aixfyEnv("AIXFY_PROJECT_ROOT")
         ?: throw IllegalStateException(
             "AIXFY_PROJECT_ROOT environment variable is not set; the build must set it to the " +
             "extension project directory before running the annotation processor."
@@ -146,7 +148,7 @@ internal class DocsGen(
             // builds of the same sources produce different .aix files.
             // SOURCE_DATE_EPOCH (seconds since epoch) wins when set;
             // otherwise a fixed date is used.
-            val time = System.getenv("SOURCE_DATE_EPOCH")?.toLongOrNull()?.let {
+            val time = aixfyEnv("SOURCE_DATE_EPOCH")?.toLongOrNull()?.let {
                 java.time.Instant.ofEpochSecond(it).atOffset(java.time.ZoneOffset.UTC)
                     .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXX"))
             } ?: "1980-01-01T00:00:00+0000"

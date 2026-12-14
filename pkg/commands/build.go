@@ -1618,7 +1618,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// which in a detached post-build warmer). After the skip
 	// decision on purpose: a skipped build spawns nothing and
 	// keeps its ~0.1s repeat time. The javac daemon starts
-	// later, in compile(), once its exact spawn env is known.
+	// later, in compile(), overlapped with the language compile.
 	bc.prefetchDaemons(cfg, pgBuild, r8Build)
 
 	// Clear the staging dir (.AIXFY/build/raw/) before this build
@@ -2383,8 +2383,7 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// Start the javac daemon now, while the analyzer and the
 	// manifest merge still have to run, instead of in compile()
 	// after them: the classpath is already resolved and cached
-	// here, so the daemon's spawn env (hashed from this exact
-	// list) is the one the javac passes will use. The one case
+	// here. The one case
 	// where this list is not final is the on-demand stdlib
 	// fetch in buildCompileClasspath — a Java project whose
 	// classpath carries no stdlib yet — so only prefetch when
@@ -2885,9 +2884,8 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		os.RemoveAll(filepath.Join(bc.fs.BuildRawDir(), "aiwebres"))
 	}
 
-	// Start the javac daemon in the background now that its
-	// exact spawn env (hashed from this classpath) is known:
-	// it warms overlapped with the Xtend/Kotlin compile below
+	// Start the javac daemon in the background: it warms
+	// overlapped with the Xtend/Kotlin compile below
 	// instead of the first javac pass queueing behind its
 	// warmup (see daemon_prefetch.go).
 	bc.prefetchJavacDaemon(compileClasspath)
@@ -3453,8 +3451,8 @@ func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string,
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Running the annotation processor"}
 	// Warm javac daemon first, same contract as the pre-pass:
 	// the daemon reads the same processor args file the cold
-	// spawn reads, and it was spawned with this project's env
-	// (see javacDaemonEnv), so the in-daemon processor reads
+	// spawn reads, plus the request's env sidecar (see
+	// writeJavacEnvSidecar), so the in-daemon processor reads
 	// the same AIXFY_* values a cold one would.
 	if toolsJar, jerr := bc.lib.DaemonToolsJar(); jerr == nil {
 		if javaMajor, merr := bc.getJavaMajorVersionE(); merr == nil {

@@ -1226,15 +1226,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
-			// The daemon is spawned with this project's env
-			// (see javacDaemonEnvForStart): the processor pass
-			// reads it from the daemon JVM. When the env
-			// cannot be resolved here, start spawns with the
-			// partial env and the first build restarts the
-			// daemon once with the full one — correct, just
-			// one restart.
-			env, hash := javacDaemonEnvForStart(bc)
-			client := newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, env, hash)
+			// The daemon is project-independent: each
+			// build request carries its own env sidecar
+			// (see javac_daemon.go), so start needs no
+			// project env at all.
+			client := newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
 			// A detached post-build warmer carries its spawn-time
 			// stop-epoch snapshot; a stop issued after it was
 			// queued cancels this start (no-op for explicit starts).
@@ -1273,7 +1269,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
-			client := newJavacDaemonClient(fs, nil, nil, false, "", 0, "", nil, "")
+			client := newJavacDaemonClient(fs, nil, nil, false, "", 0, "")
 			stepStart := daemonStepStart(lgr, "Stopping the javac daemon")
 			stopErr := client.stop()
 			daemonStepDone(lgr, stopErr)
@@ -1296,16 +1292,15 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			// Best-effort fingerprint inputs: when the compiler
-			// jar, java or project env cannot be resolved,
+			// jar or java cannot be resolved,
 			// status still reports the daemon's liveness and
 			// says the fingerprint is unknown instead of failing.
-			client := newJavacDaemonClient(fs, nil, nil, false, "", 0, "", nil, "")
+			client := newJavacDaemonClient(fs, nil, nil, false, "", 0, "")
 			if lib, err := services.NewLibService(fs, lgr); err == nil {
 				if jar, err := lib.DaemonToolsJar(); err == nil {
 					bc := NewBuildCommand(fs, lgr, lib)
 					if major, err := bc.getJavaMajorVersionE(); err == nil {
-						env, hash := javacDaemonEnvForStart(bc)
-						client = newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, env, hash)
+						client = newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
 					}
 				}
 			}
@@ -1319,12 +1314,12 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Info(fmt.Sprintf("javac daemon: recorded on port %d (pid %d, started %s) but not answering — it is stale; the next Java build restarts it.", st.Port, st.PID, started))
 				os.Exit(0)
 			}
-			fpNote := "unknown (could not check the compiler jar or project environment)"
+			fpNote := "unknown (could not check the compiler jar)"
 			if fpKnown {
 				if fpMatches {
-					fpNote = "matches the current compiler jar and project environment"
+					fpNote = "matches the current compiler jar"
 				} else {
-					fpNote = "does NOT match the current compiler jar or project environment — the next Java build restarts the daemon"
+					fpNote = "does NOT match the current compiler jar — the next Java build restarts the daemon"
 				}
 			}
 			lgr.Info(fmt.Sprintf("javac daemon: listening on 127.0.0.1:%d (pid %d, started %s). Compiler fingerprint: %s.", st.Port, st.PID, started, fpNote))

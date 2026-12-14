@@ -17,15 +17,22 @@
 //
 // Why this is safe to share across projects — the processor
 // pass needs per-project environment (AIXFY_PROJECT_ROOT and
-// friends: the annotation processor reads them from
-// System.getenv and throws without them). Environment cannot
-// change per request inside a JVM, so the daemon is spawned
-// WITH a project's env and the Go client folds a hash of that
-// env into the daemon fingerprint: any project or dependency
-// change restarts the daemon with the new env (see
-// pkg/commands/javac_daemon.go). Within one daemon lifetime
-// the env is constant, so the processor always sees the right
-// project. The processor's own per-run state is clean too:
+// friends). Environment cannot change per request inside a
+// JVM, so the client writes the request's env to a sidecar
+// file next to the args file (<args>.env, Java properties,
+// UTF-8) and this daemon applies it as `aixfy.env.<NAME>`
+// system properties for the duration of the pass, clearing
+// them after; the processor reads those properties first and
+// the process environment only when no property is set (see
+// util/Env.kt in the processor). The daemon is therefore
+// project-independent: one warm daemon serves every project,
+// no restart on a project or dependency change, and a
+// warmup processor run can point at a skeleton project
+// instead of writing into the real one. A request without a
+// sidecar (one-shot mode, whose process env is already the
+// build's) clears the properties and reads the environment
+// exactly as a cold spawn does. The processor's own per-run
+// state is clean too:
 // javac loads the -processorpath jar through a fresh
 // classloader per run (verified: a test processor's static
 // init counter reads 1 on every run in one JVM), so no
@@ -54,8 +61,12 @@ package com.riaddeveloper.aixfy.daemon;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.util.Properties;
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 
@@ -165,6 +176,19 @@ public final class AixfyJavacDaemon {
             out.println("error javac: cannot read args file " + argsFile + ": " + e.getMessage());
             return -1;
         }
+        // Per-request env (see the class comment): apply the
+        // sidecar's values as aixfy.env.* properties for this
+        // pass only. A missing sidecar clears them, so the
+        // processor reads the process environment (one-shot).
+        // An unreadable sidecar is a helper failure (-1): the
+        // caller falls back to a cold spawn with the real env
+        // instead of running the processor against a stale one.
+        try {
+            applyEnvSidecar(argsFile);
+        } catch (Exception e) {
+            out.println("error javac: cannot read env sidecar for " + argsFile + ": " + e.getMessage());
+            return -1;
+        }
         String procToken = TokenGate.mintToken("processor");
         System.setProperty("aixfy.token", procToken);
         try {
@@ -184,6 +208,52 @@ public final class AixfyJavacDaemon {
             return -1;
         } finally {
             try { System.clearProperty("aixfy.token"); } catch (Exception ignored) { }
+            clearEnvProperties();
+        }
+    }
+
+    // The env keys a request may carry (the Go client's
+    // javacDaemonEnv list plus SOURCE_DATE_EPOCH, which the
+    // processor also reads). Fixed list, never sidecar-driven:
+    // a sidecar can only set these, nothing else.
+    private static final String[] ENV_KEYS = {
+        "AIXFY_PROJECT_ROOT",
+        "AIXFY_VERSION",
+        "AIXFY_BUILT_WITH",
+        "AIXFY_HOME",
+        "AIXFY_ANNOTATIONS_JAR",
+        "AIXFY_DEPENDENCY_CLASSPATH",
+        "SOURCE_DATE_EPOCH",
+    };
+
+    private static void clearEnvProperties() {
+        for (String key : ENV_KEYS) {
+            try { System.clearProperty("aixfy.env." + key); } catch (Exception ignored) { }
+        }
+    }
+
+    /**
+     * Applies <argsFile>.env (Java properties, UTF-8) as
+     * aixfy.env.* system properties. Every known key is set
+     * from the file — a key absent from the file is set empty,
+     * which the processor reads as explicitly unset, so a
+     * value from the daemon's spawn-time environment (another
+     * project) can never leak into this request. No sidecar
+     * file at all clears the properties instead (one-shot:
+     * the process env is the build's env).
+     */
+    private static void applyEnvSidecar(String argsFile) throws Exception {
+        File sidecar = new File(argsFile + ".env");
+        if (!sidecar.isFile()) {
+            clearEnvProperties();
+            return;
+        }
+        Properties props = new Properties();
+        try (Reader r = new InputStreamReader(new FileInputStream(sidecar), StandardCharsets.UTF_8)) {
+            props.load(r);
+        }
+        for (String key : ENV_KEYS) {
+            System.setProperty("aixfy.env." + key, props.getProperty(key, ""));
         }
     }
 

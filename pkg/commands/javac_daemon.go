@@ -18,8 +18,8 @@
 // with their own args file, exactly as the cold path runs them.
 //
 // This file is only the javac plug: the tool value, the
-// enablement check, the per-project spawn env, and the warmup
-// compile. The protocol, lifecycle, fingerprint, state file and
+// enablement check, the per-request env sidecar, and the
+// warmup compiles. The protocol, lifecycle, fingerprint, state file and
 // fallback all live in compiler_daemon.go and are shared with
 // the Kotlin/Xtend/D8 daemons.
 //
@@ -33,30 +33,29 @@
 // JVM with the D8 daemon would put d8.jar on javac's
 // classpath for no benefit.
 //
-// The spawn env (the part that makes javac different from
-// every other daemon): the processor pass needs per-project
-// environment — AIXFY_PROJECT_ROOT, AIXFY_HOME,
-// AIXFY_ANNOTATIONS_JAR, AIXFY_DEPENDENCY_CLASSPATH (the
-// annotation processor reads them from System.getenv and throws
-// without AIXFY_PROJECT_ROOT). Environment cannot change per
-// request inside a JVM (and the JDK 17 getenv() snapshot makes
-// the ProcessEnvironment reflection hack a dead end —
-// verified: mutating theEnvironment leaves getenv() returning
-// the old value), so the daemon is spawned WITH a project's env
-// and the Go client folds a hash of that env into the daemon
-// fingerprint: any project or dependency change restarts the
-// daemon with the new env (see javacDaemonEnvHash +
-// FingerprintExtraRequired). Within one daemon lifetime the env
-// is constant, so the processor always sees the right project.
-// The pre-pass (-proc:none) needs no env at all, but it shares
-// the daemon, so it restarts with the processor pass's env —
-// correct, just a restart on project switch. The processor's
-// own per-run state is clean: javac loads the -processorpath
-// jar through a fresh classloader per run (verified: a test
-// processor's static init counter reads 1 on every run in one
-// JVM), so no processor singleton or cache can leak across
-// builds — the pin checks plus an enum edit rebuilt through the
-// daemon are what prove it.
+// The per-request env (the part that makes javac different
+// from every other daemon): the processor pass needs
+// per-project environment — AIXFY_PROJECT_ROOT, AIXFY_HOME,
+// AIXFY_ANNOTATIONS_JAR, AIXFY_DEPENDENCY_CLASSPATH. A JVM's
+// environment cannot change per request, so each COMPILE
+// request carries its env in a sidecar file next to the args
+// file (<args>.env, Java properties, UTF-8 — see
+// writeJavacEnvSidecar); the daemon applies it as
+// `aixfy.env.<NAME>` system properties for that pass only and
+// the processor reads those first (util/Env.kt), falling back
+// to the process environment when no property is set (cold
+// spawn, one-shot). The daemon is therefore
+// project-independent: one warm daemon serves every project,
+// a project or dependency switch never restarts it, and the
+// deep warmup can run the processor against a skeleton
+// project (javacDaemonWarmupProcessorArgs) instead of writing
+// into the real one. The processor's own per-run state is
+// clean: javac loads the -processorpath jar through a fresh
+// classloader per run (verified: a test processor's static
+// init counter reads 1 on every run in one JVM), so no
+// processor singleton or cache can leak across builds — the
+// pin checks plus an enum edit rebuilt through the daemon are
+// what prove it.
 //
 // Enablement: on by default everywhere (desktop and
 // Android) since 2026-12-14. AIXFY_JAVAC_DAEMON=0 turns
@@ -66,17 +65,15 @@
 package commands
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"aixfy/pkg/config"
 	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // javacDaemonState is the javac daemon's state file record — the
@@ -92,19 +89,18 @@ type javacDaemonClient = compilerDaemonClient
 // class, spawn args and warmup compile. The javac daemon needs
 // no --add-opens (javax.tools is public API): the cold spawn
 // runs `javac` with -J flags for the capped JIT only, and the
-// daemon spawn carries the same JIT cap (daemonJITCapArgs). The
-// fingerprint needs the spawn-env hash on top of the jars +
-// Java (FingerprintExtraRequired): without it a daemon spawned
-// for project A would serve project B with A's env.
+// daemon spawn carries the same JIT cap (daemonJITCapArgs).
+// No fingerprint extra: the per-request env sidecar makes the
+// daemon project-independent (see the file comment), so the
+// fingerprint is jars + Java only, like every other daemon.
 var javacDaemonTool = compilerDaemonTool{
-	Name:                     "javac",
-	WarmCompileTimeout:       3 * time.Minute,
-	DirName:                  "javac-daemon",
-	EnvVar:                   "AIXFY_JAVAC_DAEMON",
-	TokenJarID:               jarsecurity.JarIDJavacDaemon,
-	MainClass:                "com.riaddeveloper.aixfy.daemon.AixfyJavacDaemon",
-	FingerprintExtraRequired: true,
-	SpawnExtraArgs:           daemonJITCapArgs,
+	Name:               "javac",
+	WarmCompileTimeout: 3 * time.Minute,
+	DirName:            "javac-daemon",
+	EnvVar:             "AIXFY_JAVAC_DAEMON",
+	TokenJarID:         jarsecurity.JarIDJavacDaemon,
+	MainClass:          "com.riaddeveloper.aixfy.daemon.AixfyJavacDaemon",
+	SpawnExtraArgs:     daemonJITCapArgs,
 	TempDir: func(fs *services.FileService) (string, error) {
 		return javacTempDir(fs)
 	},
@@ -112,11 +108,8 @@ var javacDaemonTool = compilerDaemonTool{
 	WarmupExtraArgs: javacDaemonWarmupExtraArgs,
 }
 
-func newJavacDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, daemonToolsJar string, spawnEnv []string, fingerprintExtra string) *javacDaemonClient {
-	c := newCompilerDaemonClient(javacDaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, daemonToolsJar)
-	c.spawnEnv = spawnEnv
-	c.fingerprintExtra = fingerprintExtra
-	return c
+func newJavacDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, daemonToolsJar string) *javacDaemonClient {
+	return newCompilerDaemonClient(javacDaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, daemonToolsJar)
 }
 
 // javacDaemonEnabled reports whether javac builds may use the
@@ -137,30 +130,94 @@ func javacDaemonLogPath(fs *services.FileService) string {
 // needs, for a build whose compile classpath is classpath: the
 // same list the cold passes set (see compileJavaFiles and
 // runProcessorPass — processorEnv plus the dependency classpath
-// for the processor's helper classloader). The daemon is spawned
-// with exactly this env, so an in-daemon processor pass reads
-// the same values a cold one would.
+// for the processor's helper classloader). It rides to the
+// daemon in the request's env sidecar, so an in-daemon
+// processor pass reads the same values a cold one would.
 func javacDaemonEnv(bc *BuildCommand, classpath []string) []string {
 	return append(bc.processorEnv(), "AIXFY_DEPENDENCY_CLASSPATH="+strings.Join(shortPaths(classpath), getCpSeparator()))
 }
 
-// javacDaemonEnvHash is the fingerprint input for an env list:
-// the SHA-256 of its lines joined with newlines. The hash —
-// not the env itself — rides in the fingerprint, so the state
-// file never carries project paths.
-func javacDaemonEnvHash(env []string) string {
-	h := sha256.Sum256([]byte(strings.Join(env, "\n")))
-	return hex.EncodeToString(h[:])
+// javacEnvKeys is the fixed env key list a request may carry
+// to the daemon — mirrored in AixfyJavacDaemon.ENV_KEYS. The
+// daemon sets exactly these as aixfy.env.* properties (absent
+// key = empty = explicitly unset), so a value from the
+// daemon's spawn-time environment can never leak into a later
+// project's processor run.
+var javacEnvKeys = []string{
+	"AIXFY_PROJECT_ROOT",
+	"AIXFY_VERSION",
+	"AIXFY_BUILT_WITH",
+	"AIXFY_HOME",
+	"AIXFY_ANNOTATIONS_JAR",
+	"AIXFY_DEPENDENCY_CLASSPATH",
+	"SOURCE_DATE_EPOCH",
+}
+
+// writeJavacEnvSidecar writes env (KEY=VALUE lines) to
+// <argsFile>.env in Java-properties format (UTF-8), the file
+// the daemon reads before each pass (see AixfyJavacDaemon).
+// Every known key is written — a key missing from env is
+// written empty (explicitly unset), and SOURCE_DATE_EPOCH is
+// taken from this process's environment when env does not
+// carry it, matching what a cold spawn would inherit.
+func writeJavacEnvSidecar(argsFile string, env []string) error {
+	vals := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			vals[k] = v
+		}
+	}
+	if _, ok := vals["SOURCE_DATE_EPOCH"]; !ok {
+		vals["SOURCE_DATE_EPOCH"] = os.Getenv("SOURCE_DATE_EPOCH")
+	}
+	var b strings.Builder
+	for _, k := range javacEnvKeys {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(escapeJavaPropertyValue(vals[k]))
+		b.WriteByte('\n')
+	}
+	return os.WriteFile(argsFile+".env", []byte(b.String()), 0644)
+}
+
+// escapeJavaPropertyValue escapes a value for a Java
+// properties file read through a UTF-8 Reader: backslash and
+// control characters get their escapes, and a leading space is
+// escaped so the loader's leading-whitespace trim cannot eat
+// it. Everything else (including '=', ':' and non-ASCII path
+// characters) is literal — the first '=' on the line is the
+// separator, and the Reader form needs no \uXXXX escaping.
+func escapeJavaPropertyValue(v string) string {
+	var b strings.Builder
+	for i, r := range v {
+		switch {
+		case r == '\\':
+			b.WriteString("\\\\")
+		case r == '\n':
+			b.WriteString("\\n")
+		case r == '\r':
+			b.WriteString("\\r")
+		case r == '\t':
+			b.WriteString("\\t")
+		case r == ' ' && i == 0:
+			b.WriteString("\\ ")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // tryJavacDaemonCompile attempts one javac pass (pre-pass or
 // processor pass) through the warm daemon (see
 // tryKotlinDaemonCompile for the return contract), under the
 // cold-if-not-warm policy: only an already-warm daemon
-// serves; otherwise the pass runs cold now and the daemon —
-// spawned with this build's exact env, hashed from classpath
-// — warms in the background, so the processor pass (or the
-// next build) finds it warm. label is the phase name ("javac
+// serves; otherwise the pass runs cold now and the daemon
+// warms in the background, so the processor pass (or the
+// next build) finds it warm. The request's env rides in the
+// args file's .env sidecar (writeJavacEnvSidecar), written
+// before the request so the daemon can never read a stale
+// one from a previous build. label is the phase name ("javac
 // pre-pass" / "javac processor pass"): a served compile
 // profiles as "<label> (daemon)", so the "Where the time
 // went" line shows which path served the pass; the cold
@@ -171,10 +228,16 @@ func (bc *BuildCommand) tryJavacDaemonCompile(daemonToolsJar string, javaMajor i
 		return false, nil
 	}
 	t0 := time.Now()
-	env := javacDaemonEnv(bc, classpath)
-	client := newJavacDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, env, javacDaemonEnvHash(env))
+	if err := writeJavacEnvSidecar(argsFile, javacDaemonEnv(bc, classpath)); err != nil {
+		// Without the sidecar the daemon would run the
+		// processor against the wrong project's env — never
+		// send the request; the cold pass sets the real env.
+		bc.lgr.Dbg(fmt.Sprintf("javac daemon skipped: cannot write env sidecar: %v", err))
+		return false, nil
+	}
+	client := newJavacDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar)
 	served, err := client.compile(argsFile, bc.daemonBackgroundStarter(daemonToolJavac, func() (*compilerDaemonClient, []string, string, bool) {
-		return newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, daemonToolsJar, env, javacDaemonEnvHash(env)), nil, "", true
+		return newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, daemonToolsJar), nil, "", true
 	}))
 	if !served {
 		if err != nil {
@@ -190,37 +253,13 @@ func (bc *BuildCommand) tryJavacDaemonCompile(daemonToolsJar string, javaMajor i
 	return true, err
 }
 
-// javacDaemonEnvForStart resolves the javac daemon's spawn env
-// for the project in the current directory, best-effort: the
-// full env (with the dependency classpath) when the project
-// config + classpath resolve, else the partial env (project
-// root, home, annotations jar, version — no dependency
-// classpath). The classpath is resolved with the raw
-// compileClasspath, never the build's on-demand fetch: `start`
-// must not do network. A partial env is still a valid spawn
-// env: the first build whose full env differs restarts the
-// daemon once, correctly, instead of failing — the warmup
-// compile itself needs no env at all (-proc:none).
-func javacDaemonEnvForStart(bc *BuildCommand) ([]string, string) {
-	if cfg, err := config.LoadConfig(bc.fs.ConfigFile()); err == nil {
-		if cp, err := bc.compileClasspath(cfg); err == nil {
-			env := javacDaemonEnv(bc, cp)
-			return env, javacDaemonEnvHash(env)
-		}
-	}
-	env := bc.processorEnv()
-	return env, javacDaemonEnvHash(env)
-}
-
 // javacDaemonWarmupSource is the trivial file the start warmup
 // compiles: a bare class with one method, so the compile loads
 // javac's parser, attribution and code generator without doing
 // real work. It needs no classpath and no annotation
-// processing — the warmup is a -proc:none pre-pass shape, never
-// a processor run: a processor warmup would write
-// components.json into the REAL project's build dir (the
-// processor keys its output off AIXFY_PROJECT_ROOT, not -d),
-// clobbering the last real build's files until the next build.
+// processing — the main warmup is a -proc:none pre-pass shape;
+// the processor itself is warmed by the deep extra below,
+// against a skeleton project, never the real one.
 const javacDaemonWarmupSource = `public class Warmup {
   public String greet(String name) {
     return "Hello " + name;
@@ -229,17 +268,22 @@ const javacDaemonWarmupSource = `public class Warmup {
 `
 
 // javacDaemonWarmupRealSource is the realistic extra warmup's
-// component-shaped source (see daemon_warmup.go). Still
-// -proc:none, never a processor run (see the trivial source's
-// comment: the processor would write into the real project).
+// component-shaped source (see daemon_warmup.go). The deep
+// extra compiles it -proc:none (pre-pass shape) and then runs
+// the processor over it against a skeleton project
+// (javacDaemonWarmupProcessorArgs), so both passes' classes
+// are loaded before the first pressed Build. The @Options
+// enum exercises the processor's helper-classloader path.
 const javacDaemonWarmupRealSource = `package aixfy.warmup;
 
 import com.google.appinventor.components.annotations.DesignerComponent;
+import com.google.appinventor.components.annotations.Options;
 import com.google.appinventor.components.annotations.DesignerProperty;
 import com.google.appinventor.components.annotations.PropertyCategory;
 import com.google.appinventor.components.annotations.SimpleEvent;
 import com.google.appinventor.components.annotations.SimpleFunction;
 import com.google.appinventor.components.annotations.SimpleProperty;
+import com.google.appinventor.components.common.OptionList;
 import com.google.appinventor.components.common.PropertyTypeConstants;
 import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;
 import com.google.appinventor.components.runtime.ComponentContainer;
@@ -274,6 +318,25 @@ public class Warmup extends AndroidNonvisibleComponent {
   public int SumAll(YailList list) {
     return list.size();
   }
+
+  public enum Mode implements OptionList<String> {
+    FAST("fast"), SLOW("slow");
+
+    private final String value;
+
+    Mode(String value) {
+      this.value = value;
+    }
+
+    @Override
+    public String toUnderlyingValue() {
+      return value;
+    }
+  }
+
+  @SimpleProperty(description = "warmup")
+  public void Mode(@Options(Mode.class) String mode) {
+  }
 }
 `
 
@@ -295,8 +358,18 @@ func javacDaemonWarmupArgs(c *compilerDaemonClient, cp []string, kapt string) (s
 // overlapped and made the first build slower (PropTest cold
 // build 4.9-5.0s -> 5.6-7.3s), while on an explicit start its
 // ~1.05s of background time buys ~0.37s off the first build's
-// two passes. Skipped (nil, nil) without deepWarmup or when the
-// runtime jars do not resolve.
+// two passes. The deep extra now also runs the annotation
+// processor itself (javacDaemonWarmupProcessorArgs): measured
+// 2026-12-14, the first processor pass in a daemon's life ran
+// ~2x the steady pass on every fixture (474-1084ms vs
+// 296-791ms sandbox) because the processor's classes had
+// never loaded — the realistic pre-pass extra never touched
+// them. The per-request env sidecar makes that warmup safe:
+// it points AIXFY_PROJECT_ROOT at a skeleton project under
+// the warmup dir, so nothing writes into the real project.
+// Skipped (nil, nil) without deepWarmup or when the runtime
+// jars do not resolve; the processor request alone is
+// skipped when the processor jar does not resolve.
 func javacDaemonWarmupExtraArgs(c *compilerDaemonClient, cp []string, kapt string) ([]string, error) {
 	if !c.deepWarmup || !warmupHasRuntime(warmupRuntimeClasspath(c, nil)) {
 		return nil, nil
@@ -305,13 +378,104 @@ func javacDaemonWarmupExtraArgs(c *compilerDaemonClient, cp []string, kapt strin
 	if err != nil {
 		return nil, err
 	}
-	return []string{f}, nil
+	out := []string{f}
+	if pf, err := javacDaemonWarmupProcessorArgs(c); err == nil && pf != "" {
+		out = append(out, pf)
+	}
+	return out, nil
+}
+
+// javacDaemonWarmupSkeletonDir is the skeleton project the
+// processor warmup runs against, under the daemon's warmup
+// dir. The realistic pre-pass extra compiles into its
+// .AIXFY/build/classes (see javacDaemonWarmupArgsShape), so
+// the processor's helper classloader finds the warmup enum
+// exactly where a real build's classes would be.
+func javacDaemonWarmupSkeletonDir(c *compilerDaemonClient) string {
+	return filepath.Join(c.warmupDir(), "proc-project")
+}
+
+// javacDaemonWarmupProcessorArgs builds the processor warmup
+// request: a -proc:only pass over the realistic warmup
+// source with AixfyProcessor named explicitly (the real
+// processor pass's shape), its env sidecar pointing at the
+// skeleton project. Returns ("", nil) when the processor jar
+// does not resolve — the pre-pass extra still ran.
+func javacDaemonWarmupProcessorArgs(c *compilerDaemonClient) (string, error) {
+	processorJar, err := c.fs.ResolveFilePath("tools", "aixfy-processor.jar")
+	if err != nil {
+		return "", nil
+	}
+	skeleton := javacDaemonWarmupSkeletonDir(c)
+	classesDir := filepath.Join(skeleton, ".AIXFY", "build", "classes")
+	procOnlyDir := filepath.Join(skeleton, ".AIXFY", "build", "files", "proc-only")
+	for _, d := range []string{
+		filepath.Join(skeleton, "src"),
+		filepath.Join(skeleton, "assets"),
+		classesDir,
+		procOnlyDir,
+	} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			return "", fmt.Errorf("cannot create the warmup skeleton dir %s: %w", d, err)
+		}
+	}
+	files := map[string]string{
+		filepath.Join(skeleton, "aixfy.yml"): "author: 'warmup'\nversion: '1.0'\nmin_sdk: 7\n",
+		filepath.Join(skeleton, "src", "AndroidManifest.xml"): `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="aixfy.warmup">
+</manifest>
+`,
+		// The warmup component names icon.png; the processor
+		// copies it into aiwebres. Content is never parsed.
+		filepath.Join(skeleton, "assets", "icon.png"): "",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			return "", fmt.Errorf("cannot write the warmup skeleton file %s: %w", path, err)
+		}
+	}
+	runtimeCp := warmupRuntimeClasspath(c, nil)
+	compileCp := append(append([]string(nil), runtimeCp...), classesDir)
+	srcPath := filepath.Join(c.warmupDir(), "src", "aixfy", "warmup", "Warmup.java")
+	args := []string{
+		"-source", "1.8",
+		"-target", "1.8",
+		"-Xlint:-options",
+		"-encoding", "UTF8",
+		"-proc:only",
+		"-d", getShortPath(procOnlyDir),
+		"-cp", strings.Join(shortPaths(compileCp), getCpSeparator()),
+		"-processorpath", getShortPath(processorJar),
+		"-processor", "com.riaddeveloper.aixfy.annotationprocessor.AixfyProcessor",
+		getShortPath(srcPath),
+	}
+	argsFile := filepath.Join(c.warmupDir(), "javac-proc.args")
+	if err := writeArgsFile(argsFile, args); err != nil {
+		return "", fmt.Errorf("cannot write the warmup processor args file %s: %w", argsFile, err)
+	}
+	env := services.AppendAnnotationsJarEnv([]string{
+		"AIXFY_PROJECT_ROOT=" + skeleton,
+		"AIXFY_VERSION=" + utils.PackageVersion,
+		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
+		"AIXFY_HOME=" + c.fs.AIXFYHomeDir,
+	}, c.fs)
+	env = append(env, "AIXFY_DEPENDENCY_CLASSPATH="+strings.Join(shortPaths(runtimeCp), getCpSeparator()))
+	if err := writeJavacEnvSidecar(argsFile, env); err != nil {
+		return "", fmt.Errorf("cannot write the warmup processor env sidecar: %w", err)
+	}
+	return argsFile, nil
 }
 
 func javacDaemonWarmupArgsShape(c *compilerDaemonClient, _ []string, _ string, real bool) (string, error) {
 	dir := c.warmupDir()
 	srcDir := filepath.Join(dir, "src")
 	outDir := filepath.Join(dir, "classes")
+	if real {
+		// Into the skeleton project's classes dir, where the
+		// processor warmup's helper classloader looks (see
+		// javacDaemonWarmupSkeletonDir).
+		outDir = filepath.Join(javacDaemonWarmupSkeletonDir(c), ".AIXFY", "build", "classes")
+	}
 	if err := os.MkdirAll(srcDir, 0755); err != nil {
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
 	}

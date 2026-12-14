@@ -21,8 +21,8 @@
 // therefore split by when the warmth pays:
 //
 //   - javac warms in-process on a serial background queue:
-//     it starts in compile() once its exact spawn env is
-//     known and warms overlapped with the language compile,
+//     it starts in compile() and warms overlapped with the
+//     language compile,
 //     so the processor pass finds it warm in this same build.
 //     Its warmup is small (start ~0.9s sandbox) and replaces
 //     the processor pass's cold spawn.
@@ -537,15 +537,14 @@ func (bc *BuildCommand) daemonAlreadyWarm(tool string, javaMajor int) bool {
 }
 
 // prefetchJavacDaemon starts the javac daemon in the
-// background with the exact spawn env the build's javac
-// passes will use: classpath is compile()'s resolved compile
-// classpath, the same list tryJavacDaemonCompile hashes into
-// the daemon fingerprint — so the prefetched daemon is the
-// daemon the passes find warm, never a partial-env one they
-// would restart. Called from compile() right after the
+// background so the build's javac passes find it warm. The
+// daemon is project-independent (per-request env sidecar —
+// see javac_daemon.go), so the classpath argument is no
+// longer needed for its identity; it stays for the call
+// site's shape. Called from compile() right after the
 // classpath is known, before the Xtend/Kotlin compile it
 // overlaps. Best-effort: failures are debug lines.
-func (bc *BuildCommand) prefetchJavacDaemon(classpath []string) {
+func (bc *BuildCommand) prefetchJavacDaemon(_ []string) {
 	if !javacDaemonEnabled(bc.noDaemon) {
 		return
 	}
@@ -559,7 +558,6 @@ func (bc *BuildCommand) prefetchJavacDaemon(classpath []string) {
 		bc.lgr.Dbg(fmt.Sprintf("javac daemon prefetch skipped: cannot determine Java version: %v", err))
 		return
 	}
-	env := javacDaemonEnv(bc, classpath)
-	client := newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, toolsJar, env, javacDaemonEnvHash(env))
+	client := newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, toolsJar)
 	bc.startDaemonInBackground(daemonToolJavac, client, nil, "", false)
 }

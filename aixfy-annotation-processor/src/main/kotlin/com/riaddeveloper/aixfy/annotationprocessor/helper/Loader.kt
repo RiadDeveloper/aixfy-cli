@@ -1,5 +1,7 @@
 package com.riaddeveloper.aixfy.annotationprocessor.helper
 
+import com.riaddeveloper.aixfy.annotationprocessor.util.aixfyEnv
+
 import java.io.File
 import java.net.URLClassLoader
 import java.nio.file.Paths
@@ -41,12 +43,12 @@ internal object Hldr {
         // Fail with a clear message when the build did not set the env
         // vars, instead of a NullPointerException from Paths.get(null)
         // at class-init time.
-        val pr = System.getenv("AIXFY_PROJECT_ROOT")
+        val pr = aixfyEnv("AIXFY_PROJECT_ROOT")
             ?: throw IllegalStateException(
                 "AIXFY_PROJECT_ROOT environment variable is not set; the build must set it to the " +
                 "extension project directory before running the annotation processor."
             )
-        val home = System.getenv("AIXFY_HOME")
+        val home = aixfyEnv("AIXFY_HOME")
             ?: throw IllegalStateException(
                 "AIXFY_HOME environment variable is not set; the build must set it to the Aixfy " +
                 "installation directory before running the annotation processor."
@@ -70,7 +72,7 @@ internal object Hldr {
         // provides (the loader below only ever loads OptionList
         // enums). The fallback matters only if a future
         // annotations.jar class is NOT in the processor jar.
-        val annJars = System.getenv("AIXFY_ANNOTATIONS_JAR")
+        val annJars = aixfyEnv("AIXFY_ANNOTATIONS_JAR")
             ?.takeIf { it.isNotBlank() }
             ?.let { listOf(Paths.get(it)) }
             ?: listOf(
@@ -87,7 +89,7 @@ internal object Hldr {
         // AIXFY_DEPENDENCY_CLASSPATH (OS path-separator joined). An
         // OptionList enum may come from a dependency instead of the
         // project's own sources — without these jars it fails to load.
-        val depCp = System.getenv("AIXFY_DEPENDENCY_CLASSPATH")
+        val depCp = aixfyEnv("AIXFY_DEPENDENCY_CLASSPATH")
         if (!depCp.isNullOrBlank()) {
             for (part in depCp.split(File.pathSeparator)) {
                 if (part.isNotBlank()) {
