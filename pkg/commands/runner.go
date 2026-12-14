@@ -716,7 +716,7 @@ Simply type aixfy help [path to command] for full details.`,
 // opt-in (the user declined them there); only the Android app
 // enables them by default.
 func daemonLong(benefit, envVar string) string {
-	return benefit + " On Android it is on by default and starts itself when a build needs it (the app also warms it at launch). On desktop it is opt-in: set " + envVar + "=1 to enable it for builds, or start it by hand with the start subcommand below. --no-daemon on a build (or AIXFY_NO_DAEMON=1) forces it off anywhere. It exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold run)."
+	return benefit + " On Android it is on by default and starts itself when a build needs it (the app also warms it at launch). On desktop it is opt-in: run `aixfy daemon enable` once to enable every daemon for every build, set " + envVar + "=1 to enable just this one per shell, or start it by hand with the start subcommand below. --no-daemon on a build (or AIXFY_NO_DAEMON=1) forces it off anywhere. It exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold run)."
 }
 
 // daemonStepStart/daemonStepDone bracket a daemon start/stop:
@@ -2697,7 +2697,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	upgradeCmd.GroupID = "system"
 	uninstallCmd.GroupID = "system"
 	versionCmd.GroupID = "system"
-	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd, r8DaemonCmd)
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, newDaemonConfigCmd(), kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd, r8DaemonCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

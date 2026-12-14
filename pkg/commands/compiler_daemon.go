@@ -64,10 +64,13 @@
 // Enablement: on by default on Android (GOOS=android), where
 // builds hurt most and rebuilds are frequent; off by default on
 // desktop — the user declined warm daemons on desktop
-// 2026-12-08 ("5s builds are enough"). <TOOL>_DAEMON=1 (e.g.
-// AIXFY_KOTLIN_DAEMON, AIXFY_XTEND_DAEMON) forces it on
-// anywhere. --no-daemon / AIXFY_NO_DAEMON=1 forces it off
-// anywhere (the flag wins over the env opt-in).
+// 2026-12-08 ("5s builds are enough"). Desktop opt-in is
+// one-time persistent (`aixfy daemon enable`, daemon_config.go)
+// or per-shell per-tool (<TOOL>_DAEMON=1, e.g.
+// AIXFY_KOTLIN_DAEMON, AIXFY_XTEND_DAEMON — the env var wins
+// over the config in both directions). --no-daemon /
+// AIXFY_NO_DAEMON=1 forces it off anywhere (the flag wins over
+// every opt-in).
 //
 // The daemon serves any project: every compile input arrives in
 // the args file, so the daemon JVM needs no per-project
@@ -270,6 +273,13 @@ func compilerDaemonEnabled(tool compilerDaemonTool, noDaemon bool) bool {
 		case "0", "false", "no", "off", "":
 			return false
 		}
+	}
+	// Persistent one-time opt-in (`aixfy daemon enable`):
+	// turns every tool on until disabled. Absent/false is
+	// "no opt-in", never a force-off — Android's default-on
+	// below is untouched by a disable.
+	if daemonConfigEnabled() {
+		return true
 	}
 	return runtime.GOOS == "android"
 }
