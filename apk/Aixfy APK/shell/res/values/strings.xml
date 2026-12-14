@@ -203,8 +203,6 @@
     <string name="settings_autosave">Auto-save</string>
     <string name="settings_autosave_summary">Save automatically while you type — no save button needed.</string>
     <string name="settings_autosave_delay">Auto-save delay</string>
-    <string name="settings_background_build">Build in background on save</string>
-    <string name="settings_background_build_summary">Compile ahead while you edit, so tapping Build is instant. Uses battery while the editor is open.</string>
     <string name="settings_terminal">Terminal</string>
     <string name="settings_terminal_font">Terminal font size</string>
     <string name="settings_verbosity">Build output</string>
@@ -251,9 +249,6 @@
     <string name="editor_build_output">Build Output</string>
     <string name="editor_build_output_ready">Ready. Tap Build to compile %1$s.aix</string>
     <string name="editor_build_output_problems">Last build: %1$d problem(s) — see the Problems panel.</string>
-    <string name="editor_bg_build_running">Building in background…</string>
-    <string name="editor_bg_build_ready">✓ Built in background (%1$s) — Build is instant now.</string>
-    <string name="editor_bg_build_failed">Background build failed — see the Problems panel.</string>
     <string name="editor_sidebar_hide">Hide sidebar</string>
     <string name="editor_sidebar_show">Show sidebar</string>
     <string name="editor_complete_word">Complete word</string>

@@ -92,8 +92,7 @@ import (
 //
 // Concurrency: the only caller is the docs/blocks job inside a
 // build, which holds the cross-process build lock for the whole
-// run and joins the job before returning (watch rebuilds
-// included), so manifest and outputs have a single writer.
+// run and joins the job before returning, so manifest and outputs have a single writer.
 
 const docsBlocksCacheVersion = "docs-blocks-cache-v2"
 

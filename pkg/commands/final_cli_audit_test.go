@@ -15,7 +15,7 @@ import (
 // Final CLI-surface audit (2026-11-23): every command, flag, help text
 // and error message, probed live. These tests pin the five fixes;
 // the rest of the audit (exit codes, conflict errors, version
-// consistency, watch-mode Ctrl+C, doctor accuracy) was verified
+// consistency, doctor accuracy) was verified
 // against the built binary and is recorded in
 // ~/workspace/aixfy-cli-go-analysis/final-cli-audit-2026-11-23.md.
 

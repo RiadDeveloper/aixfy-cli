@@ -5,8 +5,8 @@ package resolver
 
 import "testing"
 
-// Two CacheBox handles on the same file (two processes — watch mode
-// + a manual build) must not lose each other's Put/PutAll entries:
+// Two CacheBox handles on the same file (two processes — two
+// manual builds) must not lose each other's Put/PutAll entries:
 // the old save overwrote the file with the handle's stale in-memory
 // map, so the second writer silently dropped the first writer's
 // entries.

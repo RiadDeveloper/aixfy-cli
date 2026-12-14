@@ -16,7 +16,6 @@ anyone's word for it.
 | Config | `aixfy.yml` | `rush.yml` | `fast.yml` |
 | Metadata | `@DesignerComponent` in your code (App Inventor's own annotations) | `rush.yml` + own `@Extension` annotation | `@DesignerComponent` in your code |
 | `aixfy doctor` / diagnostics | Yes — `doctor` checks the whole toolchain; build errors come with "what went wrong" + a fix hint | No doctor command | No doctor command |
-| Watch mode | Yes — `aixfy build --watch` | No | No |
 | Versioned `.aix` output | Yes — `<package>-v<version>.aix` | No | No |
 | Per-project JDK (`java_home`) | Yes, free (the Gradle daemon still uses the system JDK) | No — deliberately out of scope | Yes, but premium-only |
 | Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | Yes — premium-only (Package Relocator, since 7.0.0) |

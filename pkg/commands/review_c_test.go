@@ -121,7 +121,7 @@ func TestReviewC1InitHelpText(t *testing.T) {
 
 // C-R2: `aixfy sync build` must carry --against, like the other
 // build flags (the README says it takes the build command's flags
-// except --watch).
+// flags).
 func TestReviewC2SyncBuildHasAgainstFlag(t *testing.T) {
 	root := newRootCmd()
 	cmd, _, err := root.Find([]string{"sync", "build"})

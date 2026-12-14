@@ -76,8 +76,8 @@ var measureMu sync.Mutex
 // The font is selected once per process and memoised: the
 // measuring face (init below) and the rasterizer's parsedTTF must
 // be the same font, and FontIdentity must name the font actually
-// in memory — a system font file replaced mid-process (watch
-// mode) must not make the docs/blocks cache key claim the new
+// in memory — a system font file replaced mid-process
+// must not make the docs/blocks cache key claim the new
 // font while rendering still uses the loaded one.
 var (
 	fontOnce           sync.Once

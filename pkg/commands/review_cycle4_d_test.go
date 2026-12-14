@@ -291,52 +291,6 @@ func TestRetrace_StaleJavaHomeFailsWithNoJavaRuntime(t *testing.T) {
 	}
 }
 
-// D4-L7: `aixfy watch` must rebuild when a prebuilt
-// native.jni_libs .so or the license file changes — both are
-// hashed into the build fingerprint, but the snapshot never
-// watched them.
-func TestAuditWatchWatchesJniLibsAndLicense(t *testing.T) {
-	dir := t.TempDir()
-	for _, d := range []string{"src", "jni/arm64-v8a"} {
-		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write := func(rel, content string) {
-		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("src/Foo.java", "class Foo {}")
-	write("jni/arm64-v8a/libfoo.so", "so-bytes-v1")
-	write("LICENSE.txt", "License v1")
-	write("aixfy.yml", "native:\n  jni_libs:\n    - 'jni/arm64-v8a/libfoo.so'\nlicense: 'LICENSE.txt'\n")
-
-	fs, err := services.NewFileService(dir, services.NewLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap := snapshotProject(fs)
-	for _, rel := range []string{
-		"jni/arm64-v8a/libfoo.so",
-		"LICENSE.txt",
-	} {
-		if _, ok := snap[filepath.Join(dir, rel)]; !ok {
-			t.Errorf("snapshot missing %s (D4-L7: file not watched)", rel)
-		}
-	}
-	write("jni/arm64-v8a/libfoo.so", "so-bytes-v2-longer")
-	after := snapshotProject(fs)
-	if snapshotsEqual(snap, after) {
-		t.Error("editing the prebuilt .so did not change the snapshot")
-	}
-	write("LICENSE.txt", "License v2, longer text")
-	after2 := snapshotProject(fs)
-	if snapshotsEqual(after, after2) {
-		t.Error("editing the license file did not change the snapshot")
-	}
-}
-
 // D4-L8: doctor's Termux check must fail (not warn) for a
 // Kotlin project on JDK 11–16, mirroring checkJava — the warn
 // used to let the build fail later at the Kotlin compiler.

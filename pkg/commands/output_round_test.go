@@ -201,23 +201,3 @@ func TestMenuBoxWidth(t *testing.T) {
 		t.Fatalf("truncateVisible = %q", got)
 	}
 }
-
-// Ctrl+C during a catch-up rebuild stops instead of rebuilding
-// again.
-func TestRebuildUntilStableHonoursStop(t *testing.T) {
-	rebuilds := 0
-	state := func(n int64) map[string]fileState {
-		return map[string]fileState{"a.java": {size: n}}
-	}
-	got := rebuildUntilStableStop(state(1),
-		func() int { rebuilds++; return 0 },
-		func() map[string]fileState { return state(2) },
-		services.NewLogger(),
-		func() bool { return true })
-	if rebuilds != 0 {
-		t.Fatalf("rebuild ran %d times after stop", rebuilds)
-	}
-	if len(got) != 1 {
-		t.Fatalf("snapshot = %v", got)
-	}
-}

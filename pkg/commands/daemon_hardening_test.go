@@ -302,9 +302,9 @@ func TestWarmupFailureBackoff(t *testing.T) {
 	}
 }
 
-// The background-start queue is process-wide: watch mode's
-// fresh BuildCommand per rebuild must not leak a worker
-// goroutine per rebuild, and a retirement claim is separate
+// The background-start queue is process-wide: a fresh
+// BuildCommand per build must not leak a worker
+// goroutine per build, and a retirement claim is separate
 // from the per-build start claim.
 func TestDaemonStartQueueProcessWideAndRetirementClaim(t *testing.T) {
 	dir := t.TempDir()
@@ -319,7 +319,7 @@ func TestDaemonStartQueueProcessWideAndRetirementClaim(t *testing.T) {
 	queueAfterFirst := daemonStartQueue
 	bc2.enqueueDaemonStart(func() { done <- "two" })
 	if daemonStartQueue != queueAfterFirst {
-		t.Error("second BuildCommand created a second start queue (goroutine leak per watch rebuild)")
+		t.Error("second BuildCommand created a second start queue (goroutine leak per build)")
 	}
 	for i := 0; i < 2; i++ {
 		select {

@@ -224,8 +224,7 @@ func (bc *BuildCommand) claimDaemonRetirementStart(tool string) bool {
 }
 
 // The serial background-start queue is process-wide, not
-// per-BuildCommand: watch mode builds with a fresh
-// BuildCommand per rebuild, and a per-command queue leaked
+// per-BuildCommand: a fresh BuildCommand is created per build, and a per-command queue leaked
 // one worker goroutine (blocked forever on a channel nothing
 // closes) per rebuild that enqueued a start. One queue also
 // keeps the one-start-at-a-time rule across rebuilds.
@@ -361,7 +360,7 @@ func (bc *BuildCommand) spawnDetachedDaemonWarmer(tool string) error {
 	}
 	// Detached: never wait on it. Release lets the child be
 	// reaped by init instead of lingering as a zombie of a
-	// long-lived watch process.
+	// long-lived parent process.
 	return cmd.Process.Release()
 }
 

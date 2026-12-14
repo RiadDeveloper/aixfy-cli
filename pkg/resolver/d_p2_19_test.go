@@ -5,7 +5,7 @@ import "testing"
 // D-P2-19: Retain/Clear used a plain save() — they overwrote the file
 // with this handle's stale in-memory map, so a key another process
 // wrote between this handle's open and the save was silently lost
-// (TOCTOU: watch mode + a manual build/sync racing). They now use
+// (TOCTOU: two manual build/sync runs racing). They now use
 // the merged save, which applies this handle's deletions to the
 // on-disk state instead of replacing it, so a concurrent writer's
 // keys survive while the pruned keys stay pruned.

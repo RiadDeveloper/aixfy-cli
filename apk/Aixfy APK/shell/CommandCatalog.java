@@ -81,7 +81,7 @@ public final class CommandCatalog {
                 "add MyComponent"));
         out.add(new Entry("build", GROUP_BUILD,
                 "Builds the extension project in current working directory.",
-                "--r8, --proguard, --optimize, --blocks, --force, --maven / --gradle, --minSdk, --kt, --no-daemon, --watch, --debug, --yml",
+                "--r8, --proguard, --optimize, --blocks, --force, --maven / --gradle, --minSdk, --kt, --no-daemon, --debug, --yml",
                 "build --r8"));
         out.add(new Entry("check", GROUP_BUILD,
                 "Validates a built .aix the way the Designer would — descriptor, build info, classes, size — before you upload it.",

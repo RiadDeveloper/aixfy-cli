@@ -31,7 +31,7 @@ import (
 // captured and replayed in order at join, so output stays
 // deterministic). The build joins before packaging, on every
 // failure path in between, and by a deferred backstop, so the
-// job can never outlive Run into a watch-mode rebuild. A writer
+// job can never outlive Run into a later build. A writer
 // failure therefore surfaces after the shrink instead of
 // before the compile — the build still fails before packaging,
 // exactly as a docs/blocks failure does. `aixfy sync` and

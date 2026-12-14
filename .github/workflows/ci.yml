@@ -383,7 +383,7 @@ jobs:
           ../aixfy build --force
           test -f out/com.example.repack.repackproj-v1.0.aix
 
-      # --- Round-3 P2-E5 coverage: -s (R8), jetify, migrate and watch
+      # --- Round-3 P2-E5 coverage: -s (R8), jetify and migrate
       # were never exercised in CI (only -r ProGuard was). Ubuntu only:
       # these builds pull real Maven Central artifacts and take minutes.
       - name: R8 shrink (-s) builds RepackProj
@@ -440,24 +440,6 @@ jobs:
           ../aixfy migrate --in-place=false rush.yml
           test -f RushExt/aixfy.yml
           test -f RushExt/src/com/example/rush/rushext/RushExt.java
-
-      - name: watch mode rebuilds on a source change
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          cd TestExt
-          ../aixfy build --watch > watch.log 2>&1 &
-          WATCH_PID=$!
-          trap 'kill $WATCH_PID 2>/dev/null || true' EXIT
-          # Wait for the first build to finish and the watcher to settle.
-          for _ in $(seq 1 60); do grep -q "Watching for changes" watch.log && break; sleep 2; done
-          grep -q "Watching for changes" watch.log
-          echo "// watch probe" >> src/com/example/test/testext/TestExt.java
-          # The watcher polls every 500ms; it must notice the edit.
-          for _ in $(seq 1 60); do grep -q "Change detected" watch.log && break; sleep 2; done
-          grep -q "Change detected" watch.log
-          kill $WATCH_PID
-          wait $WATCH_PID 2>/dev/null || true
 
       - name: upgrade --help exits 0 (real upgrade needs a release)
         if: matrix.os == 'ubuntu-latest'

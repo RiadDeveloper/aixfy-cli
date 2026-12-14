@@ -61,7 +61,6 @@ public final class AppSettings {
     public static final String KEY_TAB_SIZE = "tab_size";
     public static final String KEY_AUTO_SAVE = "auto_save";
     public static final String KEY_AUTO_SAVE_DELAY_MS = "auto_save_delay_ms";
-    public static final String KEY_BACKGROUND_BUILD = "background_build";
     public static final String KEY_SHOW_LINE_NUMBERS = "show_line_numbers";
     public static final String KEY_WORD_WRAP = "word_wrap";
     public static final String KEY_HAPTICS = "haptics";
@@ -87,13 +86,6 @@ public final class AppSettings {
     public static final int DEFAULT_TAB_SIZE = 4;
     public static final boolean DEFAULT_AUTO_SAVE = true;
     public static final int DEFAULT_AUTO_SAVE_DELAY_MS = 1000;
-    /**
-     * Background build on save, default ON: the author asked for
-     * no-waiting builds; BackgroundBuild's guards (debounce,
-     * foreground-only, one at a time, pause during explicit
-     * builds) bound the battery cost, and Settings can turn it off.
-     */
-    public static final boolean DEFAULT_BACKGROUND_BUILD = true;
     public static final boolean DEFAULT_SHOW_LINE_NUMBERS = true;
     public static final boolean DEFAULT_WORD_WRAP = false;
     public static final boolean DEFAULT_HAPTICS = true;
@@ -202,17 +194,6 @@ public final class AppSettings {
 
     public static void setAutoSaveDelayMs(Context context, int delayMs) {
         prefs(context).edit().putInt(KEY_AUTO_SAVE_DELAY_MS, delayMs).apply();
-    }
-
-    public static boolean getBackgroundBuild(Context context) {
-        return prefs(context).getBoolean(KEY_BACKGROUND_BUILD, DEFAULT_BACKGROUND_BUILD);
-    }
-
-    public static void setBackgroundBuild(Context context, boolean enabled) {
-        prefs(context).edit().putBoolean(KEY_BACKGROUND_BUILD, enabled).apply();
-        if (!enabled) {
-            BackgroundBuild.cancelPending();
-        }
     }
 
     // --- terminal -------------------------------------------------------

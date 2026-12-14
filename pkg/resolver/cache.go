@@ -130,13 +130,13 @@ func (b *CacheBox) lockPath() string {
 	return b.filepath + ".lock"
 }
 
-// acquireLock serialises writers across processes (watch mode + a
-// manual sync/build running at the same time). It creates the lock file
+// acquireLock serialises writers across processes (two
+// manual sync/build runs at the same time). It creates the lock file
 // exclusively and waits up to ~10s for a holder to finish; a lock older
 // than 30s is treated as stale (its process died holding it) and
 // stolen. Best-effort by design: if the lock cannot be taken, the
 // write still proceeds. Failing here would break legitimate concurrent
-// use (watch mode + a manual build), and that is safe because
+// use (two manual builds), and that is safe because
 // saveWithMerge writes to a unique temp file (os.CreateTemp,
 // O_EXCL) and renames it atomically — two interleaved writers can
 // only lose one update, never tear the file. The lock is therefore
@@ -194,7 +194,7 @@ func (b *CacheBox) acquireLock() (release func()) {
 // under the cross-process lock it re-reads the file, applies this
 // handle's deletions, overlays only the dirty keys (see
 // CacheBox.dirty), and writes the result, so two concurrent syncs
-// (watch mode + a manual build) no longer lose each other's
+// (two manual builds) no longer lose each other's
 // Put/PutAll entries — the old save overwrote the file with this
 // handle's stale in-memory map and silently dropped the other
 // writer's entries. Only dirty keys are overlaid, so keys a

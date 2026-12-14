@@ -140,7 +140,7 @@ type BuildCommand struct {
 	// (nil means the real spawn; tests inject a fake). The
 	// serial in-process background start queue is
 	// process-wide (daemon_prefetch.go) — per-command queues
-	// leaked a worker goroutine per watch rebuild.
+	// leaked a worker goroutine per build.
 	daemonWarmerSpawner func(tool string) error
 	// syncOnlyDev / syncOnlyProject scope the build's own auto-sync
 	// (see Run): set only by `aixfy sync build`, which passes its
@@ -1015,7 +1015,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// (P2-08: toggling it used to force a full rebuild for a flag
 	// documented as a no-op). It stays accepted so old scripts keep
 	// working, but passing it says so loudly. The parameter stays
-	// in the signature so the call sites (runner, watch) do not
+	// in the signature so the call sites do not
 	// change.
 	if keepManifest {
 		bc.lgr.Warn("--keep-manifest is deprecated and no longer changes anything: manifest classes are always kept — drop the flag")
@@ -1565,8 +1565,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			// Backstop join: the explicit join before
 			// packaging is the normal path, but no return
 			// between here and there may leave the job
-			// writing editor files into a later watch-mode
-			// rebuild. A failure here only warns — the
+			// writing editor files into a later build. A failure here only warns — the
 			// build is already failing, or already
 			// packaged past the explicit join.
 			defer func() {
@@ -1909,7 +1908,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// is joined before assemble() (which stamps the .aix size
 	// into documentation.md), on every failure path in between
 	// (failBuild below), and by a deferred backstop join, so it
-	// can never outlive Run into a watch-mode rebuild. A docs/
+	// can never outlive Run into a later build. A docs/
 	// blocks failure therefore surfaces after the shrink instead
 	// of before it — the build still fails before packaging, and
 	// when both sides fail the packaging error is reported with
@@ -2474,7 +2473,7 @@ func (bc *BuildCommand) joinIDERefresh() error {
 
 func (bc *BuildCommand) catchAndStop(err error) {
 	// The overlapped IDE refresh must not outlive the failed
-	// build (watch mode rebuilds in this process): join and
+	// build: join and
 	// replay it here, where every compile/processing failure
 	// already funnels. Its own failure only warns — the build
 	// error being reported is the one that matters.
@@ -8464,7 +8463,7 @@ func removeStaleBlockImages(projectDir string) error {
 // file-to-file functions that report only through their error
 // return. join is idempotent and must be called before Run
 // returns on every path (Run defers a backstop join), so the job
-// can never write out/ files into a later watch-mode rebuild.
+// can never write out/ files into a later build.
 type docsBlocksJob struct {
 	done   chan docsBlocksResult
 	joined bool

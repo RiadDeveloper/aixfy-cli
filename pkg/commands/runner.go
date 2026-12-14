@@ -359,7 +359,7 @@ var knownLongFlags = map[string]bool{
 	"debug":  true, "proguard": true, "r8": true, "optimize": true,
 	"r8-dex": true, "blocks": true, "dx": true, "gradle": true,
 	"maven": true, "minSdk": true, "kt": true, "keep-manifest": true,
-	"watch": true, "versioned-aix": true, "force": true, "no-daemon": true, "all": true,
+	"versioned-aix": true, "force": true, "no-daemon": true, "all": true,
 	"alphabetical": true, "against": true,
 	"package": true, "author": true, "language": true, "ide": true,
 	"dev-deps": true, "project-deps": true, "access-token": true,
@@ -748,7 +748,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var minSdkFlag int
 	var ktFlag bool
 	var keepManifestFlag bool
-	var watchFlag bool
 	var versionedAixFlag bool
 	var forceFlag bool
 	var noDaemonFlag bool
@@ -807,9 +806,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			builder.forceRebuild = forceFlag
 			builder.noDaemon = noDaemonFlag
 			builder.againstAix = againstFlag
-			if watchFlag {
-				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag, noDaemonFlag, alphabeticalFlag, againstFlag))
-			}
 			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, alphabeticalFlag))
 		},
 	}
@@ -825,7 +821,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Override the minimum Android API level (1-37).")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Keep Kotlin module and metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
-	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/, cpp/, deps/, assets/, res/, aixfy.yml, xmls:/app_assets: entries, native .so files and the license file for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
 	buildCmd.Flags().BoolVar(&noDaemonFlag, "no-daemon", false, "Disable every warm daemon for this build and run each tool in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
@@ -1801,9 +1796,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// separate command, so they do not collide with sync's own -d/-p/-f)
 	// and the resolver flags, which apply to both steps. --force forces
 	// both steps: a full re-sync and a rebuild ignoring the
-	// incremental-build cache. --watch is deliberately not carried
-	// over: it rebuilds forever on file changes, which is a different
-	// command from "sync once, then build once".
+	// incremental-build cache.
 	var sbDebugFlag bool
 	var sbPgFlag bool
 	var sbR8Flag bool
@@ -1959,7 +1952,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// --against is a build flag like the rest (C-R2): `sync build`
 	// used to be the one build invocation that could not pick the
 	// version-bump guard's comparison target, although the README
-	// said it takes the build command's flags except --watch.
+	// said it takes the build command's flags.
 	syncBuildCmd.Flags().StringVar(&sbAgainstFlag, "against", "", "Compare the new build's blocks against this previous .aix for the version-bump guard (default: the last built .aix). Warns loudly when blocks changed without a @DesignerComponent version bump. A missing or unreadable file fails the build.")
 	syncBuildCmd.Flags().BoolVar(&sbNoDaemonFlag, "no-daemon", false, "Disable every warm daemon for the build step and run each tool in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing. The check is off by default (opt in with AIXFY_UPGRADE_CHECK=1); this flag is accepted for compatibility and keeps it off.")

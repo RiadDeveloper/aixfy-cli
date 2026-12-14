@@ -74,11 +74,6 @@ public class SettingsActivity extends Activity {
                 AppSettings.getAutoSave(this),
                 R.drawable.ic_save, R.color.aixfy_primary,
                 checked -> AppSettings.setAutoSave(this, checked));
-        addSwitchRow(R.string.settings_background_build,
-                R.string.settings_background_build_summary,
-                AppSettings.getBackgroundBuild(this),
-                R.drawable.ic_terminal, R.color.aixfy_primary,
-                checked -> AppSettings.setBackgroundBuild(this, checked));
         addThemeRow();
         addSliderRow(R.string.settings_editor_font, 0,
                 11, 20, 1,

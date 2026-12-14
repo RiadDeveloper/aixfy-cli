@@ -124,19 +124,6 @@ public class EditorActivity extends Activity {
     private TextView viewerInfo;
 
     private AutosaveHelper autosave;
-    /** Last background-build state for the status line. */
-    private BackgroundBuild.State bgBuildState = BackgroundBuild.State.IDLE;
-    private long bgBuildTookMs;
-    private final BackgroundBuild.Listener bgBuildListener =
-            (dir, state, tookMs) -> {
-                if (dir != null && dir.equals(projectDir)) {
-                    runOnUiThread(() -> {
-                        bgBuildState = state;
-                        bgBuildTookMs = tookMs;
-                        updateTerminalPanelText();
-                    });
-                }
-            };
     private final EditHistory history = new EditHistory();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
@@ -362,8 +349,6 @@ public class EditorActivity extends Activity {
         if (autosave != null) {
             autosave.refreshFromSettings();
         }
-        BackgroundBuild.setListener(bgBuildListener);
-        BackgroundBuild.setForeground(true);
         ProblemStore.addListener(problemListener);
         List<ProblemParser.Problem> last = ProblemStore.getLast(projectDir);
         if (!last.isEmpty()) {
@@ -379,8 +364,6 @@ public class EditorActivity extends Activity {
         if (autosave != null) {
             autosave.saveNow(); // never lose the last keystrokes
         }
-        BackgroundBuild.setForeground(false);
-        BackgroundBuild.setListener(null);
         ProblemStore.removeListener(problemListener);
         super.onPause();
     }
@@ -696,9 +679,6 @@ public class EditorActivity extends Activity {
     }
 
     private void afterSave() {
-        // Build ahead in the background (debounced, foreground
-        // only — see BackgroundBuild) so Build tap is instant.
-        BackgroundBuild.onSaved(this, projectDir);
         saveButton.setVisibility(
                 activeTab != null && activeTab.dirty ? View.VISIBLE : View.GONE);
         if (autosave != null) {
@@ -1969,19 +1949,9 @@ public class EditorActivity extends Activity {
         if (buildOutputText == null) {
             return;
         }
-        if (bgBuildState == BackgroundBuild.State.RUNNING
-                || bgBuildState == BackgroundBuild.State.WAITING) {
-            buildOutputText.setText(R.string.editor_bg_build_running);
-        } else if (!problems.isEmpty()) {
+        if (!problems.isEmpty()) {
             buildOutputText.setText(getString(
                     R.string.editor_build_output_problems, problems.size()));
-        } else if (bgBuildState == BackgroundBuild.State.READY) {
-            buildOutputText.setText(getString(R.string.editor_bg_build_ready,
-                    bgBuildTookMs < 1000 ? bgBuildTookMs + "ms"
-                            : String.format(java.util.Locale.ROOT, "%.1fs",
-                                    bgBuildTookMs / 1000.0)));
-        } else if (bgBuildState == BackgroundBuild.State.FAILED) {
-            buildOutputText.setText(R.string.editor_bg_build_failed);
         } else {
             buildOutputText.setText(getString(
                     R.string.editor_build_output_ready, projectDir.getName()));
@@ -2074,7 +2044,6 @@ public class EditorActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
-        BackgroundBuild.cancelPending();
         AixfyBuildService.start(this, projectDir.getName());
         TerminalActivity.start(this, projectDir, new String[]{"build"});
     }

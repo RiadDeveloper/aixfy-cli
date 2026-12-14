@@ -126,7 +126,7 @@ func saveDaemonConfig(enabled bool) (string, error) {
 // tool per phase), so the parsed config is cached by path +
 // mtime + size: a stat per check, a re-read only when the
 // file actually changed (an `aixfy daemon enable` in another
-// shell, or a watch-mode rebuild after one, is picked up).
+// shell is picked up by the next build).
 var daemonConfigCache struct {
 	mu      sync.Mutex
 	path    string
