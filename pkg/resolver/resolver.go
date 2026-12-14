@@ -38,6 +38,17 @@ type ArtifactResolver struct {
 	// identical. Set by NewArtifactResolver from the store's home
 	// dir, or directly by SetBundledRepository.
 	bundledRepo *LocalRepository
+	// Offline, when set, forbids every remote repository fetch:
+	// resolution and downloads serve only from the local store
+	// and the bundled tree, and a miss fails loudly instead of
+	// downloading. The commands layer sets it for a default
+	// (no user-declared dependency) Xtend project, whose whole
+	// closure ships bundled — a gap in that bundle is a broken
+	// install, never a reason to silently download from Central
+	// (zero-download fresh setup, 2026-12-14). Explicit commands
+	// that exist to touch the network (deps outdated) never set
+	// it, and a sync with real user dependencies leaves it off.
+	Offline bool
 	// OnDownload, when set, is called with the coordinate of every
 	// artifact file actually fetched from a remote repository — a
 	// local-store hit does not call it — so a sync can show live
@@ -180,6 +191,16 @@ func (ar *ArtifactResolver) SetBundledRepository(dir string) {
 		return
 	}
 	ar.bundledRepo = NewLocalRepository(dir, "bundled")
+}
+
+// remoteRepos is the remote repository list a fetch may consult:
+// empty when Offline is set, so every fetch site that ranges over
+// it becomes local-only without each one re-checking the flag.
+func (ar *ArtifactResolver) remoteRepos() []Repository {
+	if ar.Offline {
+		return nil
+	}
+	return ar.repos
 }
 
 // bundledXtendRuntimeDir finds the bundled Xtend runtime closure
@@ -334,7 +355,11 @@ func (ar *ArtifactResolver) fetchRawFromCache(repo *LocalRepository, path, label
 		return nil, err
 	}
 	if verr := repo.verifyCached(path, res.Content); verr != nil {
-		ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — re-downloading.", label, path, verr))
+		if ar.Offline {
+			ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — offline, so it is not re-downloaded.", label, path, verr))
+		} else {
+			ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — re-downloading.", label, path, verr))
+		}
 		return nil, verr
 	}
 	return res, nil
@@ -347,7 +372,11 @@ func (ar *ArtifactResolver) fetchPomFromCache(repo *LocalRepository, coord Artif
 		return nil, err
 	}
 	if verr := repo.verifyCached(coord.PomPath(), res.Content); verr != nil {
-		ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — re-downloading.", label, coord.PomPath(), verr))
+		if ar.Offline {
+			ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — offline, so it is not re-downloaded.", label, coord.PomPath(), verr))
+		} else {
+			ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — re-downloading.", label, coord.PomPath(), verr))
+		}
 		return nil, verr
 	}
 	return res, nil
@@ -385,6 +414,51 @@ func (ar *ArtifactResolver) IsBundledArtifact(art Artifact) bool {
 		return false
 	}
 	return ar.bundledRepo.Has(path)
+}
+
+// VerifyBundledClosure proves the bundled tree alone can resolve
+// the given roots: every POM in the walk and every artifact file
+// in the closure must be present in the bundled repository. The
+// probe resolver's local store is an empty temp dir and it is
+// Offline, so neither the user's store nor the network can mask a
+// gap in the bundle. The commands layer runs this before a sync
+// that includes the bundled Xtend runtime roots alongside real
+// user dependencies: the Gradle/Maven script lists remote
+// repositories after the bundled file repo, so without this check
+// a missing bundled jar would silently download from Central
+// instead of naming the broken install. Nothing is downloaded or
+// written to the real store.
+func (ar *ArtifactResolver) VerifyBundledClosure(coords []string) error {
+	if ar.bundledRepo == nil {
+		return fmt.Errorf("the bundled repository (compilers/xtend-runtime) was not found in the install tree")
+	}
+	empty, err := os.MkdirTemp("", "aixfy-bundled-verify-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(empty)
+	probe := &ArtifactResolver{
+		localRepo:       NewLocalRepository(empty, "verify"),
+		bundledRepo:     ar.bundledRepo,
+		Offline:         true,
+		alreadyResolved: make(map[string]bool),
+		inProgress:      make(map[string]bool),
+	}
+	for _, coord := range coords {
+		arts, err := probe.ResolveArtifact(coord, ScopeCompile, nil)
+		if err != nil {
+			return err
+		}
+		for _, art := range arts {
+			if art.Packaging == "pom" {
+				continue
+			}
+			if !probe.IsBundledArtifact(art) {
+				return fmt.Errorf("bundled artifact %s is missing from compilers/xtend-runtime", art.Coordinate)
+			}
+		}
+	}
+	return nil
 }
 
 // IsSourcesCached is IsCached for the sources jar.
@@ -494,7 +568,10 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 		// stall window on every repository only multiplies
 		// the silence.
 		stalls := 0
-		for _, repo := range ar.repos {
+		if ar.Offline {
+			attempts = append(attempts, "offline: remote repositories are disabled for this resolution (bundled/local only)")
+		}
+		for _, repo := range ar.remoteRepos() {
 			res, err = repo.FetchPom(coord)
 			if err == nil && res != nil {
 				pomFileContent = res.Content
@@ -876,7 +953,12 @@ func (ar *ArtifactResolver) resolveRangeVersion(coord ArtifactCoordinate, vr Ver
 			all = append(all, versions...)
 		}
 	}
-	for _, repo := range ar.repos {
+	if ar.bundledRepo != nil {
+		if versions, err := ar.bundledRepo.ListVersions(coord.GroupID, coord.ArtifactID); err == nil {
+			all = append(all, versions...)
+		}
+	}
+	for _, repo := range ar.remoteRepos() {
 		remoteVersions, err := repo.ListVersions(coord.GroupID, coord.ArtifactID)
 		if err != nil {
 			attempts = append(attempts, repoAttempt(repo, err))
@@ -1199,10 +1281,15 @@ func (ar *ArtifactResolver) atomicfuPomAvailable(artifact, version string) bool 
 			return true
 		}
 	}
-	if len(ar.repos) == 0 {
+	if ar.bundledRepo != nil {
+		if res, err := ar.bundledRepo.FetchPom(coord); err == nil && res != nil {
+			return true
+		}
+	}
+	if len(ar.remoteRepos()) == 0 {
 		return false
 	}
-	res, err := NewCompositeRepository(ar.repos, "atomicfu-probe").FetchPom(coord)
+	res, err := NewCompositeRepository(ar.remoteRepos(), "atomicfu-probe").FetchPom(coord)
 	return err == nil && res != nil
 }
 
@@ -1225,12 +1312,12 @@ func (ar *ArtifactResolver) coroutinesAtomicfuVersion(coroutinesVersion string) 
 				content = res.Content
 			}
 		}
-		if len(content) == 0 && len(ar.repos) > 0 {
+		if len(content) == 0 && len(ar.remoteRepos()) > 0 {
 			// Any fetch error (404, 403, unreachable repo) is not
 			// a resolution failure: the table below is the
 			// fallback, so a missing .module must not fail the
 			// build here.
-			if res, err := NewCompositeRepository(ar.repos, "module-metadata").FetchRaw(modulePath); err == nil && res != nil {
+			if res, err := NewCompositeRepository(ar.remoteRepos(), "module-metadata").FetchRaw(modulePath); err == nil && res != nil {
 				content = res.Content
 				// R2-R4: a .module fetched over the network used
 				// to be used once and thrown away, so the next
@@ -1816,8 +1903,11 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 	}
 
 	attempts := []string{localAttempt(err)}
+	if ar.Offline {
+		attempts = append(attempts, "offline: remote repositories are disabled for this resolution (bundled/local only)")
+	}
 	stalls := 0
-	for _, repo := range ar.repos {
+	for _, repo := range ar.remoteRepos() {
 		res, err = repo.FetchArtifact(coord, art.Packaging)
 		if err == nil && res != nil {
 			// A result here means bytes came over the network: the
@@ -1936,6 +2026,13 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	if ar.IsBundledArtifact(art) && !ar.IsSourcesCached(art) {
 		return "", nil
 	}
+	// Offline: sources are optional editor extras and the remote
+	// repositories are disabled — serve a cached copy below, but
+	// never fetch one and never record a missing-sources marker
+	// for a check that did not run.
+	if ar.Offline && !ar.IsSourcesCached(art) {
+		return "", nil
+	}
 	markerPath := missingSourcesMarkerPath(sourcesPath)
 	if !coord.IsSnapshot() && !ar.IgnoreMissingSourcesMarkers && ar.missingSourcesMarkerTrusted(markerPath) {
 		return "", nil
@@ -1974,7 +2071,7 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	// surface loudly with the file named instead of vanishing
 	// into the generic not-found text below.
 	var stallErr *downloadStallError
-	for _, repo := range ar.repos {
+	for _, repo := range ar.remoteRepos() {
 		// Checksum-verified fetch, the same path artifacts take
 		// (fetchWithCache + verifyChecksums): sources jars used
 		// to be fetched raw and trusted unchecked, so a corrupt
@@ -2056,7 +2153,7 @@ func (ar *ArtifactResolver) resolveSnapshotPath(coord ArtifactCoordinate, extens
 	// path when a later repo actually publishes the snapshot. Only
 	// after every repo has been tried does the literal -SNAPSHOT
 	// base path apply (a last resort Maven servers do not serve).
-	for _, repo := range ar.repos {
+	for _, repo := range ar.remoteRepos() {
 		if rRepo, ok := repo.(*RemoteRepository); ok {
 			p, err := rRepo.resolveSnapshotPath(coord, extension)
 			if err == nil {

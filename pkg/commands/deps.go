@@ -3468,11 +3468,50 @@ func projectSyncCoords(cfg *config.Config) (compile, provided []string) {
 // versions resolve. So a resolution failure fails loudly with
 // Gradle's error; the user retries explicitly with --maven.
 func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compileCoords []string, androidMavenFallback, noSources, force bool) error {
+	// Zero-download fresh setup (2026-12-14): a default Xtend
+	// project — the only roots are the two bundled runtime
+	// libraries the sync injects — must not spawn Gradle at all.
+	// The Gradle launcher extracted its embedded distribution
+	// (~149 MB into ~/.aixfy-gradle) and cold-started a daemon
+	// purely to resolve two libraries that ship inside the
+	// install tree (17.9s on a fresh machine, which read as a
+	// Gradle/Maven download). The built-in Maven engine resolves
+	// the same 10-artifact closure from the bundled tree in
+	// ~0.3s, offline: remote repositories are disabled, so a gap
+	// in the bundle fails loudly as a broken install instead of
+	// silently downloading from Central. The resolved set and
+	// its order are the ones the --maven path always produced
+	// (ExtensionDependencies sorts by coordinate), so the .aix
+	// stays byte-identical. This holds whatever resolver the
+	// project names — there is nothing for Gradle to resolve —
+	// and on Android it is the same Maven path the phone already
+	// used, now with the offline guarantee on top. A root that
+	// is not one of the bundled pair is a real user dependency:
+	// the configured resolver runs below and may download it.
+	if onlyBundledXtendRoots(compileCoords, providedCoords) {
+		dc.lgr.Info("Xtend runtime libraries resolve from the bundled install tree — no download, no Gradle.")
+		if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, true); err != nil {
+			return fmt.Errorf("Failed to sync the bundled Xtend runtime libraries offline: %v — the Aixfy install is incomplete (compilers/xtend-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
+		}
+		return nil
+	}
+	// Mixed project (real dependencies plus the injected Xtend
+	// pair): the resolver script lists remote repositories after
+	// the bundled file repo, so prove the bundle is complete
+	// first — otherwise a missing bundled jar would silently
+	// download from Central during a sync the user asked for
+	// their own dependencies. A gap is a broken install, named
+	// loudly before any resolver runs.
+	if cfg.Xtend && rootsIncludeBundledXtend(compileCoords, providedCoords) {
+		if err := dc.verifyBundledXtendClosure(); err != nil {
+			return fmt.Errorf("the bundled Xtend runtime closure is incomplete: %v — the Aixfy install is incomplete (compilers/xtend-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
+		}
+	}
 	if cfg.Resolver == "gradle" && !androidMavenFallback {
 		if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, providedCoords, compileCoords, noSources, force); err != nil {
 			if errors.Is(err, errGradleJarUnavailable) {
 				dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
-				if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force); err != nil {
+				if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, false); err != nil {
 					return fmt.Errorf("Failed to sync project dependencies using Maven fallback: %v", err)
 				}
 				return nil
@@ -3481,14 +3520,73 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 		}
 		return nil
 	}
-	if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force); err != nil {
+	if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, false); err != nil {
 		return fmt.Errorf("Failed to sync project dependencies: %v", err)
 	}
 	return nil
 }
 
-func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources, force bool) error {
+// onlyBundledXtendRoots reports whether the sync roots are exactly
+// the bundled Xtend runtime pair (or a subset/duplicates of it,
+// which is what a default Xtend project and a project that lists
+// the pair by hand both produce): compile roots only, every one
+// of them a bundled runtime coordinate, no provided roots. Any
+// other root is a real user dependency and keeps the configured
+// resolver.
+func onlyBundledXtendRoots(compileCoords, providedCoords []string) bool {
+	if len(compileCoords) == 0 || len(providedCoords) > 0 {
+		return false
+	}
+	for _, coord := range compileCoords {
+		if coord != services.XtendLibCoord && coord != services.XbaseLibCoord {
+			return false
+		}
+	}
+	return true
+}
+
+// rootsIncludeBundledXtend reports whether either bundled
+// runtime coordinate is among the sync roots (an override that
+// replaced both, for example, leaves nothing bundled to verify).
+func rootsIncludeBundledXtend(compileCoords, providedCoords []string) bool {
+	for _, coord := range append(append([]string(nil), compileCoords...), providedCoords...) {
+		if coord == services.XtendLibCoord || coord == services.XbaseLibCoord {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyBundledXtendClosure proves compilers/xtend-runtime alone
+// resolves the injected Xtend pair (see
+// resolver.VerifyBundledClosure). The bundled dir is taken from
+// the file service — the same resolution the Gradle script uses
+// — so an install whose dependency store lives elsewhere (the
+// per-user store) still verifies against its real bundle instead
+// of the store-parent probe missing it.
+func (dc *DepsCommand) verifyBundledXtendClosure() error {
+	res := resolver.NewArtifactResolver(nil)
+	defer res.CloseHttpConn()
+	if bundledDir, ok := dc.fs.ResolveLibPath("compilers", "xtend-runtime"); ok {
+		res.SetBundledRepository(bundledDir)
+	}
+	return res.VerifyBundledClosure(services.XtendRuntimeLibCoords())
+}
+
+// syncArtifactsWithMaven resolves with the built-in Maven engine.
+// offline disables every remote repository (bundled/local only):
+// the default-Xtend path sets it so a bundle gap fails loudly
+// instead of downloading. The bundled dir is pointed at the file
+// service's resolution in that case, for the same store-elsewhere
+// reason as verifyBundledXtendClosure.
+func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources, force, offline bool) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
+	if offline {
+		res.Offline = true
+		if bundledDir, ok := dc.fs.ResolveLibPath("compilers", "xtend-runtime"); ok {
+			res.SetBundledRepository(bundledDir)
+		}
+	}
 	wireResolverWarn(res, dc.lgr)
 	// A forced sync re-probes sources jars a previous sync
 	// recorded as absent (item 9); a plain sync trusts the
