@@ -226,6 +226,13 @@ type BuildCommand struct {
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
+	// compileLogCapture, when non-nil, collects the raw
+	// subprocess lines logLine receives during compile(), so
+	// the compile-output cache can store them with the bundle
+	// and replay them on a hit (warnings included, folded the
+	// same way). Set only around a cache-miss compile; see
+	// compile_cache.go.
+	compileLogCapture *[]string
 	// relocation is what relocateArtJar recorded about this build's
 	// relocation (original -> relocated class names, plus every
 	// class in the merged jar before relocation). gatherProguardRules
@@ -483,6 +490,9 @@ func (bc *BuildCommand) warnOnce(msg string) {
 // the only steps that emit these headers — and a header is always
 // followed by a body, so one is never stranded at the end of a step.
 func (bc *BuildCommand) logLine(line string) {
+	if bc.compileLogCapture != nil {
+		*bc.compileLogCapture = append(*bc.compileLogCapture, line)
+	}
 	// Inside an unmatched-rule dump: swallow until the line holding
 	// the closing "}`" of the rule text (the rule opens with a
 	// backtick before "-keep" and closes with a backtick after "}").
@@ -2797,6 +2807,80 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		bc.keepKotlin = true
 	}
 
+	// A .xtend file without `xtend: true` fails here, loudly,
+	// instead of being silently skipped (the compiler is only
+	// fetched by `aixfy sync` when the flag is on, so compiling
+	// without it would die confusingly later).
+	if len(xtendFiles) > 0 && !cfg.Xtend {
+		return fmt.Errorf("found %d .xtend file(s) in %s but `xtend: true` is not set in aixfy.yml — set it (and run `aixfy sync` once to fetch the Xtend compiler), or remove the .xtend files", len(xtendFiles), bc.fs.SrcDir())
+	}
+
+	fileCount := len(javaFiles) + len(ktFiles) + len(xtendFiles) + len(aidlFiles)
+	if fileCount == 0 {
+		return fmt.Errorf("no source files found in %s", bc.fs.SrcDir())
+	}
+	bc.lgr.Info(fmt.Sprintf("Picked %d source file(s)", fileCount))
+
+	compileClasspath, err := bc.buildCompileClasspath(cfg)
+	if err != nil {
+		return err
+	}
+
+	// Compile-output content cache (M1, compile_cache.go): the
+	// whole compile stage is a pure function of the sources,
+	// the classpath in order, the compiler/processor jars, the
+	// JDK and the flag/config slice — when a previous build
+	// (this project before an edit-revert, another branch, a
+	// fresh copy/clone) already compiled exactly these inputs,
+	// restore its classes/stubs/generated sources/metadata
+	// instead of re-running every compiler JVM. A key that
+	// cannot be computed, and any cache failure, compile
+	// uncached exactly as before. The check sits after the
+	// classpath resolution (the key hashes it) and before the
+	// javac-daemon prefetch, so a hit starts no daemon.
+	srcs := compileCacheSources{java: javaFiles, kt: ktFiles, aidl: aidlFiles, xtend: xtendFiles}
+	cacheKey, cacheKeyErr := bc.computeCompileCacheKey(cfg, compileClasspath, srcs)
+	if cacheKeyErr != nil {
+		bc.lgr.Dbg(fmt.Sprintf("Compile cache disabled for this build: %v", cacheKeyErr))
+	} else if bc.tryCompileCacheHit(cacheKey) {
+		bc.regenerateCompileArgsFiles(cfg, compileClasspath, srcs)
+		return nil
+	} else {
+		// A failed restore may have written part of the
+		// bundle into the dirs cleaned above: clean them
+		// again so the real compile starts from the same
+		// empty state it always did.
+		for _, dir := range []string{bc.fs.BuildClassesDir(), bc.fs.BuildKaptDir(), bc.fs.BuildGenAidlDir(), bc.fs.BuildGenXtendDir()} {
+			if err := os.RemoveAll(dir); err != nil {
+				return fmt.Errorf("failed to clean build dir %s: %w", dir, err)
+			}
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return fmt.Errorf("failed to create build dir %s: %w", dir, err)
+			}
+		}
+		// The processor outputs a partial restore may have
+		// staged must not survive either: a real compile
+		// rewrites both metadata files, but the icon tree is
+		// only ever added to.
+		os.RemoveAll(filepath.Join(bc.fs.BuildRawDir(), "aiwebres"))
+	}
+
+	// Start the javac daemon in the background now that its
+	// exact spawn env (hashed from this classpath) is known:
+	// it warms overlapped with the Xtend/Kotlin compile below
+	// instead of the first javac pass queueing behind its
+	// warmup (see daemon_prefetch.go).
+	bc.prefetchJavacDaemon(compileClasspath)
+
+	// Capture the compiler log lines for the cache entry this
+	// compile stores on success, so a later hit replays the
+	// same warnings. Only on a cacheable build.
+	var capturedLogLines []string
+	if cacheKeyErr == nil {
+		bc.compileLogCapture = &capturedLogLines
+		defer func() { bc.compileLogCapture = nil }()
+	}
+
 	// AIDL first: the generated Java joins javaFiles below, so it
 	// goes through both javac passes (pre-compile + processor)
 	// exactly like a hand-written .java file. A missing `aidl`
@@ -2812,36 +2896,6 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		bc.lgr.Info(fmt.Sprintf("AIDL generated %d file(s) in %s", len(generated), time.Since(aidlT0).Round(time.Millisecond)))
 		javaFiles = append(javaFiles, generated...)
 	}
-
-	// Xtend next, same deal: the generated Java joins javaFiles
-	// and goes through both javac passes. The flag gates it — a
-	// .xtend file without `xtend: true` fails here, loudly,
-	// instead of being silently skipped (the compiler is only
-	// fetched by `aixfy sync` when the flag is on, so compiling
-	// without it would die confusingly later).
-	if len(xtendFiles) > 0 {
-		if !cfg.Xtend {
-			return fmt.Errorf("found %d .xtend file(s) in %s but `xtend: true` is not set in aixfy.yml — set it (and run `aixfy sync` once to fetch the Xtend compiler), or remove the .xtend files", len(xtendFiles), bc.fs.SrcDir())
-		}
-	}
-
-	fileCount := len(javaFiles) + len(ktFiles) + len(xtendFiles)
-	if fileCount == 0 {
-		return fmt.Errorf("no source files found in %s", bc.fs.SrcDir())
-	}
-	bc.lgr.Info(fmt.Sprintf("Picked %d source file(s)", fileCount))
-
-	compileClasspath, err := bc.buildCompileClasspath(cfg)
-	if err != nil {
-		return err
-	}
-
-	// Start the javac daemon in the background now that its
-	// exact spawn env (hashed from this classpath) is known:
-	// it warms overlapped with the Xtend/Kotlin compile below
-	// instead of the first javac pass queueing behind its
-	// warmup (see daemon_prefetch.go).
-	bc.prefetchJavacDaemon(compileClasspath)
 
 	// Xtend runs on the compile classpath (the batch compiler needs
 	// android.jar, the runtime jars and the two Xtend runtime
@@ -2878,6 +2932,9 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		return err
 	}
 
+	if cacheKeyErr == nil {
+		bc.storeCompileCacheResult(cacheKey, capturedLogLines)
+	}
 	return nil
 }
 
