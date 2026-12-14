@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"encoding/base64"
@@ -3919,6 +3920,18 @@ func writeJavaUTF(buf *bytes.Buffer, s string) {
 	buf.WriteString(s)
 }
 
+// newBufferedZipWriter wraps f in a 1 MiB bufio.Writer under
+// the zip.Writer: the merge/assemble writes thousands of small
+// entries (headers, raw copies), and unbuffered each one is its
+// own write syscall — on phone flash / FUSE that is the slow
+// path. The zip bytes are identical either way; the caller
+// must Flush the bufio.Writer after closing the zip.Writer and
+// before closing f.
+func newBufferedZipWriter(f *os.File) (*zip.Writer, *bufio.Writer) {
+	bw := bufio.NewWriterSize(f, 1<<20)
+	return zip.NewWriter(bw), bw
+}
+
 func (bc *BuildCommand) packageSourcesJar() (string, error) {
 	// The intermediate jar lives under build/debug/, NOT under
 	// raw/files/: assemble() zips the whole staging tree wholesale,
@@ -3935,8 +3948,11 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 	}
 	defer out.Close()
 
-	zw := zip.NewWriter(out)
-	defer zw.Close()
+	zw, bw := newBufferedZipWriter(out)
+	defer func() {
+		zw.Close()
+		bw.Flush()
+	}()
 
 	classesDir := bc.fs.BuildClassesDir()
 	err = filepath.WalkDir(classesDir, func(path string, d os.DirEntry, err error) error {
@@ -4032,8 +4048,11 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// (Stored files written without size info can cause EXT descriptor reading failures in javac/kotlinc)
 	compressMethod := zip.Deflate
 
-	zw := zip.NewWriter(out)
-	defer zw.Close()
+	zw, bw := newBufferedZipWriter(out)
+	defer func() {
+		zw.Close()
+		bw.Flush()
+	}()
 
 	// When a shrinker will run, the merged jar never ships: R8 /
 	// ProGuard rewrite it whole (their output is what lands in
@@ -7020,11 +7039,12 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 		}
 	}()
 
-	zw := zip.NewWriter(outFile)
+	zw, bw := newBufferedZipWriter(outFile)
 	var zwClosed bool
 	defer func() {
 		if !zwClosed {
 			zw.Close()
+			bw.Flush()
 		}
 	}()
 
@@ -7101,6 +7121,9 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	zwClosed = true
 	if closeErr := zw.Close(); closeErr != nil && err == nil {
 		err = closeErr
+	}
+	if flushErr := bw.Flush(); flushErr != nil && err == nil {
+		err = flushErr
 	}
 	outFileClosed = true
 	if closeErr := outFile.Close(); closeErr != nil && err == nil {
@@ -9135,8 +9158,11 @@ func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]mergedClas
 		return err
 	}
 	defer out.Close()
-	zw := zip.NewWriter(out)
-	defer zw.Close()
+	zw, bw := newBufferedZipWriter(out)
+	defer func() {
+		zw.Close()
+		bw.Flush()
+	}()
 	for _, f := range src.File {
 		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
 			if _, dup := seen[f.Name]; dup {
