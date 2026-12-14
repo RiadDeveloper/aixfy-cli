@@ -2,6 +2,7 @@ package commands
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -232,5 +233,94 @@ func TestPlainSyncBrokenInstallNoToolchainDownload(t *testing.T) {
 	}
 	if strings.Contains(out, "A plain sync/build does not download the toolchain") {
 		t.Fatalf("explicit --self repair hit the plain-sync gate:\n%s", out)
+	}
+}
+
+// TestFreshTreeCreateBuildZeroDownload is the fresh-PC regression
+// test (Z5, 2026-12-14): a fresh install tree (tool dirs only —
+// no dependencies/ store, no cache/), a fresh HOME, and a dead
+// proxy for both Go and the JVMs, then create + build a default
+// project per language. Every leg must succeed with zero network
+// fetches and no Gradle distribution extraction. Skipped in
+// -short mode and when no JDK is available; the sync-level legs
+// above cover the routing in those runs.
+func TestFreshTreeCreateBuildZeroDownload(t *testing.T) {
+	if testing.Short() {
+		t.Skip("fresh-tree create+build per language is a full-build test; skipped in -short mode")
+	}
+	javaHome := os.Getenv("JAVA_HOME")
+	if javaHome == "" {
+		if p, err := exec.LookPath("java"); err == nil {
+			javaHome = filepath.Dir(filepath.Dir(p))
+		}
+	}
+	if javaHome == "" {
+		t.Skip("no JDK available (JAVA_HOME unset, no java on PATH)")
+	}
+	root := ideRepoRoot(t)
+	for _, lang := range []string{"Java", "Kotlin", "Xtend"} {
+		t.Run(lang, func(t *testing.T) {
+			install := t.TempDir()
+			home := t.TempDir()
+			work := t.TempDir()
+			symlinkRepoToolTree(t, root, install)
+			t.Setenv("HOME", home)
+			t.Setenv("AIXFY_HOME", install)
+			t.Setenv("JAVA_HOME", javaHome)
+			t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=9 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=9")
+			t.Setenv("AIXFY_NO_DAEMON", "1")
+			t.Setenv("AIXFY_UPGRADE_CHECK", "")
+			deadProxyEnv(t)
+
+			name := "Fresh" + lang
+			fs, err := services.NewFileService(work, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lib, err := services.NewLibService(fs, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code := NewCreateCommand(fs, services.NewLogger(), lib).Run(name, "com.example", "Test", lang, 4, false, false); code != 0 {
+				t.Fatalf("create %s project: exit %d", lang, code)
+			}
+			projDir := filepath.Join(work, name)
+			fs2, err := services.NewFileService(projDir, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lib2, err := services.NewLibService(fs2, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			builder := NewBuildCommand(fs2, services.NewLogger(), lib2)
+			var code int
+			out, errOut := captureStdoutStderr(t, func() {
+				code = builder.Run(false, false, false, false, false, false, false, false, false, 0, false, false, false)
+			})
+			out += errOut
+			if code != 0 {
+				t.Fatalf("fresh %s build: exit %d\n%s", lang, code, out)
+			}
+			aix, _ := filepath.Glob(filepath.Join(projDir, "out", "*.aix"))
+			if len(aix) != 1 {
+				t.Fatalf("fresh %s build: want one .aix in out/, got %v\n%s", lang, aix, out)
+			}
+			if strings.Contains(out, "Resolving dependencies with Gradle") || strings.Contains(out, "Downloading ") {
+				t.Fatalf("fresh %s build downloaded or spawned Gradle:\n%s", lang, out)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".aixfy-gradle")); !os.IsNotExist(err) {
+				t.Fatalf("fresh %s build extracted the Gradle distribution (~/.aixfy-gradle exists)", lang)
+			}
+			// No jar may land in the dependency store: everything a
+			// default project needs ships in the install tree.
+			store := filepath.Join(install, "dependencies")
+			_ = filepath.Walk(store, func(path string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() && strings.HasSuffix(strings.ToLower(path), ".jar") {
+					t.Errorf("fresh %s build downloaded a jar into the store: %s", lang, path)
+				}
+				return nil
+			})
+		})
 	}
 }
