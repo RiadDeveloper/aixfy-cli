@@ -233,6 +233,10 @@ type BuildCommand struct {
 	// same way). Set only around a cache-miss compile; see
 	// compile_cache.go.
 	compileLogCapture *[]string
+	// stripToolRunner overrides the strip tool invocation for
+	// the per-entry strip cache's subset runs (tests inject a
+	// fake transform; nil means runStripToolWithLog).
+	stripToolRunner func(jarPath string, logFn func(string), extraArgs ...string) error
 	// relocation is what relocateArtJar recorded about this build's
 	// relocation (original -> relocated class names, plus every
 	// class in the merged jar before relocation). gatherProguardRules

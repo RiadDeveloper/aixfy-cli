@@ -82,6 +82,19 @@ func (bc *BuildCommand) stripKotlinMetadata(jarPath string) error {
 		if bc.tryStripCacheHit(key, jarPath) {
 			return nil
 		}
+		// M4: the whole jar changed (a new edit), but almost
+		// every class in it did not. The per-entry cache
+		// reuses those classes' stripped bytes and runs the
+		// tool only over the changed subset (strip_entry_
+		// cache.go); any failure falls through to the
+		// whole-jar tool run below on the untouched jar.
+		if lines, ok := bc.tryStripEntryCache(jarPath); ok {
+			for _, line := range lines {
+				bc.logLine(line)
+			}
+			bc.storeStripCacheResult(key, jarPath, lines)
+			return nil
+		}
 		var lines []string
 		err := bc.runStripToolWithLog(jarPath, func(line string) {
 			lines = append(lines, line)
@@ -92,6 +105,10 @@ func (bc *BuildCommand) stripKotlinMetadata(jarPath string) error {
 		}
 		return err
 	}
+	// No whole-jar key (a tool jar could not be hashed): the
+	// per-entry cache needs the same tool identity, so it
+	// would fail the same way — run the tool directly, which
+	// fails loudly if the install is really broken.
 	return bc.runStripTool(jarPath, "meta-only")
 }
 
