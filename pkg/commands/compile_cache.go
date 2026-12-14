@@ -104,7 +104,12 @@ const compileCacheVersion = "compile-cache-v1"
 // in Go, stage order, the captured output set). It is part of
 // the key domain, so a bump orphans old entries instead of
 // trusting them.
-const compileCachePipelineVersion = "compile-pipeline-v1"
+// v2 (2026-12-14): the processor pass names AixfyProcessor with
+// -processor instead of letting javac ServiceLoader-discover
+// processors across the whole compile classpath — a dependency
+// jar's Processor service no longer runs in that pass, so cached
+// outputs from the discovery shape must not be trusted.
+const compileCachePipelineVersion = "compile-pipeline-v2"
 
 // Caps for the shared compile cache dir. One entry is a
 // project's own compiled classes + stubs + generated sources +

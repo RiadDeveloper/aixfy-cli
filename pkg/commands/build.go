@@ -3408,6 +3408,22 @@ func (bc *BuildCommand) prepareProcessorPass(cfg *config.Config, classpath []str
 		"-d", getShortPath(procOnlyDir),
 		"-cp", strings.Join(shortPaths(compileCp), getCpSeparator()),
 		"-processorpath", getShortPath(procClasspath),
+		// Name the processor explicitly: without -processor,
+		// javac discovers processors by ServiceLoader-scanning
+		// every jar on the processorpath AND the compile
+		// classpath (~106 jars), opening each one and
+		// SHA-verifying the signed ones' manifests — JFR on
+		// the warm javac daemon (2026-12-14) showed that scan
+		// (ServiceIterator -> JarFile.initializeVerifier ->
+		// SignatureFileVerifier) as the single biggest cost
+		// inside the processor pass. It also meant any
+		// dependency jar carrying a Processor service would
+		// run here, writing generated sources into the
+		// proc-only scratch dir where nothing ever compiles
+		// them — pure cost and failure surface, never a
+		// feature. AixfyProcessor is the only processor this
+		// pass exists to run.
+		"-processor", "com.riaddeveloper.aixfy.annotationprocessor.AixfyProcessor",
 	)
 	argsList = append(argsList, shortPaths(files)...)
 
