@@ -201,7 +201,7 @@ func parallelCacheWork(n int, fn func(i int)) {
 // compile output bytes (see the file header). Any component
 // that cannot be hashed is an error; the caller then compiles
 // uncached, exactly as before the cache existed.
-func (bc *BuildCommand) computeCompileCacheKey(cfg *config.Config, classpath []string, srcs compileCacheSources) (string, error) {
+func (bc *BuildCommand) computeCompileCacheKey(cfg *config.Config, classpath []string, srcs compileCacheSources, keepKotlin bool) (string, error) {
 	if bc.fs == nil || bc.lib == nil {
 		return "", fmt.Errorf("no file/lib service")
 	}
@@ -268,7 +268,7 @@ func (bc *BuildCommand) computeCompileCacheKey(cfg *config.Config, classpath []s
 	line("kotlinVersion:%s", cfg.Kotlin.CompilerVersion)
 	line("kotlinEnabled:%v", cfg.Kotlin.Enabled)
 	line("xtend:%v", cfg.Xtend)
-	line("keepKotlin:%v", bc.keepKotlin)
+	line("keepKotlin:%v", keepKotlin)
 	line("javacLangArgs:%s", strings.Join(bc.javaLangArgs(cfg), " "))
 	line("jvmArgs:%s", strings.Join(fastJVMArgs(), " "))
 	line("aixfyVersion:%s", utils.PackageVersion)
@@ -926,4 +926,45 @@ func (bc *BuildCommand) regenerateCompileArgsFiles(cfg *config.Config, classpath
 			}
 		}
 	}
+}
+
+// compileCacheHitPredicted reports whether compile() will
+// restore from the compile cache, computing (and memoizing)
+// the key early. The pre-compile checks use it to gate the
+// javac-daemon prefetch: warming a daemon an all-cache-hit
+// build never uses is pure CPU contention on the critical
+// path (measured 2026-12-14: AdMob --force all-hit 2.04s with
+// a cold javac daemon warming unused vs 1.28s warm, 1.5-CPU
+// sandbox). Prediction is exact, not heuristic: same key
+// function, same classpath (the caller only predicts when the
+// classpath cannot change before compile()), effective
+// keepKotlin including compile()'s .kt-source flip. A corrupt
+// entry predicts hit and then misses in compile(), whose own
+// prefetch still runs — only the warmup starts later, on a
+// path that already failed its cache. Any prediction failure
+// reports false (prefetch exactly as before).
+func (bc *BuildCommand) compileCacheHitPredicted(cfg *config.Config, classpath []string) bool {
+	javaFiles, ktFiles, aidlFiles, xtendFiles, err := listSourceFiles(bc.fs.SrcDir())
+	if err != nil {
+		return false
+	}
+	srcs := compileCacheSources{java: javaFiles, kt: ktFiles, aidl: aidlFiles, xtend: xtendFiles}
+	key, err := bc.computeCompileCacheKey(cfg, classpath, srcs, bc.keepKotlin || len(ktFiles) > 0)
+	if err != nil {
+		return false
+	}
+	bc.compileCacheKeyMemo = key
+	bc.compileCacheKeyMemoClasspath = append([]string(nil), classpath...)
+	dir := compileCacheDir(bc.fs)
+	if dir == "" {
+		return false
+	}
+	zipPath, metaPath := compileCacheFilePaths(dir, key)
+	if _, err := os.Stat(metaPath); err != nil {
+		return false
+	}
+	if _, err := os.Stat(zipPath); err != nil {
+		return false
+	}
+	return true
 }

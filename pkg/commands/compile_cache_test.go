@@ -56,7 +56,7 @@ func compileCacheTestTree(t *testing.T) (*BuildCommand, string, *config.Config, 
 
 func compileCacheTestKey(t *testing.T, bc *BuildCommand, cfg *config.Config, cp []string, srcs compileCacheSources) string {
 	t.Helper()
-	key, err := bc.computeCompileCacheKey(cfg, cp, srcs)
+	key, err := bc.computeCompileCacheKey(cfg, cp, srcs, bc.keepKotlin)
 	if err != nil {
 		t.Fatalf("computeCompileCacheKey: %v", err)
 	}

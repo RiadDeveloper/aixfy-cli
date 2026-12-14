@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -300,9 +301,14 @@ type BuildCommand struct {
 	// recompute would fail the same way. Cleared at the top
 	// of Run, so a reused BuildCommand never serves a stale
 	// classpath to a second build.
-	compileClasspathCache    []string
-	compileClasspathCacheErr error
-	compileClasspathCacheOK  bool
+	compileClasspathCache []string
+	// compileCacheKeyMemo is the compile-cache key computed
+	// early by compileCacheHitPredicted (pre-compile checks),
+	// reused by compile() when the classpath is unchanged.
+	compileCacheKeyMemo          string
+	compileCacheKeyMemoClasspath []string
+	compileClasspathCacheErr     error
+	compileClasspathCacheOK      bool
 	// libraryJarsCache memoizes providedLibraryJars for one Run
 	// (see providedLibraryJars): R8, D8 and ProGuard each
 	// re-resolved the provided + extension closures and
@@ -1041,6 +1047,8 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.daemonStartsMu.Unlock()
 	bc.ideJob = nil
 	bc.ideReplayed = false
+	bc.compileCacheKeyMemo = ""
+	bc.compileCacheKeyMemoClasspath = nil
 	bc.clearDepResolutionCaches()
 	// S7: the jar class-listing cache persists across builds
 	// (jarscan_cache.go) — loaded lazily on the first jarScan
@@ -2383,7 +2391,8 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// classpath carries no stdlib yet — so only prefetch when
 	// the list cannot change (Kotlin project, or a stdlib is
 	// already on it); compile()'s prefetch covers the rest.
-	if cpErr == nil && (cfg.Kotlin.Enabled || classpathHasKotlinStdlib(depClasspath)) {
+	if cpErr == nil && (cfg.Kotlin.Enabled || classpathHasKotlinStdlib(depClasspath)) &&
+		!bc.compileCacheHitPredicted(cfg, depClasspath) {
 		bc.prefetchJavacDaemon(depClasspath)
 	}
 	if cpErr != nil {
@@ -2844,7 +2853,13 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	// javac-daemon prefetch, so a hit starts no daemon.
 	srcs := compileCacheSources{java: javaFiles, kt: ktFiles, aidl: aidlFiles, xtend: xtendFiles}
 	keyT0 := time.Now()
-	cacheKey, cacheKeyErr := bc.computeCompileCacheKey(cfg, compileClasspath, srcs)
+	var cacheKey string
+	var cacheKeyErr error
+	if bc.compileCacheKeyMemo != "" && slices.Equal(bc.compileCacheKeyMemoClasspath, compileClasspath) {
+		cacheKey = bc.compileCacheKeyMemo
+	} else {
+		cacheKey, cacheKeyErr = bc.computeCompileCacheKey(cfg, compileClasspath, srcs, bc.keepKotlin)
+	}
 	bc.profile("compile cache key", keyT0)
 	if cacheKeyErr != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Compile cache disabled for this build: %v", cacheKeyErr))
