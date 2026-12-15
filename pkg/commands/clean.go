@@ -69,6 +69,16 @@ func (c *CleanCommand) Run(cleanOut bool) int {
 // directory that cannot be read used to be silently skipped while
 // clean still reported success.
 func (c *CleanCommand) cleanDotAIXFY() error {
+	// Redirected build scratch (project on Android shared
+	// storage — see FileService.buildScratchDir) lives outside
+	// .AIXFY; clean removes it too, or it would outlive every
+	// clean and the next build would reuse stale intermediates
+	// the user just asked to delete.
+	if scratch := c.fs.BuildScratchDir(); scratch != "" {
+		if err := os.RemoveAll(filepath.Dir(scratch)); err != nil {
+			return fmt.Errorf("could not remove build scratch %s: %w", scratch, err)
+		}
+	}
 	dotAixfy := c.fs.DotAIXFYDir()
 	if _, err := os.Stat(dotAixfy); err != nil {
 		return nil // nothing to clean

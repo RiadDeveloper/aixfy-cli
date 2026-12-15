@@ -1,6 +1,8 @@
 package services
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/paths"
@@ -32,6 +35,9 @@ type FileService struct {
 	// configWarnedOnce keeps ConfigFile's multiple-candidates warning
 	// to one per process: ConfigFile is called on nearly every command.
 	configWarnedOnce bool
+	// scratchPruneOnce bounds the orphaned build-scratch prune
+	// (see buildScratchDir) to once per process.
+	scratchPruneOnce sync.Once
 	// configFileOverride is the --yml value (build/sync/sync build):
 	// when set, ConfigFile returns it instead of searching for
 	// aixfy.yml / aixfy.yaml / AIXFY.yml / AIXFY.yaml. Empty means
@@ -203,7 +209,95 @@ func (fs *FileService) ensureDir(p string) string {
 	return p
 }
 
+// buildScratchDir returns the redirected build-intermediates
+// dir for a project on Android shared storage, or "" when the
+// project keeps its intermediates in .AIXFY/build as always.
+//
+// Why: a project under /storage/emulated/0 (the app's projects
+// folder) sits on the FUSE emulated-storage layer, where every
+// create/write/rename of the thousands of intermediate files a
+// build makes (classes, merged jars, R8/D8 scratch, args
+// files) pays the FUSE tax — the 2026-12-15 phone report's
+// 1.34s merge and 800ms R8 trim are sandbox 0.2s/0.05s work.
+// The intermediates are pure scratch (nothing in the .aix
+// carries their paths; the build lock, last_sync.json and the
+// debug keystore stay in the project's .AIXFY), so they move
+// to the app-private internal storage (AIXFYHomeDir is the
+// app filesDir, /data/...) keyed by a hash of the project
+// path. Bundle re-extraction never touches it (only the tool
+// entries are replaced, like cache/), `aixfy clean` removes
+// it, and orphaned scratch from moved/deleted projects is
+// pruned by age (pruneBuildScratch).
+//
+// AIXFY_BUILD_SCRATCH=0 disables the redirect;
+// AIXFY_BUILD_SCRATCH=1 forces it for any project (desktop
+// testing, or a slow network mount).
+func (fs *FileService) buildScratchDir() string {
+	switch strings.TrimSpace(os.Getenv("AIXFY_BUILD_SCRATCH")) {
+	case "0":
+		return ""
+	case "1":
+		// forced below
+	default:
+		if strings.TrimSpace(os.Getenv("AIXFY_TERMUX_ENV")) != "1" {
+			return ""
+		}
+		cwd := filepath.ToSlash(fs.Cwd)
+		if !strings.HasPrefix(cwd, "/storage/emulated/") &&
+			!strings.HasPrefix(cwd, "/storage/self/primary/") &&
+			!strings.HasPrefix(cwd, "/sdcard/") {
+			return ""
+		}
+		if !strings.HasPrefix(filepath.ToSlash(fs.AIXFYHomeDir), "/data/") {
+			return ""
+		}
+	}
+	if fs.AIXFYHomeDir == "" || !filepath.IsAbs(fs.AIXFYHomeDir) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(fs.Cwd)))
+	return filepath.Join(fs.AIXFYHomeDir, "build-scratch",
+		hex.EncodeToString(sum[:8]), "build")
+}
+
+// BuildScratchDir is buildScratchDir for `aixfy clean`: the
+// redirected intermediates dir, or "" when not redirected.
+func (fs *FileService) BuildScratchDir() string {
+	return fs.buildScratchDir()
+}
+
+// pruneBuildScratch removes sibling scratch dirs untouched for
+// 30+ days (projects moved or deleted from shared storage).
+// Best-effort and once per process: a failure only leaves
+// scratch behind, never fails a build.
+func (fs *FileService) pruneBuildScratch(current string) {
+	fs.scratchPruneOnce.Do(func() {
+		root := filepath.Dir(filepath.Dir(current))
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return
+		}
+		cutoff := time.Now().Add(-30 * 24 * time.Hour)
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			dir := filepath.Join(root, e.Name())
+			if dir == filepath.Dir(current) {
+				continue
+			}
+			if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) {
+				os.RemoveAll(dir)
+			}
+		}
+	})
+}
+
 func (fs *FileService) BuildDir() string {
+	if scratch := fs.buildScratchDir(); scratch != "" {
+		fs.pruneBuildScratch(scratch)
+		return fs.ensureDir(scratch)
+	}
 	return fs.ensureDir(filepath.Join(fs.DotAIXFYDir(), "build"))
 }
 
