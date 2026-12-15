@@ -24,7 +24,7 @@ package commands
 //
 // Scope: only when the javac daemon is NOT enabled (an
 // opt-out). With the daemon enabled (the default) the
-// existing cold-if-not-warm daemon
+// existing serve-through-daemon
 // path is untouched. Any one-shot unavailability — daemon-tools
 // jar missing/unverifiable (old install), helper exit 70 —
 // falls back to the two cold spawns, so the build never fails

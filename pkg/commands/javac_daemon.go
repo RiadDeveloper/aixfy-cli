@@ -209,12 +209,11 @@ func escapeJavaPropertyValue(v string) string {
 }
 
 // tryJavacDaemonCompile attempts one javac pass (pre-pass or
-// processor pass) through the warm daemon (see
+// processor pass) through the daemon (see
 // tryKotlinDaemonCompile for the return contract), under the
-// cold-if-not-warm policy: only an already-warm daemon
-// serves; otherwise the pass runs cold now and the daemon
-// warms in the background, so the processor pass (or the
-// next build) finds it warm. The request's env rides in the
+// serve-through-daemon policy: the prefetch warmup usually
+// has it warm by the processor pass; when it does not, the
+// pass queues behind that warmup or spawns-and-serves. The request's env rides in the
 // args file's .env sidecar (writeJavacEnvSidecar), written
 // before the request so the daemon can never read a stale
 // one from a previous build. label is the phase name ("javac
@@ -236,6 +235,7 @@ func (bc *BuildCommand) tryJavacDaemonCompile(daemonToolsJar string, javaMajor i
 		return false, nil
 	}
 	client := newJavacDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar)
+	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.daemonBackgroundStarter(daemonToolJavac, func() (*compilerDaemonClient, []string, string, bool) {
 		return newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, daemonToolsJar), nil, "", true
 	}))

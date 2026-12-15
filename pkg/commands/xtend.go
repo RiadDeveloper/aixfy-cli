@@ -284,12 +284,9 @@ func aixfyXtendDriverArgs(projectCp []string, srcDirs []string, genDir string, t
 }
 
 // tryXtendDaemonCompile attempts one Xtend compile through the
-// warm daemon (see xtend_daemon.go), under the
-// cold-if-not-warm policy (see tryKotlinDaemonCompile for the
-// return contract, which is the same here): only an
-// already-warm daemon serves; otherwise the compile runs cold
-// now and the daemon warms in the background for the next
-// build.
+// daemon (see xtend_daemon.go), under the
+// serve-through-daemon policy (see tryKotlinDaemonCompile
+// for the return contract, which is the same here).
 func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string) (bool, error) {
 	if !xtendDaemonEnabled(bc.noDaemon) {
 		return false, nil
@@ -301,6 +298,7 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 	}
 	t0 := time.Now()
 	client := newXtendDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, driverJar)
+	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolXtend))
 	if !served {
 		if err != nil {

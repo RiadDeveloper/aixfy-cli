@@ -65,8 +65,8 @@ func writeDaemonState(t *testing.T, c *compilerDaemonClient, port int, fp string
 	}
 }
 
-// Cold-if-not-warm, warm leg: a live warm daemon serves the
-// compile and the background starter is never invoked.
+// Serve-through-daemon, warm leg: a live warm daemon serves
+// the compile and the background starter is never invoked.
 func TestDaemonCompileWarmServes(t *testing.T) {
 	c, _ := testDaemonClient(t)
 	fp, err := c.fingerprint()
@@ -93,11 +93,16 @@ func TestDaemonCompileWarmServes(t *testing.T) {
 	}
 }
 
-// Cold-if-not-warm, not-running leg: no daemon at all means
-// compile cold now and start one in the background — the
-// compile never waits for a daemon spawn + first compile.
-func TestDaemonCompileNotRunningGoesColdAndStartsBackground(t *testing.T) {
-	c, _ := testDaemonClient(t)
+// Serve-through-daemon, not-running leg: no daemon at all
+// means this phase spawns one bounded and serves through it;
+// when the spawn cannot happen (no JVM here), the compile
+// falls back cold with a visible reason and the background
+// starter retries for the next build.
+func TestDaemonCompileNotRunningSpawnsOrFallsBackCold(t *testing.T) {
+	c, dir := testDaemonClient(t)
+	c.javaExe = filepath.Join(dir, "no-such-java")
+	var notices []string
+	c.notice = func(msg string) { notices = append(notices, msg) }
 	starts := 0
 	t0 := time.Now()
 	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
@@ -105,24 +110,29 @@ func TestDaemonCompileNotRunningGoesColdAndStartsBackground(t *testing.T) {
 		t.Fatalf("compile: %v", err)
 	}
 	if served {
-		t.Error("no daemon running must compile cold (served=false)")
+		t.Error("a daemon that cannot spawn must compile cold (served=false)")
 	}
 	if starts != 1 {
 		t.Errorf("background starter invoked %d times, want 1", starts)
 	}
-	if elapsed := time.Since(t0); elapsed > 2*time.Second {
-		t.Errorf("cold decision took %v, want immediate (no daemon wait)", elapsed)
+	if elapsed := time.Since(t0); elapsed > 5*time.Second {
+		t.Errorf("spawn-failure fallback took %v, want fast (no 60s start wait)", elapsed)
+	}
+	if !strings.Contains(c.coldReason, "could not start") {
+		t.Errorf("coldReason = %q, want the spawn failure named", c.coldReason)
+	}
+	if len(notices) != 1 || notices[0] != c.coldReason {
+		t.Errorf("notices = %v, want exactly the cold reason shown to the user", notices)
 	}
 }
 
-// Cold-if-not-warm, warmup-in-flight leg: a daemon that is up
-// but not yet warm (another process's warmup compile is
-// running in it — warmup.lock present, no warm marker) must
-// not receive this compile: queueing behind that warmup in
-// the single-threaded accept loop is exactly the phone stall
-// this policy removes. Compile cold, start in background
-// (the start attaches to the in-flight warmup).
-func TestDaemonCompileWarmupInFlightGoesCold(t *testing.T) {
+// Serve-through-daemon, warmup-in-flight leg: a daemon that
+// is up but not yet warm (another process's warmup compile
+// is running in it — warmup.lock held by a live owner, no
+// warm marker) serves this compile queued behind that one
+// warmup, instead of a cold compile racing the warmup JVM
+// for CPU (the 2026-12-15 phone stall). The user is told.
+func TestDaemonCompileWarmupInFlightQueues(t *testing.T) {
 	c, _ := testDaemonClient(t)
 	fp, err := c.fingerprint()
 	if err != nil {
@@ -131,32 +141,103 @@ func TestDaemonCompileWarmupInFlightGoesCold(t *testing.T) {
 	ln, compiles := countingDaemon(t, 0, "")
 	defer ln.Close()
 	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, false)
-	if err := os.WriteFile(filepath.Join(c.dir(), "warmup.lock"), []byte("1234 token 1700000000\n"), 0644); err != nil {
+	lock := fmt.Sprintf(`{"pid":%d,"token":"t","startedUnixNano":1}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(c.dir(), "warmup.lock"), []byte(lock), 0644); err != nil {
 		t.Fatal(err)
 	}
+	var notices []string
+	c.notice = func(msg string) { notices = append(notices, msg) }
 
 	starts := 0
 	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
-	if served {
-		t.Error("a daemon still warming up must not serve this compile")
+	if !served {
+		t.Error("a daemon still warming up must serve this compile queued behind the warmup")
 	}
-	if starts != 1 {
-		t.Errorf("background starter invoked %d times, want 1", starts)
+	if starts != 0 {
+		t.Errorf("background starter invoked %d times, want 0", starts)
 	}
-	if got := compiles.Load(); got != 0 {
-		t.Errorf("daemon received %d COMPILE requests, want 0 (no queueing behind warmup)", got)
+	if got := compiles.Load(); got != 1 {
+		t.Errorf("daemon received %d COMPILE requests, want 1 (queued, not cold-raced)", got)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "warming up") {
+		t.Errorf("notices = %v, want the queueing explained", notices)
 	}
 }
 
-// Cold-if-not-warm, stale legs: a fingerprint-mismatched
-// daemon (jar/JDK/env changed) and a warm-but-dead daemon
-// both compile cold now with a background restart, instead of
-// the old restart-and-serve-first-compile inline.
-func TestDaemonCompileStaleOrDeadGoesCold(t *testing.T) {
+// Serve-through-daemon, live-not-warm leg: a daemon this
+// build's prefetch just spawned (live, no warmup running,
+// no warm marker) serves the compile as its first, and the
+// served compile marks it warm for the next build.
+func TestDaemonCompileLiveNotWarmServesFirst(t *testing.T) {
 	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, compiles := countingDaemon(t, 0, "")
+	defer ln.Close()
+	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, false)
+	var notices []string
+	c.notice = func(msg string) { notices = append(notices, msg) }
+
+	served, err := c.compile("/tmp/fake.args", func(bool) {
+		t.Error("background starter must not run when the daemon serves")
+	})
+	if err != nil || !served {
+		t.Fatalf("compile = served=%v err=%v, want served", served, err)
+	}
+	if got := compiles.Load(); got != 1 {
+		t.Errorf("daemon received %d COMPILE requests, want 1", got)
+	}
+	if !c.isWarm(&compilerDaemonState{Nonce: "testnonce", Fingerprint: fp}) {
+		t.Error("a served first compile must mark the daemon warm")
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "starting up") {
+		t.Errorf("notices = %v, want the first-run loading explained", notices)
+	}
+}
+
+// Serve-through-daemon, backoff leg: a warmup that just
+// failed backs off — the phase compiles cold with the
+// failure reason visible and no background retry is queued
+// (it would only back off again).
+func TestDaemonCompileWarmupBackoffGoesColdVisibly(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.recordWarmupFailure(fp, fmt.Errorf("warmup compile failed (exit 1)"))
+	var notices []string
+	c.notice = func(msg string) { notices = append(notices, msg) }
+
+	starts := 0
+	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
+	if err != nil || served {
+		t.Errorf("backoff compile = served=%v err=%v, want cold", served, err)
+	}
+	if starts != 0 {
+		t.Errorf("background starter invoked %d times, want 0 during backoff", starts)
+	}
+	if !strings.Contains(c.coldReason, "warmup failed recently") || !strings.Contains(c.coldReason, "exit 1") {
+		t.Errorf("coldReason = %q, want the warmup failure named", c.coldReason)
+	}
+	if len(notices) != 1 {
+		t.Errorf("notices = %v, want the backoff shown to the user", notices)
+	}
+}
+
+// Serve-through-daemon, stale legs: a fingerprint-mismatched
+// daemon (jar/JDK/env changed) and a warm-but-dead daemon
+// are replaced by a bounded spawn; when that spawn cannot
+// happen the compile falls back cold with a background
+// retry, and the stale daemon never receives a request.
+func TestDaemonCompileStaleOrDeadRespawnsOrFallsBack(t *testing.T) {
+	c, dir := testDaemonClient(t)
+	c.javaExe = filepath.Join(dir, "no-such-java")
 	fp, err := c.fingerprint()
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +251,7 @@ func TestDaemonCompileStaleOrDeadGoesCold(t *testing.T) {
 	starts := 0
 	served, err := c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil || served {
-		t.Errorf("stale fingerprint compile = served=%v err=%v, want cold", served, err)
+		t.Errorf("stale fingerprint compile = served=%v err=%v, want cold after failed respawn", served, err)
 	}
 	if starts != 1 {
 		t.Errorf("background starter invoked %d times, want 1", starts)
@@ -181,7 +262,7 @@ func TestDaemonCompileStaleOrDeadGoesCold(t *testing.T) {
 	starts = 0
 	served, err = c.compile("/tmp/fake.args", func(bool) { starts++ })
 	if err != nil || served {
-		t.Errorf("dead daemon compile = served=%v err=%v, want cold", served, err)
+		t.Errorf("dead daemon compile = served=%v err=%v, want cold after failed respawn", served, err)
 	}
 	if starts != 1 {
 		t.Errorf("background starter invoked %d times, want 1", starts)

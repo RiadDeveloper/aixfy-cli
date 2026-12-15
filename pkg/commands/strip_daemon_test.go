@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -9,9 +10,11 @@ import (
 	"time"
 )
 
-// Warm strip service tests: the strip passes ride the R8 daemon
-// only when it is already warm (compileWarmOnly), never start it,
-// and the daemon fingerprint covers the strip class directory.
+// Warm strip service tests: the strip passes ride the live R8
+// daemon (compileWarmOnly) — warm, or just spawned with no
+// warmup in flight — never start it, never queue behind a
+// warmup, and the daemon fingerprint covers the strip class
+// directory.
 
 func TestCompileWarmOnlyWarmServesWithCallerLog(t *testing.T) {
 	c, _ := testR8DaemonClient(t)
@@ -45,7 +48,7 @@ func TestCompileWarmOnlyWarmServesWithCallerLog(t *testing.T) {
 	}
 }
 
-func TestCompileWarmOnlyColdNeverQueues(t *testing.T) {
+func TestCompileWarmOnlyLiveNotWarmServes(t *testing.T) {
 	c, _ := testR8DaemonClient(t)
 	fp, err := c.fingerprint()
 	if err != nil {
@@ -53,16 +56,46 @@ func TestCompileWarmOnlyColdNeverQueues(t *testing.T) {
 	}
 	ln, compiles := countingDaemon(t, 0, "")
 	defer ln.Close()
-	// Running but NOT warm (warmup in flight / never warmed):
-	// the strip must go cold and send no request at all.
+	// Running but NOT warm, no warmup in flight (this build's
+	// prefetch just spawned it): the strip is its first
+	// request instead of a cold JVM spawn, and the shrink
+	// right after finds the JVM up.
 	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, false)
 
 	served, err := c.compileWarmOnly("/tmp/strip.args", time.Minute, nil)
 	if err != nil {
 		t.Fatalf("compileWarmOnly: %v", err)
 	}
+	if !served {
+		t.Error("a live not-warm daemon must serve the strip as its first request")
+	}
+	if got := compiles.Load(); got != 1 {
+		t.Errorf("daemon saw %d requests, want exactly 1", got)
+	}
+}
+
+func TestCompileWarmOnlyWarmupInFlightNeverQueues(t *testing.T) {
+	c, _ := testR8DaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, compiles := countingDaemon(t, 0, "")
+	defer ln.Close()
+	// Not warm AND a warmup shrink is running in it: queueing
+	// the strip behind that warmup loses to the cold spawn.
+	writeDaemonState(t, c, ln.Addr().(*net.TCPAddr).Port, fp, false)
+	lock := fmt.Sprintf(`{"pid":%d,"token":"t","startedUnixNano":1}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(c.dir(), "warmup.lock"), []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	served, err := c.compileWarmOnly("/tmp/strip.args", time.Minute, nil)
+	if err != nil {
+		t.Fatalf("compileWarmOnly: %v", err)
+	}
 	if served {
-		t.Error("a not-warm daemon must not serve the strip")
+		t.Error("a daemon busy warming up must not serve the strip")
 	}
 	if got := compiles.Load(); got != 0 {
 		t.Errorf("strip queued %d requests behind warmup, want 0", got)

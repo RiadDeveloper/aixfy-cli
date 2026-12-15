@@ -115,8 +115,8 @@ type BuildCommand struct {
 	// Kotlin in a fresh JVM, exactly like before the daemon.
 	// Set from the --no-daemon flag.
 	noDaemon bool
-	// daemonStarts dedups background daemon starts (prefetch +
-	// cold-if-not-warm starters) to one per tool per build;
+	// daemonStarts dedups background daemon starts (prefetch
+	// spawns + cold-fallback starters) to one per tool per build;
 	// daemonStartsMu guards it because the starters run on
 	// goroutines. Reset at the top of Run. See
 	// daemon_prefetch.go.
@@ -1646,15 +1646,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
-	// The build will run (not fingerprint-skipped): arrange
-	// background daemon starts for the tools it needs, so no
-	// phase queues behind a warmup or pays a daemon
-	// first-compile inline (cold-if-not-warm — see
-	// daemon_prefetch.go for which tools warm in-process and
-	// which in a detached post-build warmer). After the skip
-	// decision on purpose: a skipped build spawns nothing and
-	// keeps its ~0.1s repeat time. The javac daemon starts
-	// later, in compile(), overlapped with the language compile.
+	// The build will run (not fingerprint-skipped): spawn the
+	// daemon JVMs this build needs (language first, no warmup
+	// compiles) overlapped with the early phases, so each
+	// phase serves through its daemon and leaves it warm —
+	// see daemon_prefetch.go. After the skip decision on
+	// purpose: a skipped build spawns nothing and keeps its
+	// ~0.1s repeat time. The javac daemon starts later, in
+	// compile(), overlapped with the language compile.
 	bc.prefetchDaemons(cfg, pgBuild, r8Build)
 
 	// Clear the staging dir (.AIXFY/build/raw/) before this build
@@ -3528,19 +3527,21 @@ func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, k
 }
 
 // tryKotlinDaemonCompile attempts one Kotlin compile through
-// the warm daemon (see kotlin_daemon.go), under the
-// cold-if-not-warm policy: only an already-warm daemon serves
-// the compile; otherwise the compile runs cold now — never
-// queued behind a warmup, never paying the daemon's
-// first-compile inline — and the daemon starts+warms in the
-// background for the next build (see daemon_prefetch.go). It
-// returns:
+// the daemon (see kotlin_daemon.go), under the
+// serve-through-daemon policy (decideCompile): warm serves,
+// live-but-not-warm serves as its first compile (or queues
+// behind an in-flight warmup), and no daemon means this phase
+// spawns one bounded and serves through it — so the first
+// build of a session leaves every daemon warm instead of
+// racing a post-build warmer on the second. Cold happens
+// only when the daemon cannot serve, with the reason shown
+// in the log (client.notice). It returns:
 //
-//	(false, nil): the daemon is disabled, not warm, or
-//	  unavailable — compile cold, exactly like before the
-//	  daemon. A daemon that timed out warns loudly first so
-//	  the user knows the daemon path did not serve this
-//	  build — the build still completes cold.
+//	(false, nil): the daemon is disabled or could not serve
+//	  — compile cold, exactly like before the daemon. A
+//	  daemon that timed out warns loudly first so the user
+//	  knows the daemon path did not serve this build — the
+//	  build still completes cold.
 //	(true, nil): the daemon compiled cleanly.
 //	(true, err): the daemon answered and the compile failed —
 //	  do NOT retry cold; the compiler's own errors were
@@ -3551,6 +3552,7 @@ func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, 
 	}
 	t0 := time.Now()
 	client := newKotlinDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, aixfycJar)
+	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolKotlin))
 	if !served {
 		if err != nil {

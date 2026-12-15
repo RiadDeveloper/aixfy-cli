@@ -155,10 +155,11 @@ const stripDaemonMarker = "AIXFY-STRIP-1"
 // jar) and the cold spawn runs. A var so tests can lower it.
 var stripDaemonTimeout = 30 * time.Second
 
-// tryStripDaemon attempts one strip pass through the warm R8
+// tryStripDaemon attempts one strip pass through the live R8
 // daemon (see runStripToolWithLog). served=false means "run the
 // cold spawn": daemon disabled (an opt-out such as
-// --no-daemon), not warm, unresolvable jars, or the daemon failed
+// --no-daemon), not running, warming up, unresolvable jars, or
+// the daemon failed
 // to answer — a strip failure inside the daemon is reported by
 // it as a transport error, so the cold spawn reproduces a real
 // failure loudly instead of the daemon masking it. The daemon
@@ -168,7 +169,7 @@ var stripDaemonTimeout = 30 * time.Second
 // output bytes and log lines are identical to the cold spawn;
 // the caller has already hash-verified the ASM jar and the
 // StripDebug classes, and the daemon fingerprint covers both, so
-// a warm daemon can only be running the verified bytecode.
+// a live daemon can only be running the verified bytecode.
 func (bc *BuildCommand) tryStripDaemon(jarPath string, logFn func(string), extraArgs []string) (bool, error) {
 	if !r8DaemonEnabled(bc.noDaemon) {
 		return false, nil
@@ -222,7 +223,7 @@ func (bc *BuildCommand) tryStripDaemon(jarPath string, logFn func(string), extra
 		bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct strip run", err))
 	}
 	if served {
-		bc.lgr.Dbg("strip served by the warm R8 daemon")
+		bc.lgr.Dbg("strip served by the R8 daemon")
 	}
 	return served, err
 }
@@ -260,16 +261,16 @@ func (bc *BuildCommand) runStripToolWithLog(jarPath string, logFn func(string), 
 			if err := bc.verifyStripDebugClasses(classDir); err != nil {
 				return err
 			}
-			// Warm strip service: when the R8 daemon is already
-			// warm (the common edit-loop case — it shrinks this
-			// same jar moments later/earlier), run the strip
-			// inside it instead of cold-spawning a JVM for a
-			// sub-second ASM pass (sandbox KtBasic edit loop:
-			// strip-metadata 0.82s + strip-debug 0.13s cold).
-			// Cold-if-not-warm exactly like the compiles: a cold
-			// or busy-warming daemon is never queued on and never
-			// started just to strip — the spawn below runs, byte-
-			// identical. See tryStripDaemon.
+			// Warm strip service: when the R8 daemon is live
+			// (warm in the edit loop — it shrinks this same jar
+			// moments later/earlier — or just spawned by this
+			// build's prefetch), run the strip inside it instead
+			// of cold-spawning a JVM for a sub-second ASM pass
+			// (sandbox KtBasic edit loop: strip-metadata 0.82s +
+			// strip-debug 0.13s cold). It is never started just
+			// to strip and never queues behind a warmup shrink;
+			// then the spawn below runs, byte-identical. See
+			// tryStripDaemon.
 			if served, err := bc.tryStripDaemon(jarPath, logFn, extraArgs); served {
 				return err
 			}

@@ -131,12 +131,9 @@ func r8DaemonLogPath(fs *services.FileService) string {
 	return compilerDaemonLogPath(r8DaemonTool, fs)
 }
 
-// tryR8DaemonCompile attempts one shrink through the warm
-// daemon (see tryKotlinDaemonCompile for the return contract,
-// which is the same here), under the cold-if-not-warm policy:
-// only an already-warm daemon serves; otherwise the shrink
-// runs cold now and the daemon warms in the background for
-// the next build. argsFile is the r8.args file execR8 wrote
+// tryR8DaemonCompile attempts one shrink through the daemon
+// (see tryKotlinDaemonCompile for the return contract, which
+// is the same here), under the serve-through-daemon policy. argsFile is the r8.args file execR8 wrote
 // (the exact R8 arguments, one per line). A served shrink
 // profiles as "r8 run (daemon)", so the "Where the time went"
 // line shows which path served it; the cold caller skips its
@@ -147,6 +144,7 @@ func (bc *BuildCommand) tryR8DaemonCompile(daemonToolsJar string, r8Jar string, 
 	}
 	t0 := time.Now()
 	client := newR8DaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, r8Jar)
+	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolR8))
 	if !served {
 		if err != nil {

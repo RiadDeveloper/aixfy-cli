@@ -101,12 +101,9 @@ func d8DaemonLogPath(fs *services.FileService) string {
 	return compilerDaemonLogPath(d8DaemonTool, fs)
 }
 
-// tryD8DaemonCompile attempts one dex run through the warm
-// daemon (see tryKotlinDaemonCompile for the return contract,
-// which is the same here), under the cold-if-not-warm policy:
-// only an already-warm daemon serves; otherwise the dex run
-// goes cold now and the daemon warms in the background for
-// the next build. argsFile is the d8.args file the caller
+// tryD8DaemonCompile attempts one dex run through the daemon
+// (see tryKotlinDaemonCompile for the return contract, which
+// is the same here), under the serve-through-daemon policy. argsFile is the d8.args file the caller
 // wrote (the exact D8 arguments, one per line). A served dex
 // run profiles as "dex d8 run (daemon)", so the "Where the
 // time went" line shows which path served it; the cold caller
@@ -118,6 +115,7 @@ func (bc *BuildCommand) tryD8DaemonCompile(daemonToolsJar string, d8Jar string, 
 	}
 	t0 := time.Now()
 	client := newD8DaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, daemonToolsJar, d8Jar)
+	client.notice = bc.lgr.Info
 	served, err := client.compileWithLog(argsFile, bc.detachedDaemonStarter(daemonToolD8), logFn)
 	if !served {
 		if err != nil {
