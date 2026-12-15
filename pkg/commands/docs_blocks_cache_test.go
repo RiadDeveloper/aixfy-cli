@@ -360,14 +360,17 @@ func TestDocsBlocksCacheKeyCoverage(t *testing.T) {
 }
 
 // A fresh project copy (no .AIXFY, no out/) restores the exact
-// outputs from the shared store instead of re-rendering; the
+// outputs from the shared store instead of re-rendering (the
+// no-block-PNG-cache configuration; with the PNG cache on the
+// shared store is no longer packed, see generateDocsAndBlocks);
+// the
 // restored docs carry the size placeholder, stale extras in a
 // pre-existing out/blocks are wiped, and a corrupt shared entry
 // regenerates rather than failing or serving bad bytes.
 func TestDocsBlocksSharedStoreFreshCopyRestore(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
 	shared := filepath.Join(t.TempDir(), "docs-blocks-cache")
-	if err := generateDocsAndBlocks(raw, cwd, shared, filepath.Join(t.TempDir(), "block-png-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, shared, "", true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	wantPNG, err := os.ReadFile(docsBlocksPNG(t, cwd))
@@ -389,7 +392,7 @@ func TestDocsBlocksSharedStoreFreshCopyRestore(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("stale"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw2, cwd2, shared, filepath.Join(t.TempDir(), "block-png-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, shared, "", true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	gotPNG, err := os.ReadFile(docsBlocksPNG(t, cwd2))
@@ -424,7 +427,7 @@ func TestDocsBlocksSharedStoreFreshCopyRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw3, cwd3 := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw3, cwd3, shared, filepath.Join(t.TempDir(), "block-png-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw3, cwd3, shared, "", true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	gotPNG, err = os.ReadFile(docsBlocksPNG(t, cwd3))

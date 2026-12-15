@@ -214,7 +214,15 @@ func generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir string, genD
 			// Backfill the shared store when this project
 			// predates it (or the entry was pruned), so the
 			// next fresh copy restores instead of rendering.
-			if sharedDir != "" {
+			// Skipped when the per-block PNG cache is on: it
+			// lives beside the shared store, so a fresh copy
+			// on this machine regenerates from cached PNGs
+			// about as fast as it would unpack the shared
+			// zip, and packing that zip (read + hash + store
+			// every PNG, 22MB on AdMob) on every metadata
+			// edit bought nothing (speed round 2026-12-16).
+			// Restore of existing entries still runs below.
+			if sharedDir != "" && blockPNGCacheDir == "" {
 				if _, metaPath := docsBlocksSharedPaths(sharedDir, key); !docsBlocksFileExists(metaPath) {
 					storeDocsBlocksShared(sharedDir, cwd, key, m)
 				}
@@ -236,7 +244,7 @@ func generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir string, genD
 	}
 	// Best effort: a manifest/store entry that cannot be
 	// written only costs the next build its skip.
-	if m := storeDocsBlocksManifest(manifestPath, cwd, key, genDocs); m != nil && sharedDir != "" {
+	if m := storeDocsBlocksManifest(manifestPath, cwd, key, genDocs); m != nil && sharedDir != "" && blockPNGCacheDir == "" {
 		storeDocsBlocksShared(sharedDir, cwd, key, m)
 	}
 	return nil
