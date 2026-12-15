@@ -1396,6 +1396,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// The validated entries are reused by copyXmls below, and the
 	// annotation processor embeds the same files (read from
 	// aixfy.yml) in component_build_infos.json.
+	validationsT0 := time.Now()
 	xmlEntries, err := ValidateXmls(bc.fs.Cwd, cfg.Xmls)
 	if err != nil {
 		bc.lgr.Err(err.Error())
@@ -1542,20 +1543,41 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	bc.profile("validations", validationsT0)
 	bc.lgr.Info(fmt.Sprintf("Compiling against Android API %d (%s)", compileSDK, androidJar))
+
+	// The build will run (not fingerprint-skipped, and the cheap
+	// up-front validations passed): spawn the daemon JVMs this
+	// build needs (language first, no warmup compiles) so their
+	// boots overlap the sync check / auto-sync and pre-compile
+	// phases instead of starting after them — on a first build
+	// the sync check alone is 0.2-0.8s of overlap the language
+	// daemon boot used to miss (speed round 2026-12-16). Each
+	// phase then serves through its daemon and leaves it warm —
+	// see daemon_prefetch.go. A daemon whose jar the auto-sync
+	// has not fetched yet simply does not spawn here; its phase
+	// spawns it after the sync, as before. The javac daemon
+	// starts later, in compile(), overlapped with the language
+	// compile.
+	bc.prefetchDaemons(cfg, pgBuild, r8Build)
 
 	// Check if dependencies need sync
 	syncCheckT0 := time.Now()
 	needDevSync := bc.devDepsNeedSync(cfg)
+	bc.profileNested("sync check dev deps", syncCheckT0)
 	var extDeps []resolver.Artifact
 	var needProjectSync bool
+	extDepsT0 := time.Now()
 	extDeps, err = bc.extensionDependencies(cfg, false, true, true)
+	bc.profileNested("sync check extension deps", extDepsT0)
 	if err != nil {
 		bc.lgr.Warn(fmt.Sprintf("Could not list extension dependencies (%v); assuming a sync is needed.", err))
 		needProjectSync = true
 	} else {
 		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
+		needSyncT0 := time.Now()
 		needProjectSync = dc.doProjectDepsNeedSync(cfg, extDeps)
+		bc.profileNested("sync check project deps", needSyncT0)
 	}
 
 	if needDevSync || needProjectSync {
@@ -1671,16 +1693,6 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
-
-	// The build will run (not fingerprint-skipped): spawn the
-	// daemon JVMs this build needs (language first, no warmup
-	// compiles) overlapped with the early phases, so each
-	// phase serves through its daemon and leaves it warm —
-	// see daemon_prefetch.go. After the skip decision on
-	// purpose: a skipped build spawns nothing and keeps its
-	// ~0.1s repeat time. The javac daemon starts later, in
-	// compile(), overlapped with the language compile.
-	bc.prefetchDaemons(cfg, pgBuild, r8Build)
 
 	// Clear the staging dir (.AIXFY/build/raw/) before this build
 	// stages anything into it: every file under it is regenerated
@@ -5410,7 +5422,9 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	// without the snapshot the shipped jar's modules are gutted.
 	// The snapshot is taken after the split-strip above, so the
 	// pre-shrink class list describes exactly what ProGuard sees.
+	snapT0 := time.Now()
 	snap, err := bc.snapshotKotlinBeforeShrink(artJarPath)
+	bc.profileNested("r8 snapshot", snapT0)
 	if err != nil {
 		return err
 	}
@@ -5685,12 +5699,16 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
+	trioT0 := time.Now()
 	libraryJars, err := bc.libraryJarsTrio(cfg, "R8", androidJar)
+	bc.profileNested("r8 library trio", trioT0)
 	if err != nil {
 		return err
 	}
 
+	rulesT0 := time.Now()
 	rules, err := bc.gatherProguardRules(cfg, artJarPath)
+	bc.profileNested("r8 gather rules", rulesT0)
 	if err != nil {
 		return err
 	}
@@ -5778,7 +5796,10 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// and the pre-shrink snapshot above, so it warns exactly like
 	// a full run would.
 	cacheKey := ""
-	if key, err := bc.computeR8CacheKey(artJarPath, rulesBytes, r8Jar, androidJar, libraryJars, bc.r8CacheJDKString()); err != nil {
+	r8KeyT0 := time.Now()
+	r8Key, r8KeyErr := bc.computeR8CacheKey(artJarPath, rulesBytes, r8Jar, androidJar, libraryJars, bc.r8CacheJDKString())
+	bc.profileNested("r8 cache key", r8KeyT0)
+	if key, err := r8Key, r8KeyErr; err != nil {
 		bc.lgr.Dbg(fmt.Sprintf("R8 cache disabled for this build (%v) — running R8", err))
 	} else {
 		cacheKey = key
