@@ -2,8 +2,10 @@ package commands
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -153,18 +155,29 @@ func stripEntryKey(toolID, jdk string, keepMetadata bool, classBytes []byte) str
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// The index is gob, not JSON (speed round 2026-12-16): at
+// ~10k entries the JSON form was 1.6 MB parsed and re-marshalled
+// on every edit build (16-19ms load + most of the 24-46ms store
+// in the sandbox); gob decodes the same maps several times
+// faster, like the trim-refs cache. A pre-gob index.json is
+// read once as a migration fallback and replaced on the next
+// save, so an upgrade does not orphan the cached classes.
 func loadStripEntryIndex(dir string) *stripEntryIndex {
 	idx := &stripEntryIndex{
 		Version:  stripEntryCacheVersion,
 		Entries:  map[string]stripEntryRef{},
 		Segments: map[string]int64{},
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "index.json"))
-	if err != nil {
-		return idx
-	}
 	var loaded stripEntryIndex
-	if json.Unmarshal(raw, &loaded) != nil || loaded.Version != stripEntryCacheVersion {
+	if raw, err := os.ReadFile(filepath.Join(dir, "index.gob")); err == nil {
+		if gob.NewDecoder(bytes.NewReader(raw)).Decode(&loaded) != nil || loaded.Version != stripEntryCacheVersion {
+			return idx
+		}
+	} else if raw, err := os.ReadFile(filepath.Join(dir, "index.json")); err == nil {
+		if json.Unmarshal(raw, &loaded) != nil || loaded.Version != stripEntryCacheVersion {
+			return idx
+		}
+	} else {
 		return idx
 	}
 	if loaded.Entries != nil {
@@ -180,11 +193,17 @@ func saveStripEntryIndex(dir string, idx *stripEntryIndex) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(idx)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(idx); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(dir, "index.json"), raw, 0644)
+	if err := writeFileAtomic(filepath.Join(dir, "index.gob"), buf.Bytes(), 0644); err != nil {
+		return err
+	}
+	// The gob index supersedes the pre-gob JSON one; remove it
+	// so a later corrupt-gob load cannot resurrect stale refs.
+	_ = os.Remove(filepath.Join(dir, "index.json"))
+	return nil
 }
 
 // stripJarEntry is one entry of the jar being stripped.
@@ -252,6 +271,7 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 	// Inflate every entry in parallel (zip.File reads are
 	// ReaderAt-based, so concurrent Open is safe); ~5,000
 	// classes serially is pure waiting on a multi-core phone.
+	stripT0 := time.Now()
 	readErrs := make([]error, len(entries))
 	parallelCacheWork(len(entries), func(i int) {
 		e := entries[i]
@@ -281,7 +301,11 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 	// parallel, segment files loaded in parallel, slice
 	// verification in parallel — results consumed in entry
 	// order, so the assembled jar is unchanged.
+	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: inflate %s", time.Since(stripT0).Round(time.Millisecond)))
+	stripT0 = time.Now()
 	idx := loadStripEntryIndex(dir)
+	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: index load %s", time.Since(stripT0).Round(time.Millisecond)))
+	stripT0 = time.Now()
 	var classes []*stripJarEntry
 	for _, e := range entries {
 		if e.isClass {
@@ -327,7 +351,7 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		if fmt.Sprintf("%x", sha256.Sum256(out)) != ref.SHA256 {
 			return
 		}
-		e.out = append([]byte(nil), out...)
+		e.out = out // slice of the loaded segment; kept alive by the segments map
 		e.dropped = ref.Dropped
 		e.warn = ref.Warn
 		hit[i] = true
@@ -341,6 +365,8 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		}
 	}
 
+	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: keys+segments+verify %s", time.Since(stripT0).Round(time.Millisecond)))
+	stripT0 = time.Now()
 	// Mostly-miss (first build on this install, a tool/JDK
 	// change): a subset jar would be the whole jar plus
 	// assembly overhead, so run the tool on the jar itself —
@@ -358,6 +384,8 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		}
 	}
 
+	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: subset strip %s", time.Since(stripT0).Round(time.Millisecond)))
+	stripT0 = time.Now()
 	// Precompute assembly CRCs in parallel; the write itself
 	// stays sequential (one zip stream, original order).
 	parallelCacheWork(len(entries), func(i int) {
@@ -369,9 +397,20 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		e.crc = crc32.ChecksumIEEE(data)
 	})
 
-	// Assemble the output jar in the original entry order.
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	// Assemble the output jar in the original entry order,
+	// streamed to a temp file next to the jar and renamed into
+	// place: buffering a ~13 MB AdMob jar in memory first cost
+	// two full copies (buffer growth + writeFileAtomic) on
+	// every edit.
+	tmpJar, err := os.CreateTemp(filepath.Dir(jarPath), ".aixfy-strip-*")
+	if err != nil {
+		return nil, false
+	}
+	tmpJarName := tmpJar.Name()
+	defer os.Remove(tmpJarName)
+	defer tmpJar.Close() // error paths; the success path closes explicitly first
+	bw := bufio.NewWriterSize(tmpJar, 256<<10)
+	zw := zip.NewWriter(bw)
 	dropped := 0
 	var lines []string
 	for _, e := range entries {
@@ -407,14 +446,30 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 		}
 	}
 	if err := zw.Close(); err != nil {
+		tmpJar.Close()
 		return nil, false
 	}
-	outBytes := buf.Bytes()
-	if err := writeFileAtomic(jarPath, outBytes, 0644); err != nil {
+	if err := bw.Flush(); err != nil {
+		tmpJar.Close()
+		return nil, false
+	}
+	outInfo, err := tmpJar.Stat()
+	if err != nil {
+		tmpJar.Close()
+		return nil, false
+	}
+	outSize := outInfo.Size()
+	if err := tmpJar.Close(); err != nil {
+		return nil, false
+	}
+	_ = os.Chmod(tmpJarName, 0644)
+	if err := os.Rename(tmpJarName, jarPath); err != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Strip entry cache: could not install the assembled jar (%v) — running the strip tool", err))
 		return nil, false
 	}
 
+	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: assemble+install %s", time.Since(stripT0).Round(time.Millisecond)))
+	stripT0 = time.Now()
 	// Persist the freshly stripped misses (best-effort: a
 	// failed store only costs the next build a subset strip).
 	if len(misses) > 0 {
@@ -422,10 +477,11 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 	}
 
 	if keepMetadata {
-		lines = append(lines, fmt.Sprintf("kotlin.Metadata kept (kotlin-reflect present): %d -> %d bytes", beforeBytes, len(outBytes)))
+		lines = append(lines, fmt.Sprintf("kotlin.Metadata kept (kotlin-reflect present): %d -> %d bytes", beforeBytes, outSize))
 	} else {
-		lines = append(lines, fmt.Sprintf("Dropped kotlin.Metadata from %d classes: %d -> %d bytes", dropped, beforeBytes, len(outBytes)))
+		lines = append(lines, fmt.Sprintf("Dropped kotlin.Metadata from %d classes: %d -> %d bytes", dropped, beforeBytes, outSize))
 	}
+	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: store misses %s", time.Since(stripT0).Round(time.Millisecond)))
 	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache: %d class entries, %d reused, %d stripped", len(usedKeys), len(usedKeys)-len(misses), len(misses)))
 	return lines, true
 }
