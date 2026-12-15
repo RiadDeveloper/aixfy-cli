@@ -2044,6 +2044,10 @@ public class EditorActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
+        // Ask for the project's daemons explicitly on the
+        // Build path too (deduped inside DaemonPrewarm; starts
+        // pause while the build runs and warm for the next).
+        DaemonPrewarm.warmForProject(this, projectDir);
         AixfyBuildService.start(this, projectDir.getName());
         TerminalActivity.start(this, projectDir, new String[]{"build"});
     }

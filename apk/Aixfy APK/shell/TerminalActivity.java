@@ -376,16 +376,23 @@ public class TerminalActivity extends Activity {
 
         setContentView(root);
 
-        // A terminal opened by hand for a project is a project
-        // open that can build: warm its needed daemons in
-        // parallel (language-aware, background, deduped — see
-        // DaemonPrewarm / PrewarmPlan). With an initial command
-        // (the editor's Build button) the build itself is about
-        // to run and prewarm starts would only contend with it;
-        // they pause while it runs and warm for the next build.
-        if (initialArgs == null || initialArgs.length == 0) {
-            DaemonPrewarm.warmForProject(this, workDir);
+        // A terminal opened for a project is a project open
+        // that can build: warm its needed daemons in parallel
+        // (language-aware, background, deduped — see
+        // DaemonPrewarm / PrewarmPlan). This includes the
+        // editor Build button path (initialArgs = build): the
+        // build flag goes on FIRST so queued prewarm starts
+        // pause while this build runs and fire when it ends,
+        // warming whatever the build itself did not already
+        // leave warm for the next build — instead of this path
+        // never asking for a warm-up at all (2026-12-15 phone
+        // report: every build cold).
+        String initialCommand = initialArgs == null ? null
+                : CliBridge.commandWord(initialArgs);
+        if ("build".equals(initialCommand) || "check".equals(initialCommand)) {
+            DaemonPrewarm.setTerminalBuildRunning(true);
         }
+        DaemonPrewarm.warmForProject(this, workDir);
 
         terminalView.setOnCommandListener(new TerminalView.OnCommandListener() {
             @Override
@@ -433,6 +440,13 @@ public class TerminalActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Back in the terminal after a long absence the
+        // daemons may have idle-exited or been killed while
+        // the app was away; re-warm this project's needed set
+        // (deduped inside DaemonPrewarm), like the editor.
+        if (workDir != null) {
+            DaemonPrewarm.warmForProject(this, workDir);
+        }
         AppSettings.recreateIfThemeChanged(this, themeAtCreate);
     }
 

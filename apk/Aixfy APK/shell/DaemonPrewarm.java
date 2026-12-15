@@ -30,13 +30,17 @@ import java.util.Set;
  *
  * <p>The CLI side already owns the daemons: {@code aixfy
  * <tool>-daemon start} is idempotent (already warm is a ~0.1s
- * no-op), a build uses a daemon only when it is already warm and
- * compiles cold otherwise (never queueing behind a warmup), any
- * daemon failure falls back to a cold spawn, and every daemon
- * exits by itself after 600s idle (25-compile / 30-minute caps
- * too). This class is only the app-side lifecycle wiring for that
- * contract. Which daemons a project needs is decided by
- * {@link PrewarmPlan} (language-aware, mirroring the CLI).</p>
+ * no-op), a build serves through its daemons whenever they
+ * are physically usable (warm, live-but-starting, queued
+ * behind an in-flight warmup, or spawned bounded by the
+ * phase itself) and compiles cold only when a daemon cannot
+ * serve, with the reason in the build log. Every daemon
+ * exits by itself after 1800s idle (50-compile / 2-hour caps
+ * too). This class is only the app-side lifecycle wiring for
+ * that contract: warming ahead of the build so the first
+ * phase is warm instead of merely daemon-served. Which
+ * daemons a project needs is decided by {@link PrewarmPlan}
+ * (language-aware, mirroring the CLI).</p>
  *
  * <ul>
  *   <li>App launch / return to foreground: a minimal set warms
@@ -70,8 +74,11 @@ import java.util.Set;
  *       scheduling priority, and the old single MIN_PRIORITY
  *       worker starved every daemon it spawned.</li>
  *   <li>Build pause: while a build runs, no NEW prewarm start
- *       launches (it would contend with the build's cold
- *       compiles); queued starts fire when the build ends.
+ *       launches (it would contend with the build's phases,
+ *       which spawn-and-serve through the daemons themselves);
+ *       queued starts fire when the build ends. The pause is
+ *       capped ({@link #BUILD_PAUSE_CAP_MS}) so a stuck build
+ *       signal can never strand the queue for the session.
  *       Already-running warmups are never cancelled for a build
  *       — destroying the start CLI process does not reliably
  *       stop the daemon JVM behind it, and the CLI's own locks
@@ -84,13 +91,15 @@ import java.util.Set;
  *       stopped while finishing" (the user backed out of the
  *       home screen). Backgrounding — Home, recents, a
  *       permission or folder-picker trip — stops nothing;
- *       returning to the foreground re-warms only daemons whose
- *       last warm-up is older than {@link #REWARM_WINDOW_MS},
- *       so brief trips away cost no CLI spawns and a long
- *       absence (past the daemons' idle exit) still comes back
- *       warm. A swipe-away from recents or a process kill runs
+ *       returning to the foreground re-warms daemons whose
+ *       last warm-up is older than {@link #REWARM_WINDOW_MS}
+ *       — short, because a daemon can die while the app is
+ *       away (idle exit, LMK/phantom kill) and the app cannot
+ *       see that without asking; the start is idempotent, so
+ *       re-asking costs a ~0.1s no-op when it is still warm.
+ *       A swipe-away from recents or a process kill runs
  *       no callback at all: the detached daemon JVMs then live
- *       on until their 600s idle exit, which is the backstop
+ *       on until their 1800s idle exit, which is the backstop
  *       for exactly that case.
  *       {@link ComponentCallbacks2#TRIM_MEMORY_COMPLETE} (the
  *       system is about to kill background processes for RAM)
@@ -121,10 +130,15 @@ final class DaemonPrewarm {
     /**
      * How long a completed warm-up counts as fresh. A trigger
      * inside this window spawns nothing for that daemon; past
-     * it, start runs again (idempotent, and the daemon may have
-     * idle-exited at 600s while the app was away).
+     * it, start runs again. Deliberately short (90s, was 5m):
+     * the window is only burst dedupe, not a liveness claim —
+     * a daemon warmed 4 minutes ago may since have been
+     * killed by the system (LMK/phantom) or idle-exited, and
+     * trusting the timestamp skipped the restart that would
+     * have made the next build warm. Re-asking is cheap: the
+     * CLI start on a warm daemon is a ~0.1s no-op.
      */
-    private static final long REWARM_WINDOW_MS = 5 * 60 * 1000L;
+    private static final long REWARM_WINDOW_MS = 90 * 1000L;
 
     /**
      * Hard cap on one {@code <tool>-daemon start} CLI run. The
@@ -150,11 +164,17 @@ final class DaemonPrewarm {
     private static final int POOL_SIZE = 5;
 
     /**
-     * Delay between spawns inside one batch. Enough to spread
-     * the fork/class-loading spike, far too short to serialise
-     * warmups (the slowest, Kotlin, takes ~14s in the sandbox).
+     * Delay between spawns inside one batch. The batch order
+     * is language-first (PrewarmPlan), and the stagger gives
+     * that language warmup a real head start before the
+     * javac/R8/D8 warmups start competing for the phone's
+     * cores — at 400ms all four were effectively simultaneous
+     * and the language daemon, the one the first phase waits
+     * on, finished last. Still far too short to serialise
+     * warmups (the slowest, Kotlin, takes ~14s in the sandbox,
+     * far longer on the phone).
      */
-    private static final long STAGGER_MS = 400L;
+    private static final long STAGGER_MS = 1200L;
 
     /**
      * A project planned this recently is not re-scanned (editor
@@ -169,7 +189,7 @@ final class DaemonPrewarm {
      * long (a stuck service, a killed terminal), queued starts
      * run anyway instead of starving for the whole session.
      */
-    private static final long BUILD_PAUSE_CAP_MS = 15 * 60 * 1000L;
+    private static final long BUILD_PAUSE_CAP_MS = 5 * 60 * 1000L;
 
     /**
      * How long a typed terminal build holds the build flag
