@@ -251,7 +251,7 @@ func TestGatherProguardRulesKeepsStdlibClassesReferencedByReflect(t *testing.T) 
 	})
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc.refOnlyJars = []string{reflectJar}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestGatherProguardRulesKeepsStdlibClassesReferencedByReflect(t *testing.T) 
 
 	// Negative: no reflect jar, no stdlib keeps at all.
 	bc2 := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestGatherProguardRulesKeepMembersWhenReflectPresent(t *testing.T) {
 	reflectJar := makeTestClassJar(t, "kotlin/reflect/jvm/internal/ReflectionFactory.class")
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc.refOnlyJars = []string{reflectJar}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -391,7 +391,7 @@ func TestGatherProguardRulesSerializableWithoutReflect(t *testing.T) {
 		"com/example/Plain.class": minimalClassWithMetadata(t, "", false),
 	})
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

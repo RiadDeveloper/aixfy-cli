@@ -5382,7 +5382,7 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
-	rules, err := bc.gatherProguardRules(cfg, artJarPath)
+	rules, err := bc.gatherProguardRules(cfg, artJarPath, libraryJars)
 	if err != nil {
 		return err
 	}
@@ -5715,7 +5715,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	}
 
 	rulesT0 := time.Now()
-	rules, err := bc.gatherProguardRules(cfg, artJarPath)
+	rules, err := bc.gatherProguardRules(cfg, artJarPath, libraryJars)
 	bc.profileNested("r8 gather rules", rulesT0)
 	if err != nil {
 		return err
@@ -6407,28 +6407,51 @@ func jarReferencedKotlinClasses(jarPath string) ([]string, error) {
 		return nil, err
 	}
 	defer zr.Close()
-	seen := make(map[string]bool)
-	for _, f := range zr.File {
+	// Parallel inflate + constant-pool walk with a "kotlin/"
+	// substring pre-filter (speed round 2026-12-16): the serial
+	// scan inflated every class of the reflect jar on every
+	// shrinker build. A class with no "kotlin/" bytes cannot
+	// carry a CONSTANT_Class reference under kotlin/.
+	perEntry := make([][]string, len(zr.File))
+	readErrs := make([]error, len(zr.File))
+	parallelCacheWork(len(zr.File), func(i int) {
+		f := zr.File[i]
 		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".class") {
-			continue
+			return
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, err
+			readErrs[i] = err
+			return
 		}
 		data, err := io.ReadAll(rc)
 		rc.Close()
 		if err != nil {
-			return nil, err
+			readErrs[i] = err
+			return
+		}
+		if !bytes.Contains(data, []byte("kotlin/")) {
+			return
 		}
 		cp, ok := parseClassConstantPool(data)
 		if !ok {
-			continue
+			return
 		}
 		for classIdx := range cp.classes {
 			if name := cp.className(classIdx); strings.HasPrefix(name, "kotlin/") {
-				seen[name] = true
+				perEntry[i] = append(perEntry[i], name)
 			}
+		}
+	})
+	for _, err := range readErrs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	seen := make(map[string]bool)
+	for _, names := range perEntry {
+		for _, name := range names {
+			seen[name] = true
 		}
 	}
 	out := make([]string, 0, len(seen))
@@ -6462,34 +6485,7 @@ func (bc *BuildCommand) kotlinReflectPresent(artJarPath string) bool {
 // the annotation — the shrinker then treats it like any other
 // class, as today — and an unreadable jar is an error.
 func kotlinMetadataClasses(jarPath string) ([]string, error) {
-	zr, err := zip.OpenReader(jarPath)
-	if err != nil {
-		return nil, err
-	}
-	defer zr.Close()
-	var classes []string
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".class") {
-			continue
-		}
-		if f.Name == "kotlin/Metadata.class" {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			return nil, err
-		}
-		if classHasKotlinMetadata(data) {
-			classes = append(classes, strings.TrimSuffix(f.Name, ".class"))
-		}
-	}
-	sort.Strings(classes)
-	return classes, nil
+	return kotlinAnnotatedClasses(jarPath, "Lkotlin/Metadata;", classHasKotlinMetadata)
 }
 
 // kotlinSerializableClasses returns the internal names (sorted)
@@ -6499,37 +6495,64 @@ func kotlinMetadataClasses(jarPath string) ([]string, error) {
 // unreadable jar is an error — the same contract as
 // kotlinMetadataClasses.
 func kotlinSerializableClasses(jarPath string) ([]string, error) {
-	return kotlinAnnotatedClasses(jarPath, classHasSerializable)
+	return kotlinAnnotatedClasses(jarPath, "Lkotlinx/serialization/Serializable;", classHasSerializable)
 }
 
 // kotlinAnnotatedClasses returns the internal names (sorted) of
 // the classes in a jar for which check reports true on the class
 // bytes. kotlin/Metadata itself is excluded: the annotation type
 // is already fully kept by the -keep class kotlin.Metadata rule.
-func kotlinAnnotatedClasses(jarPath string, check func([]byte) bool) ([]string, error) {
+func kotlinAnnotatedClasses(jarPath string, marker string, check func([]byte) bool) ([]string, error) {
 	zr, err := zip.OpenReader(jarPath)
 	if err != nil {
 		return nil, err
 	}
 	defer zr.Close()
-	var classes []string
-	for _, f := range zr.File {
+	// Parallel inflate with a descriptor substring pre-filter
+	// (speed round 2026-12-16): gatherProguardRules runs the
+	// @Serializable scan over the whole merged jar on every
+	// shrinker build — 2,728 classes / 161ms on XtendTest,
+	// ~5k classes on AdMob — although almost no class carries
+	// the annotation. A class whose bytes never contain the
+	// descriptor cannot carry it as a class-level annotation
+	// (the Utf8 entry would spell it out), so the constant-pool
+	// parse only runs for the rare candidate. Results are
+	// collected in entry order and sorted, exactly as the
+	// serial scan returned them.
+	found := make([]bool, len(zr.File))
+	readErrs := make([]error, len(zr.File))
+	parallelCacheWork(len(zr.File), func(i int) {
+		f := zr.File[i]
 		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".class") {
-			continue
+			return
 		}
 		if f.Name == "kotlin/Metadata.class" {
-			continue
+			return
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, err
+			readErrs[i] = err
+			return
 		}
 		data, err := io.ReadAll(rc)
 		rc.Close()
 		if err != nil {
+			readErrs[i] = err
+			return
+		}
+		if !bytes.Contains(data, []byte(marker)) {
+			return
+		}
+		found[i] = check(data)
+	})
+	for _, err := range readErrs {
+		if err != nil {
 			return nil, err
 		}
-		if check(data) {
+	}
+	var classes []string
+	for i, f := range zr.File {
+		if found[i] {
 			classes = append(classes, strings.TrimSuffix(f.Name, ".class"))
 		}
 	}
@@ -9500,7 +9523,37 @@ func (bc *BuildCommand) getManifestClasses() ([]string, error) {
 // dependencies cannot be listed: a resolver failure used to leave
 // AAR proguard.txt rules out of the build, which only surfaced later
 // as a confusing shrinker error.
-func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath string) ([]string, error) {
+// serializableTypePresent reports whether the
+// kotlinx.serialization.Serializable annotation type is present
+// in the merged jar or any library jar (entry names only, via
+// the cached jar scans). Any doubt — an unreadable jar — answers
+// true, so the @Serializable scan runs exactly as before.
+func (bc *BuildCommand) serializableTypePresent(artJarPath string, libraryJars []string) bool {
+	const entry = "kotlinx/serialization/Serializable.class"
+	if classes, err := bc.jarClasses(artJarPath); err == nil {
+		for _, cls := range classes {
+			if cls == entry {
+				return true
+			}
+		}
+	} else {
+		return true
+	}
+	for _, jar := range libraryJars {
+		classes, err := bc.jarClasses(jar)
+		if err != nil {
+			return true
+		}
+		for _, cls := range classes {
+			if cls == entry {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath string, libraryJars []string) ([]string, error) {
 	var rules []string
 	rules = append(rules, "# Default rules provided by AIXFY")
 	rules = append(rules, "-keep class * extends com.google.appinventor.components.runtime.AndroidNonvisibleComponent {")
@@ -9753,7 +9806,20 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 	// (kotlinx-serialization-core's lookup is plain Java
 	// reflection, never @Metadata). Classes already covered
 	// by the reflect rules above are not repeated.
-	if artJarPath != "" {
+	// The @Serializable scan inflates every merged class; skip
+	// it when the annotation type exists nowhere it could have
+	// been compiled against — neither merged nor on the library
+	// classpath (speed round 2026-12-16). A class can only carry
+	// @Serializable if the type was on its compile classpath,
+	// which is exactly the merged jars plus these library jars;
+	// with the type absent from both, the scan could only ever
+	// return empty. A nil library list (unit tests) means
+	// unknown: scan as before.
+	serializableScan := artJarPath != ""
+	if serializableScan && libraryJars != nil && !bc.serializableTypePresent(artJarPath, libraryJars) {
+		serializableScan = false
+	}
+	if serializableScan {
 		if serializable, err := kotlinSerializableClasses(artJarPath); err != nil {
 			bc.lgr.Warn(fmt.Sprintf("Could not scan %s for @Serializable classes — the shrinker may rename them and drop their @Metadata even though the strip exempts them: %v", artJarPath, err))
 		} else if len(serializable) > 0 {

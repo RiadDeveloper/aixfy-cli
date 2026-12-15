@@ -396,7 +396,7 @@ func TestGatherProguardRulesKeepsUmpAndAdsIdentifier(t *testing.T) {
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	cfg := &config.Config{CollectRules: false}
-	rules, err := bc.gatherProguardRules(cfg, "")
+	rules, err := bc.gatherProguardRules(cfg, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -435,7 +435,7 @@ func TestGatherProguardRulesUnreadableLocalRulesFails(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(fs.SrcDir(), "proguard-rules.pro"), 0755); err != nil {
 		t.Fatalf("mkdir proguard-rules.pro dir: %v", err)
 	}
-	if _, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, ""); err == nil {
+	if _, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil); err == nil {
 		t.Fatalf("gatherProguardRules with an unreadable src/proguard-rules.pro should fail, got nil error")
 	}
 }
@@ -455,7 +455,7 @@ func TestGatherProguardRulesLocalRulesIncluded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.SrcDir(), "proguard-rules.pro"), []byte("-keep class com.example.KeepMe { *; }\n"), 0644); err != nil {
 		t.Fatalf("write proguard-rules.pro: %v", err)
 	}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestGatherProguardRulesDontwarnErrorProne(t *testing.T) {
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	cfg := &config.Config{CollectRules: false}
-	rules, err := bc.gatherProguardRules(cfg, "")
+	rules, err := bc.gatherProguardRules(cfg, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -536,7 +536,7 @@ func TestGatherProguardRulesKeepsKotlinMetadataWhenReflectShipsWhole(t *testing.
 	reflectJar := makeTestClassJar(t, "kotlin/reflect/jvm/internal/ReflectionFactory.class")
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc.refOnlyJars = []string{reflectJar}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -554,7 +554,7 @@ func TestGatherProguardRulesKeepsKotlinMetadataWhenReflectShipsWhole(t *testing.
 	plainJar := makeTestClassJar(t, "com/example/Plain.class")
 	bc2 := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc2.refOnlyJars = []string{plainJar}
-	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -613,7 +613,7 @@ func TestGetManifestClassesFallbackToSrcManifest(t *testing.T) {
 	}
 	// And the keep rules actually carry them: this is the rule set
 	// ProGuard/R8 runs with.
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

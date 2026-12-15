@@ -401,7 +401,7 @@ func TestGatherProguardRulesRewritesLocalRules(t *testing.T) {
 		t.Fatalf("pipe: %v", err)
 	}
 	os.Stdout = w
-	rules, gatherErr := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	rules, gatherErr := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
 	w.Close()
 	os.Stdout = oldStdout
 	if gatherErr != nil {
@@ -454,7 +454,7 @@ func TestGatherProguardRulesWarnsTypoWithoutRelocation(t *testing.T) {
 	var rules []string
 	out := captureStdout(t, func() {
 		var err error
-		rules, err = bc.gatherProguardRules(&config.Config{CollectRules: false}, artJar)
+		rules, err = bc.gatherProguardRules(&config.Config{CollectRules: false}, artJar, nil)
 		if err != nil {
 			t.Fatalf("gatherProguardRules: %v", err)
 		}
@@ -487,7 +487,7 @@ func TestGatherProguardRulesNoRelocationPassthrough(t *testing.T) {
 		t.Fatalf("write local rules: %v", err)
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

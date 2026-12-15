@@ -38,7 +38,7 @@ func TestGatherProguardRulesSerializableKeepsAnnotationType(t *testing.T) {
 		"com/example/Dto.class": minimalAnnotatedClass(t, []string{"Lkotlinx/serialization/Serializable;", "Lkotlin/Metadata;"}, nil, nil),
 	})
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestGatherProguardRulesSerializableKeepsAnnotationType(t *testing.T) {
 	writeDupTestJar(t, plainJar, map[string][]byte{
 		"com/example/Plain.class": minimalClassWithMetadata(t, "", false),
 	})
-	rules2, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, plainJar)
+	rules2, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, plainJar, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestGatherProguardRulesReflectKeepsOnlyProgramJarClasses(t *testing.T) {
 	})
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc.refOnlyJars = []string{reflectJar}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

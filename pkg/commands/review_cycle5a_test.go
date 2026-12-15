@@ -172,7 +172,7 @@ func TestGatherProguardRulesKeepKotlinMetadataWhenReflectPresent(t *testing.T) {
 	reflectJar := makeTestClassJar(t, "kotlin/reflect/jvm/internal/ReflectionFactory.class")
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc.refOnlyJars = []string{reflectJar}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestGatherProguardRulesKeepKotlinMetadataWhenReflectPresent(t *testing.T) {
 	// Negative: the same merged jar, no reflect anywhere, must
 	// get no keep/keepnames rule at all.
 	bc2 := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
+	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, jarPath, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestGatherProguardRulesKeepKotlinMetadataWhenReflectPresent(t *testing.T) {
 	})
 	bc3 := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc3.refOnlyJars = []string{reflectJar}
-	rules3, err := bc3.gatherProguardRules(&config.Config{CollectRules: false}, plainJar)
+	rules3, err := bc3.gatherProguardRules(&config.Config{CollectRules: false}, plainJar, nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

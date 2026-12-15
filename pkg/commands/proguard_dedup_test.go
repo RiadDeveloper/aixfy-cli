@@ -230,7 +230,7 @@ func TestGatherProguardRulesNoDeadKawaDefault(t *testing.T) {
 		t.Fatalf("NewFileService: %v", err)
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
