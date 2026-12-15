@@ -6143,7 +6143,9 @@ type libraryTrioResult struct {
 // so the second asker reuses the first asker's files. Callers
 // get a copy: ProGuard appends android.jar to its list.
 func (bc *BuildCommand) libraryJarsTrio(cfg *config.Config, what, androidJar string) ([]string, error) {
+	trioT0 := time.Now()
 	libraryJars, err := bc.providedLibraryJars(cfg, what)
+	bc.profileNested("trio provided jars", trioT0)
 	if err != nil {
 		return nil, err
 	}
@@ -6154,9 +6156,15 @@ func (bc *BuildCommand) libraryJarsTrio(cfg *config.Config, what, androidJar str
 	if r, ok := bc.libraryTrioMemo[key]; ok {
 		return append([]string(nil), r.jars...), r.err
 	}
+	trioT0 = time.Now()
 	jars := bc.deduplicateClasspathJars(libraryJars)
+	bc.profileNested("trio dedup", trioT0)
+	trioT0 = time.Now()
 	jars = bc.filterJarsAgainstLibJar(jars, androidJar)
+	bc.profileNested("trio android filter", trioT0)
+	trioT0 = time.Now()
 	jars, err = bc.trimOverlappingClasspathJars(jars, bc.fs.BuildFilesDir())
+	bc.profileNested("trio overlap trim", trioT0)
 	bc.libraryTrioMemo[key] = libraryTrioResult{jars: jars, err: err}
 	return append([]string(nil), jars...), err
 }
@@ -9011,6 +9019,12 @@ type jarClassScan struct {
 	size    int64
 	mtime   int64 // UnixNano
 	classes []string
+	// sigList holds one signature per class, aligned with
+	// classes; sigs is the name-keyed form built lazily by
+	// sig() — most jars never need a signature lookup, and
+	// building 26k-entry maps for the whole classpath on
+	// cache load was a visible slice of the dedup scan.
+	sigList []classSig
 	sigs    map[string]classSig
 	// fresh marks an entry validated or scanned in this
 	// build: jarScan serves it without re-statting the jar
@@ -9087,11 +9101,11 @@ func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 		return jarClassScan{}, err
 	}
 	defer r.Close()
-	scan := jarClassScan{sigs: make(map[string]classSig)}
+	scan := jarClassScan{}
 	for _, f := range r.File {
 		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
 			scan.classes = append(scan.classes, f.Name)
-			scan.sigs[f.Name] = classSig{crc: f.CRC32, size: f.UncompressedSize64}
+			scan.sigList = append(scan.sigList, classSig{crc: f.CRC32, size: f.UncompressedSize64})
 		}
 	}
 	if info, err := os.Stat(path); err == nil {
@@ -9131,6 +9145,29 @@ func (bc *BuildCommand) jarClasses(path string) ([]string, error) {
 	return scan.classes, nil
 }
 
+// jarScanSig returns cls's signature in the jar at path,
+// building the name-keyed sig map on first use and caching it
+// back into the per-build scan cache so repeat lookups for the
+// same jar stay map hits.
+func (bc *BuildCommand) jarScanSig(path string, scan jarClassScan, cls string) (classSig, bool) {
+	if scan.sigs == nil {
+		scan.sigs = make(map[string]classSig, len(scan.classes))
+		for i, name := range scan.classes {
+			if i < len(scan.sigList) {
+				scan.sigs[name] = scan.sigList[i]
+			}
+		}
+		if bc.jarClassCache != nil {
+			if e, ok := bc.jarClassCache[path]; ok && e.size == scan.size && e.mtime == scan.mtime {
+				e.sigs = scan.sigs
+				bc.jarClassCache[path] = e
+			}
+		}
+	}
+	sig, ok := scan.sigs[cls]
+	return sig, ok
+}
+
 // classSigDiffer reports whether cls has different bytes in jars
 // a and b, by central-directory signature (see classSig). A
 // same-path pair never differs; an unreadable side is treated as
@@ -9147,8 +9184,8 @@ func (bc *BuildCommand) classSigDiffer(a, b, cls string) bool {
 	if errB != nil {
 		return false
 	}
-	sigA, okA := sa.sigs[cls]
-	sigB, okB := sb.sigs[cls]
+	sigA, okA := bc.jarScanSig(a, sa, cls)
+	sigB, okB := bc.jarScanSig(b, sb, cls)
 	return okA && okB && sigA != sigB
 }
 

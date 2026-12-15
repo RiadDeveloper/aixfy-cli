@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"bytes"
+	"encoding/gob"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -19,7 +21,7 @@ import (
 // comment claimed is stale, from before hashing went lazy — so
 // the cache persists across builds in the same shared cache dir
 // as the fingerprint cache (S8): <install>/cache/
-// jarscan-cache.json. The phone pays the same listing ~3-4x, so
+// jarscan-cache.gob. The phone pays the same listing ~3-4x, so
 // the saving there is ~1s per build.
 //
 // Validation is the same documented hole as the fingerprint
@@ -35,6 +37,18 @@ import (
 // jarScanCacheFile is the persistent cache location. Empty when
 // the file service cannot resolve one (tests, other commands).
 func jarScanCacheFile(fs *services.FileService) string {
+	if fs == nil {
+		return ""
+	}
+	return filepath.Join(buildstate.SharedCacheDir(fs), "jarscan-cache.gob")
+}
+
+// jarScanCacheFileJSON is the pre-gob cache location, read once
+// as a migration fallback (speed round 2026-12-16: the JSON
+// form had grown to ~3 MB and its parse sat inside the first
+// jarScan of every build). The next save writes gob and removes
+// the JSON file.
+func jarScanCacheFileJSON(fs *services.FileService) string {
 	if fs == nil {
 		return ""
 	}
@@ -71,26 +85,32 @@ func loadJarScanCache(fs *services.FileService) map[string]jarClassScan {
 	if path == "" {
 		return nil
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
 	var wire map[string]jarScanCacheEntry
-	if err := json.Unmarshal(raw, &wire); err != nil {
+	if raw, err := os.ReadFile(path); err == nil {
+		if gob.NewDecoder(bytes.NewReader(raw)).Decode(&wire) != nil {
+			return nil
+		}
+	} else if jsonPath := jarScanCacheFileJSON(fs); jsonPath != "" {
+		raw, err := os.ReadFile(jsonPath)
+		if err != nil || json.Unmarshal(raw, &wire) != nil {
+			return nil
+		}
+	} else {
 		return nil
 	}
+	// No stat-prune here: loaded entries are not fresh, so
+	// jarScan validates size+mtime at first use anyway —
+	// statting every cached jar on load (up to the 1000-entry
+	// cap) was pure overhead in the dedup phase. Stale entries
+	// for deleted jars are dropped on save.
 	out := make(map[string]jarClassScan, len(wire))
 	for jarPath, e := range wire {
-		info, err := os.Stat(jarPath)
-		if err != nil || info.Size() != e.Size || info.ModTime().UnixNano() != e.Mtime {
-			continue
-		}
 		if len(e.Sigs) != len(e.Classes) {
 			continue
 		}
-		scan := jarClassScan{size: e.Size, mtime: e.Mtime, classes: e.Classes, sigs: make(map[string]classSig, len(e.Classes))}
-		for i, name := range e.Classes {
-			scan.sigs[name] = classSig{crc: uint32(e.Sigs[i][0]), size: e.Sigs[i][1]}
+		scan := jarClassScan{size: e.Size, mtime: e.Mtime, classes: e.Classes, sigList: make([]classSig, len(e.Classes))}
+		for i := range e.Classes {
+			scan.sigList[i] = classSig{crc: uint32(e.Sigs[i][0]), size: e.Sigs[i][1]}
 		}
 		out[jarPath] = scan
 	}
@@ -121,16 +141,19 @@ func saveJarScanCache(fs *services.FileService, cache map[string]jarClassScan) {
 	for _, jarPath := range paths {
 		scan := cache[jarPath]
 		e := jarScanCacheEntry{Size: scan.size, Mtime: scan.mtime, Classes: scan.classes, Sigs: make([][2]uint64, len(scan.classes))}
-		for i, name := range scan.classes {
-			sig := scan.sigs[name]
-			e.Sigs[i] = [2]uint64{uint64(sig.crc), sig.size}
+		for i := range scan.classes {
+			if i < len(scan.sigList) {
+				sig := scan.sigList[i]
+				e.Sigs[i] = [2]uint64{uint64(sig.crc), sig.size}
+			}
 		}
 		wire[jarPath] = e
 	}
-	raw, err := json.Marshal(wire)
-	if err != nil {
+	var buf bytes.Buffer
+	if gob.NewEncoder(&buf).Encode(wire) != nil {
 		return
 	}
+	raw := buf.Bytes()
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return
 	}
@@ -138,5 +161,10 @@ func saveJarScanCache(fs *services.FileService, cache map[string]jarClassScan) {
 	if err := os.WriteFile(tmp, raw, 0644); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, path)
+	if os.Rename(tmp, path) == nil {
+		// Gob supersedes the pre-gob JSON cache.
+		if jsonPath := jarScanCacheFileJSON(fs); jsonPath != "" {
+			_ = os.Remove(jsonPath)
+		}
+	}
 }

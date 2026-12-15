@@ -1967,9 +1967,9 @@ func TestJarScanCacheRoundTrip(t *testing.T) {
 			size:    info.Size(),
 			mtime:   info.ModTime().UnixNano(),
 			classes: []string{"com/example/Foo.class", "com/example/Bar.class"},
-			sigs: map[string]classSig{
-				"com/example/Foo.class": {crc: 0x12345678, size: 100},
-				"com/example/Bar.class": {crc: 0x9abcdef0, size: 200},
+			sigList: []classSig{
+				{crc: 0x12345678, size: 100},
+				{crc: 0x9abcdef0, size: 200},
 			},
 		},
 	}
@@ -1982,18 +1982,21 @@ func TestJarScanCacheRoundTrip(t *testing.T) {
 	if len(got.classes) != 2 || got.classes[0] != "com/example/Foo.class" || got.classes[1] != "com/example/Bar.class" {
 		t.Fatalf("round trip classes = %v, want [Foo Bar]", got.classes)
 	}
-	if sig, ok := got.sigs["com/example/Foo.class"]; !ok || sig.crc != 0x12345678 || sig.size != 100 {
+	bc := &BuildCommand{}
+	if sig, ok := bc.jarScanSig(jarPath, got, "com/example/Foo.class"); !ok || sig.crc != 0x12345678 || sig.size != 100 {
 		t.Fatalf("round trip Foo sig = %+v, want {crc 0x12345678 size 100}", sig)
 	}
-	// A changed jar (different size) is pruned on load.
+	// Load does not stat-prune (speed round 2026-12-16): a
+	// changed jar's entry loads but jarScan revalidates
+	// size+mtime at first use and rescans.
 	if err := os.WriteFile(jarPath, []byte("not a jar anymore, different size"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if loaded := loadJarScanCache(fs); len(loaded) != 0 {
-		t.Fatalf("changed jar still cached: %v", loaded)
+	if loaded := loadJarScanCache(fs); len(loaded) != 1 {
+		t.Fatalf("load must not stat-prune, got %d entries", len(loaded))
 	}
 	// A corrupt file starts empty, never errors.
-	if err := os.WriteFile(jarScanCacheFile(fs), []byte("{not json"), 0644); err != nil {
+	if err := os.WriteFile(jarScanCacheFile(fs), []byte("{not gob"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if loaded := loadJarScanCache(fs); len(loaded) != 0 {
