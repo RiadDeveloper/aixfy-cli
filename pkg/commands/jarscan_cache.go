@@ -42,13 +42,20 @@ func jarScanCacheFile(fs *services.FileService) string {
 }
 
 // jarScanCacheEntry is one jar's listing on disk. Signatures are
-// [crc32, uncompressed size] pairs: classSig's fields are
-// unexported, so they cannot ride encoding/json directly.
+// [crc32, uncompressed size] pairs aligned by index with
+// Classes: classSig's fields are unexported, so they cannot
+// ride encoding/json directly. The aligned-array form (instead
+// of a name-keyed map) stores every class name once, not twice
+// — the cache file was 2.6 MB of mostly duplicated names, and
+// parsing it sat inside the first jarScan of every build (the
+// "dex dedup scan" phase, 171-285ms sandbox on a no-shrinker
+// build). An old-format file fails to parse into this shape and
+// simply starts empty: one rescan, then the new format saves.
 type jarScanCacheEntry struct {
-	Size    int64                `json:"size"`
-	Mtime   int64                `json:"mtime"`
-	Classes []string             `json:"classes"`
-	Sigs    map[string][2]uint64 `json:"sigs"`
+	Size    int64       `json:"size"`
+	Mtime   int64       `json:"mtime"`
+	Classes []string    `json:"classes"`
+	Sigs    [][2]uint64 `json:"sigs"`
 }
 
 // maxJarScanCacheEntries bounds the file: the install tree plus
@@ -78,9 +85,12 @@ func loadJarScanCache(fs *services.FileService) map[string]jarClassScan {
 		if err != nil || info.Size() != e.Size || info.ModTime().UnixNano() != e.Mtime {
 			continue
 		}
-		scan := jarClassScan{size: e.Size, mtime: e.Mtime, classes: e.Classes, sigs: make(map[string]classSig, len(e.Sigs))}
-		for name, sig := range e.Sigs {
-			scan.sigs[name] = classSig{crc: uint32(sig[0]), size: sig[1]}
+		if len(e.Sigs) != len(e.Classes) {
+			continue
+		}
+		scan := jarClassScan{size: e.Size, mtime: e.Mtime, classes: e.Classes, sigs: make(map[string]classSig, len(e.Classes))}
+		for i, name := range e.Classes {
+			scan.sigs[name] = classSig{crc: uint32(e.Sigs[i][0]), size: e.Sigs[i][1]}
 		}
 		out[jarPath] = scan
 	}
@@ -110,9 +120,10 @@ func saveJarScanCache(fs *services.FileService, cache map[string]jarClassScan) {
 	wire := make(map[string]jarScanCacheEntry, len(paths))
 	for _, jarPath := range paths {
 		scan := cache[jarPath]
-		e := jarScanCacheEntry{Size: scan.size, Mtime: scan.mtime, Classes: scan.classes, Sigs: make(map[string][2]uint64, len(scan.sigs))}
-		for name, sig := range scan.sigs {
-			e.Sigs[name] = [2]uint64{uint64(sig.crc), sig.size}
+		e := jarScanCacheEntry{Size: scan.size, Mtime: scan.mtime, Classes: scan.classes, Sigs: make([][2]uint64, len(scan.classes))}
+		for i, name := range scan.classes {
+			sig := scan.sigs[name]
+			e.Sigs[i] = [2]uint64{uint64(sig.crc), sig.size}
 		}
 		wire[jarPath] = e
 	}

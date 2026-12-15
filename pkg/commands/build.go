@@ -269,6 +269,11 @@ type BuildCommand struct {
 	// listing: Run saves the persistent cache only then, so a
 	// repeat build with no new jars pays no save at all.
 	jarScanCacheDirty bool
+	// buildDirAbs caches filepath.Abs(BuildDir) for jarScan's
+	// fresh-entry check, which runs per duplicate class in the
+	// dedup trio: recomputing two Abs calls there cost more
+	// than the lookup it guarded.
+	buildDirAbs string
 	// javaMajorVersion caches the `java -version` probe (see
 	// getJavaMajorVersionE): the probe spawns a whole JVM, and a
 	// Kotlin build asks for the major twice (kotlinc, desugarer)
@@ -1073,6 +1078,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// pays no save at all.
 	bc.jarClassCache = nil
 	bc.jarScanCacheLoaded = false
+	bc.buildDirAbs = ""
 	bc.jarScanCacheDirty = false
 	defer func() {
 		if bc.jarScanCacheDirty {
@@ -8940,12 +8946,33 @@ func pathUnderDir(path, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// underBuildDir is pathUnderDir(path, BuildDir) with the build
+// dir's absolute form cached on the command and a string-prefix
+// fast path for the absolute jar paths the trio passes: the
+// fresh-entry check in jarScan runs once per duplicate class
+// (thousands per build), and two filepath.Abs calls each time
+// cost more than the cache lookup being guarded. A relative
+// path, or any doubt, falls back to pathUnderDir exactly.
+func (bc *BuildCommand) underBuildDir(path string) bool {
+	if bc.buildDirAbs == "" {
+		abs, err := filepath.Abs(bc.fs.BuildDir())
+		if err != nil {
+			return pathUnderDir(path, bc.fs.BuildDir())
+		}
+		bc.buildDirAbs = abs
+	}
+	if filepath.IsAbs(path) {
+		return strings.HasPrefix(path, bc.buildDirAbs+string(filepath.Separator))
+	}
+	return pathUnderDir(path, bc.fs.BuildDir())
+}
+
 func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 	if !bc.jarScanCacheLoaded {
 		bc.jarScanCacheLoaded = true
 		bc.jarClassCache = loadJarScanCache(bc.fs)
 	}
-	if e, ok := bc.jarClassCache[path]; ok && e.fresh && bc.fs != nil && !pathUnderDir(path, bc.fs.BuildDir()) {
+	if e, ok := bc.jarClassCache[path]; ok && e.fresh && bc.fs != nil && !bc.underBuildDir(path) {
 		return e, nil
 	}
 	if info, err := os.Stat(path); err == nil {
