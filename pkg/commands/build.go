@@ -4446,11 +4446,15 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// already packed with the old value, but a Java project's own
 	// classes never carry Kotlin metadata, and a Kotlin project
 	// already had keepKotlin set — nothing is lost there.
-	if !bc.keepKotlin && bc.kotlinInDeps(allDepJars) {
+	mergeScanT0 := time.Now()
+	kotlinInDeps := !bc.keepKotlin && bc.kotlinInDeps(allDepJars)
+	bc.profileNested("merge kotlin scan", mergeScanT0)
+	if kotlinInDeps {
 		bc.keepKotlin = true
 		bc.lgr.Info("Kotlin code found in dependencies — keeping Kotlin metadata (@Metadata, .kotlin_module) through R8/ProGuard")
 	}
 
+	mergeEntriesT0 := time.Now()
 	if len(requiredJars) > 0 {
 		bc.lgr.Info("Merging dependencies into a single JAR...")
 
@@ -4560,6 +4564,10 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			}
 			depZr.Close()
 		}
+	}
+
+	if len(requiredJars) > 0 {
+		bc.profileNested("merge entries", mergeEntriesT0)
 	}
 
 	// 3. Kotlin stdlib fallback + gate (F1). A Kotlin project whose
@@ -6176,7 +6184,10 @@ func (bc *BuildCommand) kotlinRefScan(jarPaths []string) (string, string, bool) 
 	if r, ok := bc.kotlinRefMemo[key]; ok {
 		return r.refClass, r.refJar, r.found
 	}
-	refClass, refJar, found := mergedJarsRefKotlin(jarPaths)
+	// The shared per-jar content cache (kotlin_ref_cache.go)
+	// makes repeat builds skip the inflate-every-class scan
+	// entirely; order semantics match the serial scan.
+	refClass, refJar, found := bc.mergedJarsRefKotlinCached(jarPaths)
 	bc.kotlinRefMemo[key] = kotlinRefResult{refClass: refClass, refJar: refJar, found: found}
 	return refClass, refJar, found
 }
