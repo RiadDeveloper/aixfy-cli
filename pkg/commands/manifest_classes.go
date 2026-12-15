@@ -523,6 +523,35 @@ func (bc *BuildCommand) declaredManifestClasses() (map[string][]string, error) {
 // the extension's own code declares — its own manifest or its
 // @Uses* annotations — or one whose provenance cannot be
 // determined, fails the build as before.
+// shippedAarClassNames lists a shipped AAR's classes, preferring
+// the extracted classes.jar through the cached jar scan (speed
+// round 2026-12-16): aarClassNames decompresses the whole
+// classes.jar out of the AAR on every build, and on AdMob-scale
+// builds the manifest check walks shipped AAR after shipped AAR
+// until every declared class is found. The extracted copy is
+// the same bytes the resolver unpacked, and jarScan revalidates
+// it by size+mtime before serving the cached listing. Any
+// doubt — no extraction, an unreadable extracted jar, or an
+// empty listing (a dex-carrying classes.jar the entry listing
+// cannot see) — falls back to reading the AAR itself, with its
+// original error semantics.
+func (bc *BuildCommand) shippedAarClassNames(art resolver.Artifact) (map[string]bool, error) {
+	if dir := bc.extractedAarDir(art); dir != "" {
+		if entries, err := bc.jarClasses(filepath.Join(dir, "classes.jar")); err == nil && len(entries) > 0 {
+			names := make(map[string]bool, len(entries))
+			for _, entry := range entries {
+				if name, ok := classNameFromZipEntry(entry); ok {
+					names[name] = true
+				}
+			}
+			if len(names) > 0 {
+				return names, nil
+			}
+		}
+	}
+	return aarClassNames(art.ArtifactFile)
+}
+
 func (bc *BuildCommand) validateManifestClasses(cfg *config.Config, artJarPath string) error {
 	declared, err := bc.declaredManifestClasses()
 	if err != nil {
@@ -574,7 +603,7 @@ func (bc *BuildCommand) validateManifestClasses(cfg *config.Config, artJarPath s
 		if !stillMissing() {
 			break
 		}
-		names, err := aarClassNames(art.ArtifactFile)
+		names, err := bc.shippedAarClassNames(art)
 		if err != nil {
 			return fmt.Errorf("cannot read shipped AAR %q while checking manifest classes: %v", art.ArtifactFile, err)
 		}
