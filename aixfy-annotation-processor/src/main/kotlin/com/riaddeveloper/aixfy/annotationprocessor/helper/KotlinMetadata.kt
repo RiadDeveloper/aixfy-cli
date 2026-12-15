@@ -10,6 +10,7 @@ package com.riaddeveloper.aixfy.annotationprocessor.helper
 import com.riaddeveloper.aixfy.annotationprocessor.util.bn
 import kotlinx.metadata.KmAnnotation
 import kotlinx.metadata.KmAnnotationArgument
+import kotlinx.metadata.KmClass
 import kotlinx.metadata.KmExtensionType
 import kotlinx.metadata.KmType
 import kotlinx.metadata.KmTypeExtensionVisitor
@@ -87,6 +88,15 @@ internal object KotlinMetadata {
 
     private val cache = mutableMapOf<String, String?>()
 
+    // Parsed KmClass per binary name (null = no kotlin.Metadata, the
+    // common case for Java/Xtend components). Without this, every
+    // block method of a component re-read its class bytes and
+    // re-parsed the whole metadata payload — JFR on AdMob showed
+    // this parse as the processor's top leaf frame. The processor
+    // instance (and its classloader) is fresh per compile, so the
+    // cache can never serve a previous build's class.
+    private val classCache = mutableMapOf<String, KmClass?>()
+
     // The @Options enum's binary name (dots, $ for nested) for a
     // getter method element, or null when the compiled class carries
     // no such annotation in its kotlin.Metadata.
@@ -100,13 +110,21 @@ internal object KotlinMetadata {
         return result
     }
 
+    private fun loadKmClass(binaryName: String): KmClass? {
+        if (classCache.containsKey(binaryName)) return classCache[binaryName]
+        val result = runCatching {
+            val path = binaryName.replace('.', '/') + ".class"
+            val bytes = Hldr.cl.getResourceAsStream(path)?.use { it.readBytes() } ?: return@runCatching null
+            val payload = metadataPayload(bytes) ?: return@runCatching null
+            val km = KotlinClassMetadata.readLenient(metadataProxy(payload)) ?: return@runCatching null
+            (km as? KotlinClassMetadata.Class)?.kmClass
+        }.getOrNull()
+        classCache[binaryName] = result
+        return result
+    }
+
     private fun readOptionsEnum(binaryName: String, methodName: String): String? {
-        val path = binaryName.replace('.', '/') + ".class"
-        val bytes = Hldr.cl.getResourceAsStream(path)?.use { it.readBytes() } ?: return null
-        val payload = metadataPayload(bytes) ?: return null
-        val md = metadataProxy(payload)
-        val km = runCatching { KotlinClassMetadata.readLenient(md) }.getOrNull() ?: return null
-        val kmClass = (km as? KotlinClassMetadata.Class)?.kmClass ?: return null
+        val kmClass = loadKmClass(binaryName) ?: return null
         // Fun shape: a KmFunction with this name.
         for (fn in kmClass.functions) {
             if (fn.name == methodName) return optionsFromType(fn.returnType)
