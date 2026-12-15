@@ -662,6 +662,16 @@ type FingerprintOptions struct {
 	// shared memo must never outlive its build, or a changed
 	// remote license would stop invalidating the skip.
 	Memo *FingerprintMemo
+	// GradleLauncherUnused, when true, tells the fingerprint the
+	// Gradle resolver cannot run in this build (a non-Gradle
+	// resolver, Android, no remote roots, or only bundled
+	// roots — resolved by the build, which owns the sync
+	// routing), so the 140 MB launcher jar is not hashed: it
+	// cannot change the output of a build that never executes
+	// it. False (the zero value) hashes it whenever the
+	// resolver is gradle/empty, exactly as before, so a caller
+	// that does not compute the routing keeps the old shape.
+	GradleLauncherUnused bool
 }
 
 // FingerprintMemo carries the per-build constants
@@ -1145,11 +1155,17 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// jars only when that language can compile (see below). A
 	// gate change is a fingerprint-shape change: the first build
 	// after this upgrade rebuilds once, then skips normally.
+	// The single tool jars below are collected as hash jobs and
+	// hashed in parallel, then written in the exact order the
+	// old serial code wrote them — the fingerprint bytes are
+	// unchanged, only the cold-cache wall clock moves (the
+	// gated jars are 21-140 MB each; serial SHA-256 of the set
+	// was most of a fresh install's 1.3-2.0s fingerprint).
+	type toolHashJob struct{ label, path string }
+	var toolJobs []toolHashJob
 	hashToolJar := func(jar string) {
 		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
-			if _, sha, err := fc.hashFile(path); err == nil {
-				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)
-			}
+			toolJobs = append(toolJobs, toolHashJob{jar, path})
 		}
 	}
 	for _, jar := range []string{"aixfy-processor.jar", "aixfy-relocator.jar", "jetifier.jar", "asm-9.11.1.jar"} {
@@ -1170,8 +1186,12 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// runs. A --maven build — and Android, whose default resolver
 	// is maven — never touches the 140 MB jar, so hashing it
 	// there is pure cold-build cost. An empty resolver hashes
-	// conservatively: the desktop default is gradle.
-	if cfg == nil || cfg.Resolver == "gradle" || cfg.Resolver == "" {
+	// conservatively: the desktop default is gradle. The build
+	// additionally sets GradleLauncherUnused when the sync
+	// routing cannot reach Gradle at all (no remote roots, or
+	// only bundled roots resolving offline) — the default
+	// new-project shape on every OS.
+	if !opts.GradleLauncherUnused && (cfg == nil || cfg.Resolver == "gradle" || cfg.Resolver == "") {
 		hashToolJar(services.GradleLauncherJar)
 	}
 	// The precompiled tool classes (tools/deannotate/,
@@ -1200,9 +1220,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 					if e.IsDir() || !strings.HasSuffix(e.Name(), ".class") {
 						continue
 					}
-					if _, sha, err := fc.hashFile(filepath.Join(dirPath, e.Name())); err == nil {
-						fmt.Fprintf(h, "tool:%s/%s:%s\n", dir, e.Name(), sha)
-					}
+					toolJobs = append(toolJobs, toolHashJob{dir + "/" + e.Name(), filepath.Join(dirPath, e.Name())})
 				}
 			}
 		}
@@ -1214,13 +1232,9 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// translation misses. A tools/d8.jar lookup alone used to be
 	// here, which resolved to nothing on a new-layout install.
 	if path, err := fs.ResolveFilePath("optimizers", "r8", "d8.jar"); err == nil {
-		if _, sha, err := fc.hashFile(path); err == nil {
-			fmt.Fprintf(h, "tool:d8.jar:%s\n", sha)
-		}
+		toolJobs = append(toolJobs, toolHashJob{"d8.jar", path})
 	} else if path, err := fs.ResolveFilePath("tools", "d8.jar"); err == nil {
-		if _, sha, err := fc.hashFile(path); err == nil {
-			fmt.Fprintf(h, "tool:d8.jar:%s\n", sha)
-		}
+		toolJobs = append(toolJobs, toolHashJob{"d8.jar", path})
 	}
 	// The Kotlin compiler (AixfyC driver jar) is a tool jar too: a
 	// compiler update changes the compiled classes. Try the
@@ -1236,9 +1250,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	if kotlinMayRun(cfg, fs) {
 		for _, name := range []string{"kotlin-compiler-" + services.KotlinEngineVersion + ".jar", "kotlin-compiler.jar"} {
 			if path, err := fs.ResolveFilePath("compilers", "kotlin-compiler", name); err == nil {
-				if _, sha, err := fc.hashFile(path); err == nil {
-					fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
-				}
+				toolJobs = append(toolJobs, toolHashJob{name, path})
 				break
 			}
 		}
@@ -1252,10 +1264,26 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	if cfg == nil || cfg.Xtend {
 		for _, name := range []string{"aixfy-xtend-compiler-" + services.XtendVersion + ".jar", "aixfy-xtend-compiler.jar"} {
 			if path, err := fs.ResolveFilePath("compilers", "xtend-compiler", name); err == nil {
-				if _, sha, err := fc.hashFile(path); err == nil {
-					fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
-				}
+				toolJobs = append(toolJobs, toolHashJob{name, path})
 				break
+			}
+		}
+	}
+	// Flush the collected single-jar jobs: hashed in parallel,
+	// written in collection order (the old serial order), an
+	// unreadable jar skipped exactly as before.
+	{
+		paths := make([]string, len(toolJobs))
+		for i, job := range toolJobs {
+			paths[i] = job.path
+		}
+		results := hashFilesParallel(paths, func(path string) (string, error) {
+			_, sha, err := fc.hashFile(path)
+			return sha, err
+		})
+		for i, job := range toolJobs {
+			if results[i].err == nil {
+				fmt.Fprintf(h, "tool:%s:%s\n", job.label, results[i].sha)
 			}
 		}
 	}
