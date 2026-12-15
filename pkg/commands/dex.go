@@ -407,6 +407,15 @@ func dexJarClassNames(data []byte) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return dexJarClassNamesFromReader(z)
+}
+
+// dexJarClassNamesFromReader is dexJarClassNames over an opened
+// zip: a jar on disk lists through its central directory alone
+// (zip.OpenReader) instead of being read whole into memory
+// first — the merged jar is megabytes, and only a .dex entry
+// ever needs its bytes decompressed.
+func dexJarClassNamesFromReader(z *zip.Reader) (map[string]bool, error) {
 	classes := make(map[string]bool)
 	for _, f := range z.File {
 		if f.FileInfo().IsDir() {

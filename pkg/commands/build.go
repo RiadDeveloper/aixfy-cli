@@ -780,8 +780,8 @@ func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasse
 	// arrived must not be swallowed from a later step.
 	bc.expectPgDuplicateURL = false
 	afterClasses := -1
-	if set, err := jarClassNameSet(artJarPath); err == nil {
-		afterClasses = len(set)
+	if count, err := jarClassCount(artJarPath); err == nil {
+		afterClasses = count
 	}
 	afterSize := int64(-1)
 	if st, err := os.Stat(artJarPath); err == nil {
@@ -813,13 +813,27 @@ func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasse
 	}
 }
 
-// jarClassCount returns the number of .class entries in a jar.
+// jarClassCount returns the number of .class entries in a jar,
+// counted off the central directory. It used to build the full
+// class-name set just to take its length — the count feeds only
+// the shrinker summary line, before and after every shrink, so
+// the map of thousands of names was pure waste. A jar holding a
+// duplicate .class entry (the merge and the shrinkers never
+// produce one) counts it twice in that summary line; nothing
+// else reads the number.
 func jarClassCount(jarPath string) (int, error) {
-	set, err := jarClassNameSet(jarPath)
+	zr, err := zip.OpenReader(jarPath)
 	if err != nil {
 		return 0, err
 	}
-	return len(set), nil
+	defer zr.Close()
+	count := 0
+	for _, f := range zr.File {
+		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
+			count++
+		}
+	}
+	return count, nil
 }
 
 // stripLogLevelPrefix removes one leading level prefix — "Info: ",
@@ -2146,7 +2160,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// before packaging, instead of warning and leaving the guard
 	// silently skipped while the build reports success. An absent
 	// default (no previous .aix at all) still only skips the guard.
+	snapshotT0 := time.Now()
 	prevComps, prevAixPath, prevErr := bc.snapshotPreviousComponents()
+	bc.profile("version guard snapshot", snapshotT0)
 	if prevErr != nil && bc.againstAix != "" {
 		if derr := docsJob.join(); derr != nil {
 			bc.lgr.Warn(fmt.Sprintf("docs/block images also failed: %v", derr))
@@ -2204,24 +2220,29 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Warn(w)
 	}
 
-	// Version-bump guard: warn loudly when blocks changed since
-	// the previous .aix without a @DesignerComponent version bump,
-	// so old projects do not silently miss the new blocks. Warning
-	// only, never a failure — see version_guard.go.
-	bc.runVersionGuard(prevComps, prevAixPath, prevErr)
-
-	// Empty-description warnings: list every block and component
-	// in this build with no description, in one collected warning
-	// block. Warning only, never a failure — see
-	// description_warnings.go.
-	bc.runDescriptionWarnings()
-
-	// Permission audit: compare the Android API calls in the
-	// extension's own source against the declared @UsesPermissions
-	// (and manifest) permissions, in one collected warning block
-	// per direction (missing, then unused). Warning only, never a
-	// failure — see permission_audit.go.
-	bc.runPermissionAudit()
+	// The three post-build warning checks — version-bump guard
+	// (blocks changed since the previous .aix without a
+	// @DesignerComponent version bump; version_guard.go),
+	// empty-description warnings (description_warnings.go) and
+	// the permission audit (Android API calls vs declared
+	// @UsesPermissions; permission_audit.go) — are warning-only
+	// and read only finished build outputs and sources, so they
+	// run overlapped with the post-build fingerprint + record
+	// write below instead of serially in front of it (158ms
+	// sandbox on AdMob: components.json parsed twice, build
+	// infos and every source re-read). They touch no shared
+	// build state — the logger is mutex-guarded and records the
+	// warnings for the recap under its lock — and the job is
+	// joined before the final line, so no warning can print
+	// after the banner or outlive Run.
+	postChecksDone := make(chan time.Duration, 1)
+	go func() {
+		t0 := time.Now()
+		bc.runVersionGuard(prevComps, prevAixPath, prevErr)
+		bc.runDescriptionWarnings()
+		bc.runPermissionAudit()
+		postChecksDone <- time.Since(t0)
+	}()
 
 	// Record this build so the next one can be incremental and the
 	// version-bump check can compare against it. Best-effort: a
@@ -2295,6 +2316,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		_ = buildstate.WriteLastBuild(bc.fs, lastBuild)
 	}
 
+	bc.profileDur("post-build warnings (parallel)", <-postChecksDone)
 	bc.logFinalLine(true)
 	return 0
 }

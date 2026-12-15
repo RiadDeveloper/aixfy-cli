@@ -107,11 +107,12 @@ func zipClassNames(z *zip.Reader) map[string]bool {
 // carries — the same empty answer the .aix path used to give
 // before it went dex-aware.
 func listJarClasses(jarPath string) (map[string]bool, error) {
-	data, err := os.ReadFile(jarPath)
+	zr, err := zip.OpenReader(jarPath)
 	if err != nil {
 		return nil, err
 	}
-	return dexJarClassNames(data)
+	defer zr.Close()
+	return dexJarClassNamesFromReader(&zr.Reader)
 }
 
 // jarBytesClassNames is listJarClasses for jar bytes already in
@@ -544,12 +545,35 @@ func (bc *BuildCommand) validateManifestClasses(cfg *config.Config, artJarPath s
 	if err := addJar(artJarPath, "the merged AndroidRuntime.jar"); err != nil {
 		return err
 	}
+	// The whole-shipped jars are consulted only while some
+	// declared class is still unfound: listing a shipped AAR
+	// decompresses its whole classes.jar, and on the happy path
+	// the merged jar already holds every declared class, so
+	// that decompression (the bulk of this check on AdMob-scale
+	// builds) bought nothing. An unreadable shipped jar still
+	// fails the build whenever the check actually needs it; a
+	// jar the check never needed is validated by the merge and
+	// packaging steps that ship it, exactly as before.
+	stillMissing := func() bool {
+		for class := range declared {
+			if !classes[class] {
+				return true
+			}
+		}
+		return false
+	}
 	for _, art := range bc.sharedJarArts {
+		if !stillMissing() {
+			break
+		}
 		if err := addJar(art.ArtifactFile, "shared dependency "+art.Coordinate); err != nil {
 			return err
 		}
 	}
 	for _, art := range bc.shippedAarArts {
+		if !stillMissing() {
+			break
+		}
 		names, err := aarClassNames(art.ArtifactFile)
 		if err != nil {
 			return fmt.Errorf("cannot read shipped AAR %q while checking manifest classes: %v", art.ArtifactFile, err)
@@ -558,11 +582,6 @@ func (bc *BuildCommand) validateManifestClasses(cfg *config.Config, artJarPath s
 			classes[name] = true
 		}
 	}
-	sorted := make([]string, 0, len(classes))
-	for name := range classes {
-		sorted = append(sorted, name)
-	}
-	sort.Strings(sorted)
 
 	missing := make([]string, 0)
 	for class := range declared {
@@ -574,6 +593,15 @@ func (bc *BuildCommand) validateManifestClasses(cfg *config.Config, artJarPath s
 		return nil
 	}
 	sort.Strings(missing)
+	// The sorted class list feeds only the "did you mean"
+	// suggestions below, so it is built only once something is
+	// actually missing — sorting tens of thousands of names on
+	// every happy-path build was pure waste.
+	sorted := make([]string, 0, len(classes))
+	for name := range classes {
+		sorted = append(sorted, name)
+	}
+	sort.Strings(sorted)
 
 	// Split the missing classes by provenance. "Own" is every
 	// class the extension's own code declares: its own
