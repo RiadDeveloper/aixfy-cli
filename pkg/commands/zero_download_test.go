@@ -13,31 +13,45 @@ import (
 	"aixfy/pkg/utils"
 )
 
-// Zero-download fresh setup (2026-12-14): a default Xtend project
-// (only the bundled runtime pair as roots) syncs offline from the
-// install tree — no Gradle spawn, no network — and a broken
-// bundle fails loudly as an incomplete install instead of
-// silently downloading.
+// Zero-download fresh setup (2026-12-14, widened 2026-12-15): a
+// project whose only roots are bundled coordinates (the Xtend
+// runtime pair, or the Kotlin stdlib at the bundled version
+// declared by hand) syncs offline from the install tree — no
+// Gradle spawn, no network — and a broken bundle fails loudly
+// as an incomplete install instead of silently downloading.
 
-func TestOnlyBundledXtendRoots(t *testing.T) {
+func TestOnlyBundledRoots(t *testing.T) {
 	pair := services.XtendRuntimeLibCoords()
-	if !onlyBundledXtendRoots(pair, nil) {
+	stdlib := "org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion
+	if !onlyBundledRoots(pair, nil) {
 		t.Fatal("the injected pair must count as bundled-only roots")
 	}
-	if !onlyBundledXtendRoots([]string{pair[0], pair[0], pair[1]}, nil) {
+	if !onlyBundledRoots([]string{pair[0], pair[0], pair[1]}, nil) {
 		t.Fatal("duplicates of the pair must count as bundled-only roots")
 	}
-	if onlyBundledXtendRoots(nil, nil) {
+	if !onlyBundledRoots([]string{stdlib}, nil) {
+		t.Fatal("a declared bundled stdlib must count as bundled-only roots")
+	}
+	if !onlyBundledRoots(nil, []string{stdlib}) {
+		t.Fatal("a compile_time bundled stdlib (provided root) must count as bundled-only roots")
+	}
+	if !onlyBundledRoots(append(append([]string(nil), pair...), stdlib), []string{"org.jetbrains:annotations:13.0"}) {
+		t.Fatal("a mixed Xtend+Kotlin bundled root set must count as bundled-only roots")
+	}
+	if onlyBundledRoots(nil, nil) {
 		t.Fatal("no roots is the empty-project path, not the bundled path")
 	}
-	if onlyBundledXtendRoots(append(append([]string(nil), pair...), "com.google.code.gson:gson:2.10.1"), nil) {
+	if onlyBundledRoots(append(append([]string(nil), pair...), "com.google.code.gson:gson:2.10.1"), nil) {
 		t.Fatal("a real user dependency must keep the configured resolver")
 	}
-	if onlyBundledXtendRoots(pair, []string{"com.google.code.gson:gson:2.10.1"}) {
+	if onlyBundledRoots(pair, []string{"com.google.code.gson:gson:2.10.1"}) {
 		t.Fatal("a provided user dependency must keep the configured resolver")
 	}
-	if onlyBundledXtendRoots([]string{"org.eclipse.xtend:org.eclipse.xtend.lib:2.37.0"}, nil) {
+	if onlyBundledRoots([]string{"org.eclipse.xtend:org.eclipse.xtend.lib:2.37.0"}, nil) {
 		t.Fatal("another Xtend version is not the bundled pair")
+	}
+	if onlyBundledRoots([]string{"org.jetbrains.kotlin:kotlin-stdlib:1.9.24"}, nil) {
+		t.Fatal("a user-pinned stdlib version is a real dependency, not the bundled one")
 	}
 }
 
@@ -92,6 +106,72 @@ func TestSyncDefaultXtendOfflineNoGradle(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".aixfy-gradle")); !os.IsNotExist(err) {
 		t.Fatal("default Xtend sync extracted the Gradle distribution (~/.aixfy-gradle exists)")
+	}
+}
+
+// A Kotlin project still declaring the bundled stdlib by hand
+// (the old template shape) syncs offline from
+// compilers/kotlin-runtime: no Gradle spawn, no download, in
+// either scope (dependencies: compile root, compile_time:
+// provided root).
+func TestSyncDeclaredBundledStdlibOfflineNoGradle(t *testing.T) {
+	stdlib := "org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion
+	for _, tc := range []struct {
+		name     string
+		provided []string
+		compile  []string
+	}{
+		{"compile root", nil, []string{stdlib}},
+		{"provided root", []string{stdlib}, nil},
+		{"mixed with xtend pair", nil, append(services.XtendRuntimeLibCoords(), stdlib)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			home := t.TempDir()
+			root := ideRepoRoot(t)
+			symlinkRepoToolTree(t, root, dir)
+			t.Setenv("HOME", home)
+			t.Setenv("AIXFY_HOME", dir)
+			deadProxyEnv(t)
+			if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: DeclaredStdlib\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fs, err := services.NewFileService(dir, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lib, err := services.NewLibService(fs, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dc := NewDepsCommand(fs, services.NewLogger(), lib)
+			cfg := config.NewDefaultConfig()
+			cfg.Resolver = "gradle" // the desktop default: must not spawn Gradle
+			if err := dc.syncProjectDeps(cfg, tc.provided, tc.compile, false, false, false); err != nil {
+				t.Fatalf("declared-stdlib sync (offline, dead proxy): %v", err)
+			}
+			foundStdlib := false
+			for _, k := range lib.ExtensionDepsBox.Keys() {
+				art, err := lib.ExtensionDepsBox.Get(k)
+				if err != nil || art == nil {
+					t.Fatalf("box entry %s: art=%v err=%v", k, art, err)
+				}
+				if strings.Contains(filepath.ToSlash(art.ArtifactFile), "compilers/kotlin-runtime/") &&
+					strings.Contains(art.Coordinate, "kotlin-stdlib") {
+					foundStdlib = true
+				}
+				if !strings.Contains(filepath.ToSlash(art.ArtifactFile), "compilers/xtend-runtime/") &&
+					!strings.Contains(filepath.ToSlash(art.ArtifactFile), "compilers/kotlin-runtime/") {
+					t.Errorf("artifact %s resolved outside the bundled trees: %s", k, art.ArtifactFile)
+				}
+			}
+			if !foundStdlib {
+				t.Fatalf("stdlib not resolved from compilers/kotlin-runtime, box keys %v", lib.ExtensionDepsBox.Keys())
+			}
+			if _, err := os.Stat(filepath.Join(home, ".aixfy-gradle")); !os.IsNotExist(err) {
+				t.Fatal("declared-stdlib sync extracted the Gradle distribution (~/.aixfy-gradle exists)")
+			}
+		})
 	}
 }
 

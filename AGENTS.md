@@ -19,6 +19,22 @@ installed tree exactly:
   compiler jars themselves are still NOT in the repo; a
   runtime-only lib dir must never count as a compiler, see
   `kotlinLibDirHasCompiler` in `pkg/services/lib_service.go`).
+- `compilers/xtend-runtime/` + `compilers/kotlin-runtime/` —
+  read-only Maven-layout bundled closures (Xtend runtime pair
+  + transitives; kotlin-stdlib at the bundled version +
+  org.jetbrains:annotations 13.0, jar/pom/sha1 copied from
+  the store, byte-identical to Central). A sync whose roots
+  are ONLY bundled coordinates (`onlyBundledRoots` in
+  `pkg/commands/deps.go` — default Xtend project, or a Kotlin
+  project still declaring the bundled stdlib by hand, compile
+  or provided scope) resolves offline through the built-in
+  Maven engine: no Gradle spawn, no download, broken bundle
+  fails loudly as an incomplete install. Mixed projects
+  verify the bundle first (`verifyBundledClosure`) and the
+  Gradle script lists both trees as file repos before any
+  remote. Resolver side: `bundledRepos` list in
+  `pkg/resolver/resolver.go` (probe by store parent, or
+  `AddBundledRepository` from the file service).
 - `optimizers/proguard/proguard-7.10.0.jar`,
   `optimizers/r8/d8.jar` (R8/D8 9.5.33).
 - `tools/` — processor, desugar, relocator, Gradle launcher,

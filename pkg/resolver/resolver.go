@@ -19,25 +19,30 @@ import (
 type ArtifactResolver struct {
 	repos     []Repository
 	localRepo *LocalRepository
-	// bundledRepo, when set, is a read-only Maven-layout directory
-	// shipped inside the tool tree (compilers/xtend-runtime) holding
-	// the empty-Xtend-project closure: the 10 runtime jars + the 17
-	// POMs their resolution walks (artifact POMs, parent POMs, the
-	// one imported BOM), each with its .sha1 sidecar. It is a
-	// second local cache, NOT a remote repository: a hit here is
-	// served exactly like a local-store hit — IsCached counts it,
-	// DownloadArtifact returns it without firing OnDownload, and
-	// resolvePomChain reads its POMs without touching the network
-	// — so a fresh install's empty-Xtend build downloads zero
-	// files. Version-specific Maven paths mean an override to
-	// another version misses here and falls through to the remotes
-	// as before; an absent bundled dir (old installs, tests) leaves
-	// it nil and changes nothing. The bundled files are
-	// byte-identical to what Maven Central serves (copied from the
-	// store with Central-verified .sha1 sidecars), so pins stay
-	// identical. Set by NewArtifactResolver from the store's home
-	// dir, or directly by SetBundledRepository.
-	bundledRepo *LocalRepository
+	// bundledRepos are read-only Maven-layout directories shipped
+	// inside the tool tree holding the closures a default project
+	// resolves: compilers/xtend-runtime (the empty-Xtend-project
+	// closure: 10 runtime jars + the 17 POMs their resolution
+	// walks) and compilers/kotlin-runtime (kotlin-stdlib at the
+	// bundled Kotlin version + org.jetbrains:annotations, for a
+	// project that declares the stdlib explicitly — the old
+	// template shape — instead of relying on the build merging
+	// the bundled jar). Each is a second local cache, NOT a
+	// remote repository: a hit here is served exactly like a
+	// local-store hit — IsCached counts it, DownloadArtifact
+	// returns it without firing OnDownload, and resolvePomChain
+	// reads its POMs without touching the network — so a fresh
+	// install's default build downloads zero files.
+	// Version-specific Maven paths mean an override to another
+	// version misses here and falls through to the remotes as
+	// before; an absent bundled dir (old installs, tests) leaves
+	// the list shorter and changes nothing. The bundled files are
+	// byte-identical to what Maven Central serves (copied from
+	// the store with Central-verified .sha1 sidecars), so pins
+	// stay identical. Set by NewArtifactResolver from the store's
+	// home dir, or directly by SetBundledRepository /
+	// AddBundledRepository.
+	bundledRepos []*LocalRepository
 	// Offline, when set, forbids every remote repository fetch:
 	// resolution and downloads serve only from the local store
 	// and the bundled tree, and a miss fails loudly instead of
@@ -157,7 +162,8 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 	// tool-tree probe. A per-user store (~/.aixfy/dependencies)
 	// has no bundled dir next to it, so the probe simply finds
 	// nothing there and the resolver behaves as before.
-	ar.SetBundledRepository(bundledXtendRuntimeDir(local.RepositoryPath))
+	ar.AddBundledRepository(bundledRuntimeDir(local.RepositoryPath, "xtend-runtime"))
+	ar.AddBundledRepository(bundledRuntimeDir(local.RepositoryPath, "kotlin-runtime"))
 	// Forward each remote repo's fetch progress into the resolver's
 	// own progress hook: the repo reports by path, the resolver
 	// translates the path to the downloading artifact's coordinate
@@ -175,22 +181,42 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 	return ar
 }
 
-// SetBundledRepository points the resolver at a read-only
-// Maven-layout directory of bundled artifacts (see the bundledRepo
-// field). An empty dir or a dir that does not exist clears it, so a
-// missing bundled tree is plain downloads as today. NewArtifactResolver
-// calls this with the probe result; tests call it directly with a
-// fixture dir.
+// SetBundledRepository replaces the resolver's bundled
+// repositories with the single read-only Maven-layout directory
+// dir (see the bundledRepos field). An empty dir or a dir that
+// does not exist clears the list, so a missing bundled tree is
+// plain downloads as today. Tests call it directly with a
+// fixture dir; production code adds the install tree's bundled
+// dirs with AddBundledRepository.
 func (ar *ArtifactResolver) SetBundledRepository(dir string) {
+	ar.bundledRepos = nil
+	ar.AddBundledRepository(dir)
+}
+
+// AddBundledRepository appends one read-only Maven-layout
+// bundled directory to the resolver (see the bundledRepos
+// field). An empty or missing dir is skipped: a partial install
+// simply has one bundled closure fewer, and the commands layer
+// names the broken install when a default project needs it.
+func (ar *ArtifactResolver) AddBundledRepository(dir string) {
 	if dir == "" {
-		ar.bundledRepo = nil
 		return
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		ar.bundledRepo = nil
 		return
 	}
-	ar.bundledRepo = NewLocalRepository(dir, "bundled")
+	ar.bundledRepos = append(ar.bundledRepos, NewLocalRepository(dir, "bundled"))
+}
+
+// bundledHas reports whether any bundled repository holds the
+// repo-relative path.
+func (ar *ArtifactResolver) bundledHas(path string) bool {
+	for _, repo := range ar.bundledRepos {
+		if repo.Has(path) {
+			return true
+		}
+	}
+	return false
 }
 
 // remoteRepos is the remote repository list a fetch may consult:
@@ -203,17 +229,18 @@ func (ar *ArtifactResolver) remoteRepos() []Repository {
 	return ar.repos
 }
 
-// bundledXtendRuntimeDir finds the bundled Xtend runtime closure
-// under an install root: <storeParent>/compilers/xtend-runtime in
-// the new layout, <storeParent>/lib/compilers/xtend-runtime in the
-// old one. storePath is the local store's path (<home>/dependencies
-// or <home>/repository), so its parent is the install root. "" when
-// neither layout exists.
-func bundledXtendRuntimeDir(storePath string) string {
+// bundledRuntimeDir finds a bundled runtime closure
+// (compilers/<name>: xtend-runtime, kotlin-runtime) under an
+// install root: <storeParent>/compilers/<name> in the new
+// layout, <storeParent>/lib/compilers/<name> in the old one.
+// storePath is the local store's path (<home>/dependencies or
+// <home>/repository), so its parent is the install root. ""
+// when neither layout exists.
+func bundledRuntimeDir(storePath, name string) string {
 	home := filepath.Dir(storePath)
 	for _, cand := range []string{
-		filepath.Join(home, "compilers", "xtend-runtime"),
-		filepath.Join(home, "lib", "compilers", "xtend-runtime"),
+		filepath.Join(home, "compilers", name),
+		filepath.Join(home, "lib", "compilers", name),
 	} {
 		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
 			return cand
@@ -393,7 +420,7 @@ func (ar *ArtifactResolver) IsCached(art Artifact) bool {
 	// A bundled artifact counts as cached: the sync totals line
 	// reads "10 cached, 0 to download" on a fresh install instead
 	// of promising 10 downloads that never happen.
-	return ar.bundledRepo != nil && ar.bundledRepo.Has(path)
+	return ar.bundledHas(path)
 }
 
 // IsBundledArtifact reports whether the artifact file itself
@@ -406,14 +433,11 @@ func (ar *ArtifactResolver) IsCached(art Artifact) bool {
 // prevent. DownloadSourcesJar enforces the skip; the sync
 // totals use this to count the skipped sources honestly.
 func (ar *ArtifactResolver) IsBundledArtifact(art Artifact) bool {
-	if ar.bundledRepo == nil {
-		return false
-	}
 	path, err := ar.ArtifactPath(art)
 	if err != nil {
 		return false
 	}
-	return ar.bundledRepo.Has(path)
+	return ar.bundledHas(path)
 }
 
 // VerifyBundledClosure proves the bundled tree alone can resolve
@@ -429,8 +453,8 @@ func (ar *ArtifactResolver) IsBundledArtifact(art Artifact) bool {
 // instead of naming the broken install. Nothing is downloaded or
 // written to the real store.
 func (ar *ArtifactResolver) VerifyBundledClosure(coords []string) error {
-	if ar.bundledRepo == nil {
-		return fmt.Errorf("the bundled repository (compilers/xtend-runtime) was not found in the install tree")
+	if len(ar.bundledRepos) == 0 {
+		return fmt.Errorf("no bundled repository (compilers/xtend-runtime, compilers/kotlin-runtime) was found in the install tree")
 	}
 	empty, err := os.MkdirTemp("", "aixfy-bundled-verify-")
 	if err != nil {
@@ -439,7 +463,7 @@ func (ar *ArtifactResolver) VerifyBundledClosure(coords []string) error {
 	defer os.RemoveAll(empty)
 	probe := &ArtifactResolver{
 		localRepo:       NewLocalRepository(empty, "verify"),
-		bundledRepo:     ar.bundledRepo,
+		bundledRepos:    ar.bundledRepos,
 		Offline:         true,
 		alreadyResolved: make(map[string]bool),
 		inProgress:      make(map[string]bool),
@@ -454,7 +478,7 @@ func (ar *ArtifactResolver) VerifyBundledClosure(coords []string) error {
 				continue
 			}
 			if !probe.IsBundledArtifact(art) {
-				return fmt.Errorf("bundled artifact %s is missing from compilers/xtend-runtime", art.Coordinate)
+				return fmt.Errorf("bundled artifact %s is missing from the bundled runtime trees (compilers/xtend-runtime, compilers/kotlin-runtime)", art.Coordinate)
 			}
 		}
 	}
@@ -470,7 +494,7 @@ func (ar *ArtifactResolver) IsSourcesCached(art Artifact) bool {
 	if ar.localRepo.Has(path) {
 		return true
 	}
-	return ar.bundledRepo != nil && ar.bundledRepo.Has(path)
+	return ar.bundledHas(path)
 }
 
 func (ar *ArtifactResolver) CloseHttpConn() {
@@ -552,8 +576,11 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 	// is only ever used as the on-disk POM path for profile
 	// activation and relative-path parent lookup.
 	res, err := ar.fetchPomFromCache(ar.localRepo, coord, "cached")
-	if (err != nil || res == nil) && ar.bundledRepo != nil {
-		res, err = ar.fetchPomFromCache(ar.bundledRepo, coord, "bundled")
+	for _, bundled := range ar.bundledRepos {
+		if err == nil && res != nil {
+			break
+		}
+		res, err = ar.fetchPomFromCache(bundled, coord, "bundled")
 	}
 	if err == nil && res != nil {
 		pomFileContent = res.Content
@@ -953,8 +980,8 @@ func (ar *ArtifactResolver) resolveRangeVersion(coord ArtifactCoordinate, vr Ver
 			all = append(all, versions...)
 		}
 	}
-	if ar.bundledRepo != nil {
-		if versions, err := ar.bundledRepo.ListVersions(coord.GroupID, coord.ArtifactID); err == nil {
+	for _, bundled := range ar.bundledRepos {
+		if versions, err := bundled.ListVersions(coord.GroupID, coord.ArtifactID); err == nil {
 			all = append(all, versions...)
 		}
 	}
@@ -1281,8 +1308,8 @@ func (ar *ArtifactResolver) atomicfuPomAvailable(artifact, version string) bool 
 			return true
 		}
 	}
-	if ar.bundledRepo != nil {
-		if res, err := ar.bundledRepo.FetchPom(coord); err == nil && res != nil {
+	for _, bundled := range ar.bundledRepos {
+		if res, err := bundled.FetchPom(coord); err == nil && res != nil {
 			return true
 		}
 	}
@@ -1895,8 +1922,11 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 	// a checksum failure there falls through to the remotes
 	// exactly like a corrupt store entry.
 	res, err := ar.fetchRawFromCache(ar.localRepo, path, "cached")
-	if (err != nil || res == nil) && ar.bundledRepo != nil {
-		res, err = ar.fetchRawFromCache(ar.bundledRepo, path, "bundled")
+	for _, bundled := range ar.bundledRepos {
+		if err == nil && res != nil {
+			break
+		}
+		res, err = ar.fetchRawFromCache(bundled, path, "bundled")
 	}
 	if err == nil && res != nil {
 		return res.CachedFile, nil

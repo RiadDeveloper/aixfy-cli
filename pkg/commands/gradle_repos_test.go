@@ -14,7 +14,7 @@ import (
 // minutes (30-minute job timeout). Central stays in the list as the
 // fallback.
 func TestGradleRepositoriesBlockMirrorFirst(t *testing.T) {
-	block := gradleRepositoriesBlock(nil, "")
+	block := gradleRepositoriesBlock(nil, nil)
 	mirror := `maven { url = "https://maven-central.storage-download.googleapis.com/maven2" }`
 	if !strings.Contains(block, mirror) {
 		t.Fatalf("repositories block must contain the Google Central mirror, got:\n%s", block)
@@ -31,7 +31,7 @@ func TestGradleRepositoriesBlockMirrorFirst(t *testing.T) {
 }
 
 func TestGradleRepositoriesBlockCustomReposBeforePublic(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, "")
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, nil)
 	if !strings.Contains(block, `maven { url = "https://example.com/maven2" }`) {
 		t.Fatalf("custom repo must be in the block, got:\n%s", block)
 	}
@@ -51,7 +51,7 @@ func TestGradleRepositoriesBlockCustomReposBeforePublic(t *testing.T) {
 // interpolation, so the URL would resolve wrong (or fail on an
 // undefined variable). Go's %q does not escape "$".
 func TestGradleRepositoriesBlockDollarEscaped(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven-$ver/repo"}, "")
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven-$ver/repo"}, nil)
 	if !strings.Contains(block, `maven { url = "https://example.com/maven-\$ver/repo" }`) {
 		t.Fatalf("repo URL with $ must be escaped for Groovy, got:\n%s", block)
 	}
@@ -96,14 +96,16 @@ func TestGradleExcludeRulesGroupOnly(t *testing.T) {
 	}
 }
 
-// The bundled Xtend runtime is a local Maven repository first of
-// all, exactly as the Maven path serves it before any remote.
+// The bundled runtime trees are local Maven repositories first
+// of all, exactly as the Maven path serves them before any
+// remote.
 func TestGradleRepositoriesBlockBundledFirst(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, "/opt/aixfy/compilers/xtend-runtime")
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, []string{"/opt/aixfy/compilers/xtend-runtime", "/opt/aixfy/compilers/kotlin-runtime"})
 	bundledIdx := strings.Index(block, "file:///opt/aixfy/compilers/xtend-runtime")
+	kotlinIdx := strings.Index(block, "file:///opt/aixfy/compilers/kotlin-runtime")
 	customIdx := strings.Index(block, "example.com")
-	if bundledIdx < 0 || customIdx < 0 || bundledIdx > customIdx {
-		t.Fatalf("bundled repo must come first as a file:// maven repo, got:\n%s", block)
+	if bundledIdx < 0 || kotlinIdx < 0 || customIdx < 0 || bundledIdx > customIdx || kotlinIdx > customIdx {
+		t.Fatalf("bundled repos must come first as file:// maven repos, got:\n%s", block)
 	}
 	if got := fileRepoURL(`C:\Users\Riad\.aixfy\compilers\xtend-runtime`); got != "file:///C:/Users/Riad/.aixfy/compilers/xtend-runtime" {
 		t.Fatalf("fileRepoURL(windows) = %q", got)

@@ -3559,43 +3559,49 @@ func projectSyncCoords(cfg *config.Config) (compile, provided []string) {
 // versions resolve. So a resolution failure fails loudly with
 // Gradle's error; the user retries explicitly with --maven.
 func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compileCoords []string, androidMavenFallback, noSources, force bool) error {
-	// Zero-download fresh setup (2026-12-14): a default Xtend
-	// project — the only roots are the two bundled runtime
-	// libraries the sync injects — must not spawn Gradle at all.
-	// The Gradle launcher extracted its embedded distribution
-	// (~149 MB into ~/.aixfy-gradle) and cold-started a daemon
-	// purely to resolve two libraries that ship inside the
-	// install tree (17.9s on a fresh machine, which read as a
-	// Gradle/Maven download). The built-in Maven engine resolves
-	// the same 10-artifact closure from the bundled tree in
-	// ~0.3s, offline: remote repositories are disabled, so a gap
-	// in the bundle fails loudly as a broken install instead of
+	// Zero-download fresh setup (2026-12-14, widened
+	// 2026-12-15): a project whose only roots are bundled
+	// coordinates — the Xtend runtime pair the sync injects, or
+	// the Kotlin stdlib at the bundled version declared by hand
+	// (the old template shape, still in projects created before
+	// the build merged the bundled stdlib automatically) — must
+	// not spawn Gradle at all. The Gradle launcher extracted
+	// its embedded distribution (~149 MB into ~/.aixfy-gradle)
+	// and cold-started a daemon purely to resolve libraries
+	// that ship inside the install tree (17.9s on a fresh
+	// machine, which read as a Gradle/Maven download; a
+	// declared stdlib additionally downloaded its POM/jar and
+	// sources from Central). The built-in Maven engine resolves
+	// the same closure from the bundled trees in ~0.3s,
+	// offline: remote repositories are disabled, so a gap in
+	// the bundle fails loudly as a broken install instead of
 	// silently downloading from Central. The resolved set and
 	// its order are the ones the --maven path always produced
 	// (ExtensionDependencies sorts by coordinate), so the .aix
 	// stays byte-identical. This holds whatever resolver the
 	// project names — there is nothing for Gradle to resolve —
-	// and on Android it is the same Maven path the phone already
-	// used, now with the offline guarantee on top. A root that
-	// is not one of the bundled pair is a real user dependency:
-	// the configured resolver runs below and may download it.
-	if onlyBundledXtendRoots(compileCoords, providedCoords) {
-		dc.lgr.Info("Xtend runtime libraries resolve from the bundled install tree — no download, no Gradle.")
+	// and on Android it is the same Maven path the phone
+	// already used, now with the offline guarantee on top. A
+	// root that is not a bundled coordinate is a real user
+	// dependency: the configured resolver runs below and may
+	// download it.
+	if onlyBundledRoots(compileCoords, providedCoords) {
+		dc.lgr.Info("Bundled runtime libraries resolve from the install tree — no download, no Gradle.")
 		if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, true); err != nil {
-			return fmt.Errorf("Failed to sync the bundled Xtend runtime libraries offline: %v — the Aixfy install is incomplete (compilers/xtend-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
+			return fmt.Errorf("Failed to sync the bundled runtime libraries offline: %v — the Aixfy install is incomplete (compilers/xtend-runtime or compilers/kotlin-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
 		}
 		return nil
 	}
-	// Mixed project (real dependencies plus the injected Xtend
-	// pair): the resolver script lists remote repositories after
-	// the bundled file repo, so prove the bundle is complete
+	// Mixed project (real dependencies plus bundled roots): the
+	// resolver script lists remote repositories after the
+	// bundled file repos, so prove the bundles are complete
 	// first — otherwise a missing bundled jar would silently
 	// download from Central during a sync the user asked for
 	// their own dependencies. A gap is a broken install, named
 	// loudly before any resolver runs.
-	if cfg.Xtend && rootsIncludeBundledXtend(compileCoords, providedCoords) {
-		if err := dc.verifyBundledXtendClosure(); err != nil {
-			return fmt.Errorf("the bundled Xtend runtime closure is incomplete: %v — the Aixfy install is incomplete (compilers/xtend-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
+	if bundled := bundledRootsAmong(compileCoords, providedCoords); len(bundled) > 0 {
+		if err := dc.verifyBundledClosure(bundled); err != nil {
+			return fmt.Errorf("the bundled runtime closure is incomplete: %v — the Aixfy install is incomplete (compilers/xtend-runtime or compilers/kotlin-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
 		}
 	}
 	if cfg.Resolver == "gradle" && !androidMavenFallback {
@@ -3617,66 +3623,96 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 	return nil
 }
 
-// onlyBundledXtendRoots reports whether the sync roots are exactly
-// the bundled Xtend runtime pair (or a subset/duplicates of it,
-// which is what a default Xtend project and a project that lists
-// the pair by hand both produce): compile roots only, every one
-// of them a bundled runtime coordinate, no provided roots. Any
-// other root is a real user dependency and keeps the configured
-// resolver.
-func onlyBundledXtendRoots(compileCoords, providedCoords []string) bool {
-	if len(compileCoords) == 0 || len(providedCoords) > 0 {
+// bundledRootCoords is the set of sync roots whose whole
+// closure ships in the install tree: the Xtend runtime pair
+// (compilers/xtend-runtime) and the Kotlin stdlib at the
+// bundled Kotlin version plus its one compile dependency,
+// org.jetbrains:annotations (compilers/kotlin-runtime). A
+// project declaring the stdlib at any other version pinned a
+// real dependency and keeps the configured resolver.
+func bundledRootCoords() map[string]bool {
+	return map[string]bool{
+		services.XtendLibCoord: true,
+		services.XbaseLibCoord: true,
+		"org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion: true,
+		"org.jetbrains:annotations:13.0":                               true,
+	}
+}
+
+// onlyBundledRoots reports whether every sync root is a bundled
+// coordinate (see bundledRootCoords), in either scope, with at
+// least one root present: a default Xtend project (the injected
+// pair), a Kotlin project still declaring the bundled stdlib
+// (dependencies: or the old compile_time: shape), or any mix.
+// Any other root is a real user dependency and keeps the
+// configured resolver.
+func onlyBundledRoots(compileCoords, providedCoords []string) bool {
+	if len(compileCoords)+len(providedCoords) == 0 {
 		return false
 	}
-	for _, coord := range compileCoords {
-		if coord != services.XtendLibCoord && coord != services.XbaseLibCoord {
+	bundled := bundledRootCoords()
+	for _, coord := range append(append([]string(nil), compileCoords...), providedCoords...) {
+		if !bundled[coord] {
 			return false
 		}
 	}
 	return true
 }
 
-// rootsIncludeBundledXtend reports whether either bundled
-// runtime coordinate is among the sync roots (an override that
-// replaced both, for example, leaves nothing bundled to verify).
-func rootsIncludeBundledXtend(compileCoords, providedCoords []string) bool {
+// bundledRootsAmong returns the bundled coordinates among the
+// sync roots, deduped, in first-seen order (an override that
+// replaced them all, for example, leaves nothing bundled to
+// verify).
+func bundledRootsAmong(compileCoords, providedCoords []string) []string {
+	bundled := bundledRootCoords()
+	seen := make(map[string]bool)
+	var out []string
 	for _, coord := range append(append([]string(nil), compileCoords...), providedCoords...) {
-		if coord == services.XtendLibCoord || coord == services.XbaseLibCoord {
-			return true
+		if bundled[coord] && !seen[coord] {
+			seen[coord] = true
+			out = append(out, coord)
 		}
 	}
-	return false
+	return out
 }
 
-// verifyBundledXtendClosure proves compilers/xtend-runtime alone
-// resolves the injected Xtend pair (see
-// resolver.VerifyBundledClosure). The bundled dir is taken from
-// the file service — the same resolution the Gradle script uses
-// — so an install whose dependency store lives elsewhere (the
-// per-user store) still verifies against its real bundle instead
-// of the store-parent probe missing it.
-func (dc *DepsCommand) verifyBundledXtendClosure() error {
+// addBundledRepositories points res at the install tree's
+// bundled runtime dirs, resolved through the file service —
+// the same resolution the Gradle script uses — so an install
+// whose dependency store lives elsewhere (the per-user store)
+// still resolves against its real bundles instead of the
+// store-parent probe missing them. The probe result
+// NewArtifactResolver already added is replaced, never
+// duplicated.
+func (dc *DepsCommand) addBundledRepositories(res *resolver.ArtifactResolver) {
+	res.SetBundledRepository("")
+	for _, name := range []string{"xtend-runtime", "kotlin-runtime"} {
+		if bundledDir, ok := dc.fs.ResolveLibPath("compilers", name); ok {
+			res.AddBundledRepository(bundledDir)
+		}
+	}
+}
+
+// verifyBundledClosure proves the bundled trees alone resolve
+// the given bundled roots (see resolver.VerifyBundledClosure).
+func (dc *DepsCommand) verifyBundledClosure(roots []string) error {
 	res := resolver.NewArtifactResolver(nil)
 	defer res.CloseHttpConn()
-	if bundledDir, ok := dc.fs.ResolveLibPath("compilers", "xtend-runtime"); ok {
-		res.SetBundledRepository(bundledDir)
-	}
-	return res.VerifyBundledClosure(services.XtendRuntimeLibCoords())
+	dc.addBundledRepositories(res)
+	return res.VerifyBundledClosure(roots)
 }
 
 // syncArtifactsWithMaven resolves with the built-in Maven engine.
 // offline disables every remote repository (bundled/local only):
-// the default-Xtend path sets it so a bundle gap fails loudly
-// instead of downloading. The bundled dir is pointed at the file
-// service's resolution in that case, for the same store-elsewhere
-// reason as verifyBundledXtendClosure.
+// the bundled-roots path sets it so a bundle gap fails loudly
+// instead of downloading. The bundled dirs are pointed at the
+// file service's resolution in that case, for the same
+// store-elsewhere reason as verifyBundledClosure.
 func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources, force, offline bool) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
 	if offline {
 		res.Offline = true
-		if bundledDir, ok := dc.fs.ResolveLibPath("compilers", "xtend-runtime"); ok {
-			res.SetBundledRepository(bundledDir)
-		}
+		dc.addBundledRepositories(res)
 	}
 	wireResolverWarn(res, dc.lgr)
 	// A forced sync re-probes sources jars a previous sync
@@ -3768,10 +3804,12 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 //     must not silently win over the repository version. (The
 //     Maven path has no mavenLocal at all; its local store is
 //     checked separately, before the remotes.)
-func gradleRepositoriesBlock(customRepos []string, bundledDir string) string {
+func gradleRepositoriesBlock(customRepos []string, bundledDirs []string) string {
 	var b strings.Builder
-	if bundledDir != "" {
-		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(fileRepoURL(bundledDir))))
+	for _, bundledDir := range bundledDirs {
+		if bundledDir != "" {
+			b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(fileRepoURL(bundledDir))))
+		}
 	}
 	for _, r := range customRepos {
 		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(r)))
@@ -4317,8 +4355,13 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 		return err
 	}
 
-	bundledDir, _ := dc.fs.ResolveLibPath("compilers", "xtend-runtime")
-	reposBlock := gradleRepositoriesBlock(cfg.Repositories, bundledDir)
+	var bundledDirs []string
+	for _, name := range []string{"xtend-runtime", "kotlin-runtime"} {
+		if bundledDir, ok := dc.fs.ResolveLibPath("compilers", name); ok {
+			bundledDirs = append(bundledDirs, bundledDir)
+		}
+	}
+	reposBlock := gradleRepositoriesBlock(cfg.Repositories, bundledDirs)
 
 	excludesBlock, err := gradleExcludeRules(cfg.Excludes)
 	if err != nil {

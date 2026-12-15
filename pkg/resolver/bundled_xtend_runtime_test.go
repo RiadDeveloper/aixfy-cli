@@ -154,12 +154,20 @@ func TestBundledRepoChecksumFailureFallsThrough(t *testing.T) {
 func TestSetBundledRepositoryRejectsMissingDir(t *testing.T) {
 	ar := &ArtifactResolver{localRepo: NewLocalRepository(t.TempDir(), "local")}
 	ar.SetBundledRepository(filepath.Join(t.TempDir(), "does-not-exist"))
-	if ar.bundledRepo != nil {
-		t.Fatal("missing bundled dir must leave bundledRepo nil")
+	if len(ar.bundledRepos) != 0 {
+		t.Fatal("missing bundled dir must leave bundledRepos empty")
 	}
 	ar.SetBundledRepository("")
-	if ar.bundledRepo != nil {
-		t.Fatal("empty bundled dir must leave bundledRepo nil")
+	if len(ar.bundledRepos) != 0 {
+		t.Fatal("empty bundled dir must leave bundledRepos empty")
+	}
+	// AddBundledRepository appends: the install tree carries two
+	// bundled closures (xtend-runtime, kotlin-runtime).
+	ar.AddBundledRepository(t.TempDir())
+	ar.AddBundledRepository(t.TempDir())
+	ar.AddBundledRepository(filepath.Join(t.TempDir(), "does-not-exist"))
+	if len(ar.bundledRepos) != 2 {
+		t.Fatalf("two existing bundled dirs must append, got %d", len(ar.bundledRepos))
 	}
 }
 
@@ -169,14 +177,14 @@ func TestBundledXtendRuntimeDirProbe(t *testing.T) {
 	if err := os.MkdirAll(store, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := bundledXtendRuntimeDir(store); got != "" {
+	if got := bundledRuntimeDir(store, "xtend-runtime"); got != "" {
 		t.Fatalf("no bundled dir yet, got %q", got)
 	}
 	bundled := filepath.Join(home, "compilers", "xtend-runtime")
 	if err := os.MkdirAll(bundled, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := bundledXtendRuntimeDir(store); got != bundled {
+	if got := bundledRuntimeDir(store, "xtend-runtime"); got != bundled {
 		t.Fatalf("expected %q, got %q", bundled, got)
 	}
 	// Old layout: lib/compilers/xtend-runtime.
@@ -189,7 +197,7 @@ func TestBundledXtendRuntimeDirProbe(t *testing.T) {
 	if err := os.MkdirAll(oldBundled, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := bundledXtendRuntimeDir(store2); got != oldBundled {
+	if got := bundledRuntimeDir(store2, "xtend-runtime"); got != oldBundled {
 		t.Fatalf("expected old-layout %q, got %q", oldBundled, got)
 	}
 }
