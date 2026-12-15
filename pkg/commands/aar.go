@@ -145,7 +145,24 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		}
 		seenBasenames[strings.ToLower(base)] = aar
 	}
-	for _, aar := range bc.shippedAars {
+	// Stage in parallel (speed round 2026-12-16): each AAR
+	// stages to its own dest (basename collisions were rejected
+	// above), and the per-AAR work — native-lib validation,
+	// values scan, copy/strip rewrite — is independent. Log
+	// lines and the first error are replayed in shipped order
+	// after the join, so output reads exactly as the serial
+	// loop's did. AdMob stages 18 AARs; serial was 117ms
+	// sandbox.
+	type stageResult struct {
+		warns     []string
+		optimized bool
+		fixed     bool
+		err       error
+	}
+	results := make([]stageResult, len(bc.shippedAars))
+	parallelCacheWork(len(bc.shippedAars), func(i int) {
+		aar := bc.shippedAars[i]
+		res := &results[i]
 		// D-R1: a .so inside a shipped AAR gets the same 16 KB
 		// alignment check the extension's own native.jni_libs
 		// get (checkELFMatchesABI) — an AAR's .so used to sail
@@ -154,13 +171,12 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		// here, naming the AAR; a .so under an ABI the test
 		// APK does not ship only warns (it is dropped at apk
 		// time, loudly — see inspectAarSoEntries).
-		if warns, err := validateAarNativeLibs(aar); err != nil {
-			return err
-		} else {
-			for _, w := range warns {
-				bc.lgr.Warn(w)
-			}
+		warns, err := validateAarNativeLibs(aar)
+		if err != nil {
+			res.err = err
+			return
 		}
+		res.warns = warns
 		dest := filepath.Join(aarsDir, filepath.Base(aar))
 		// Repackaged AARs always ship whole (their relocated classes
 		// live only inside the AAR); membership in the repackaged set
@@ -170,10 +186,11 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		// into AndroidRuntime.jar would defeat the whole point.
 		if cfg.OptimizeAars && !bc.repackedAarPaths[aar] && !bc.sharedAarPaths[aar] {
 			if err := stripAar(aar, dest); err != nil {
-				return fmt.Errorf("failed to optimize AAR %s: %w", aar, err)
+				res.err = fmt.Errorf("failed to optimize AAR %s: %w", aar, err)
+				return
 			}
-			optimizedAars = append(optimizedAars, filepath.Base(aar))
-			continue
+			res.optimized = true
+			return
 		}
 		// Plain copy — but a values XML file carrying a bare <id>
 		// would fail App Inventor's aapt (the merger copies the
@@ -184,17 +201,33 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		// second time inside fixAarIds).
 		valuesData, needsFix, err := scanAarValues(aar)
 		if err != nil {
-			return fmt.Errorf("failed to inspect AAR %s: %w", aar, err)
+			res.err = fmt.Errorf("failed to inspect AAR %s: %w", aar, err)
+			return
 		}
 		if needsFix {
 			if err := fixAarIdsWithValues(aar, dest, valuesData); err != nil {
-				return fmt.Errorf("failed to fix short ids in AAR %s: %w", aar, err)
+				res.err = fmt.Errorf("failed to fix short ids in AAR %s: %w", aar, err)
+				return
 			}
-			bc.lgr.Info(fmt.Sprintf("Fixed bare <id> in AAR: %s", filepath.Base(aar)))
-			continue
+			res.fixed = true
+			return
 		}
 		if err := copyFile(aar, dest); err != nil {
-			return fmt.Errorf("failed to stage AAR %s: %w", aar, err)
+			res.err = fmt.Errorf("failed to stage AAR %s: %w", aar, err)
+		}
+	})
+	for i, res := range results {
+		for _, w := range res.warns {
+			bc.lgr.Warn(w)
+		}
+		if res.err != nil {
+			return res.err
+		}
+		if res.optimized {
+			optimizedAars = append(optimizedAars, filepath.Base(bc.shippedAars[i]))
+		}
+		if res.fixed {
+			bc.lgr.Info(fmt.Sprintf("Fixed bare <id> in AAR: %s", filepath.Base(bc.shippedAars[i])))
 		}
 	}
 	if len(optimizedAars) > 0 {

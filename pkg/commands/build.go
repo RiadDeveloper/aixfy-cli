@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -7100,15 +7101,59 @@ func componentPackages(comps []map[string]interface{}) []string {
 	return pkgs
 }
 
+// zipNamePlainASCII reports whether archive/zip's CreateHeader
+// would leave the UTF-8 flag clear for name (its detectUTF8:
+// bytes below 0x20, above 0x7d, or backslash require UTF-8).
+// Only such names take the pre-deflated CreateRaw path in
+// assemble, whose header replication does not stamp that flag.
+func zipNamePlainASCII(name string) bool {
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x20 || name[i] > 0x7d || name[i] == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// rawDeflateHeader builds the FileHeader CreateHeader would
+// have stamped for a Deflate entry with the reproducible
+// timestamp, for use with CreateRaw on pre-deflated bytes:
+// version 20, data-descriptor flag set (so the local header
+// carries zero CRC/sizes and a descriptor follows the data,
+// exactly as the streaming writer emits), MS-DOS time from
+// SetModTime, and the extended-timestamp extra field
+// CreateHeader appends when Modified is set.
+func rawDeflateHeader(zipPath string, crc uint32, compLen, rawLen int) *zip.FileHeader {
+	ts := utils.ReproducibleTime()
+	hdr := &zip.FileHeader{
+		Name:               zipPath,
+		Method:             zip.Deflate,
+		CRC32:              crc,
+		CompressedSize64:   uint64(compLen),
+		UncompressedSize64: uint64(rawLen),
+		CreatorVersion:     20,
+		ReaderVersion:      20,
+		Flags:              0x8,
+	}
+	hdr.SetModTime(ts)
+	extra := make([]byte, 9)
+	binary.LittleEndian.PutUint16(extra[0:], 0x5455) // extended timestamp
+	binary.LittleEndian.PutUint16(extra[2:], 5)
+	extra[4] = 1 // modification time present
+	binary.LittleEndian.PutUint32(extra[5:], uint32(ts.Unix()))
+	hdr.Extra = extra
+	return hdr
+}
+
 func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	componentsFile := filepath.Join(bc.fs.BuildRawDir(), "components.json")
-	bytes, err := os.ReadFile(componentsFile)
+	compJSON, err := os.ReadFile(componentsFile)
 	if err != nil {
 		return err
 	}
 
 	var comps []map[string]interface{}
-	if err := json.Unmarshal(bytes, &comps); err != nil {
+	if err := json.Unmarshal(compJSON, &comps); err != nil {
 		return err
 	}
 
@@ -7143,21 +7188,28 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	// Repackage whole AARs listed in repackage_aars: (round 6) before
 	// staging — repackaging swaps the shippedAars entries for the
 	// repacked file paths.
+	stageT0 := time.Now()
 	if err := bc.repackageAars(cfg); err != nil {
 		return err
 	}
+	bc.profileNested("assemble repackage aars", stageT0)
 
 	// Stage shared plain-JAR dependencies under files/ (see
 	// shared_deps.go) before the raw directory is zipped.
+	stageT0 = time.Now()
 	if err := bc.stageSharedJars(); err != nil {
 		return err
 	}
+	bc.profileNested("assemble stage shared jars", stageT0)
 
 	// Stage resource-bearing AARs and tell App Inventor about them
 	// (see aar.go) before the raw directory is zipped.
+	stageT0 = time.Now()
 	if err := bc.stageShippedAars(cfg); err != nil {
 		return err
 	}
+	bc.profileNested("assemble stage shipped aars", stageT0)
+	stageT0 = time.Now()
 	if err := bc.updateBuildInfosLibraries(); err != nil {
 		return err
 	}
@@ -7175,6 +7227,7 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	if err := bc.validateBuildInfoFeatures(); err != nil {
 		return err
 	}
+	bc.profileNested("assemble build-info checks", stageT0)
 
 	aixName := org + ".aix"
 	if bc.versionedAix || cfg.VersionedAix {
@@ -7225,69 +7278,136 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	// even a file the sweep could not delete never ships.
 	bc.sweepStaleScratchFiles()
 
+	zipT0 := time.Now()
 	rawDir := bc.fs.BuildRawDir()
+	// Collect the staging tree first, deflate the entries in
+	// parallel, then write them in walk order (speed round
+	// 2026-12-16). Assemble was a serial Deflate pass over every shipped byte — 366ms
+	// on AdMob, most of it the two AndroidRuntime.jar copies.
+	// A pre-deflated entry written with CreateRaw is
+	// byte-identical to the streaming CreateHeader entry when
+	// the header carries exactly what CreateHeader would have
+	// stamped: CreatorVersion/ReaderVersion 20, the
+	// data-descriptor flag, the reproducible MS-DOS time, and
+	// the extended-timestamp extra field (verified byte for
+	// byte against archive/zip). Entries whose names would
+	// need the UTF-8 flag, and anything at Zip64 scale, keep
+	// the streaming path; stored native libraries keep theirs.
+	type aixEntry struct {
+		path, rel, zipPath string
+		stored             bool
+		size               int64
+		comp               []byte
+		crc                uint32
+		rawLen             int
+		preErr             error
+	}
+	var entries []*aixEntry
+	var totalDeflate int64
 	err = filepath.WalkDir(rawDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() {
-			rel, _ := filepath.Rel(rawDir, path)
-			rel = strings.ReplaceAll(rel, "\\", "/")
-
-			// Scratch files are never part of the extension, even
-			// if one survived the sweep (e.g. undeletable): a
-			// stale relocator temp packed here once inflated a
-			// 6 KB .aix past the 4 MB Designer limit. Skip it
-			// loudly instead of shipping it.
-			if utils.IsBuildScratchFile(d.Name()) {
-				bc.lgr.Warn(fmt.Sprintf("Skipping stale scratch file in the build staging dir (left by an interrupted build, not part of the extension): %s", rel))
-				return nil
+		if d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(rawDir, path)
+		rel = strings.ReplaceAll(rel, "\\", "/")
+		if utils.IsBuildScratchFile(d.Name()) {
+			bc.lgr.Warn(fmt.Sprintf("Skipping stale scratch file in the build staging dir (left by an interrupted build, not part of the extension): %s", rel))
+			return nil
+		}
+		zipPath := org + "/" + rel
+		e := &aixEntry{path: path, rel: rel, zipPath: zipPath, stored: aixZipMethod(zipPath) == zip.Store}
+		if info, ierr := d.Info(); ierr == nil {
+			e.size = info.Size()
+		}
+		if !e.stored {
+			totalDeflate += e.size
+		}
+		entries = append(entries, e)
+		return nil
+	})
+	if err == nil && totalDeflate <= 512<<20 {
+		parallelCacheWork(len(entries), func(i int) {
+			e := entries[i]
+			if e.stored || !zipNamePlainASCII(e.zipPath) {
+				return
 			}
-
-			// Store in subfolder matching package path inside zip
-			zipPath := org + "/" + rel
-
-			// Native libraries are STORED, never DEFLATED (see
-			// aixZipMethod in native.go). The .aix ships them
-			// uncompressed; MIT's server re-packs them DEFLATED
-			// into the APK and the libs are extracted at install,
-			// never mmap'd from the APK.
-			if aixZipMethod(zipPath) == zip.Store {
-				if err := writeStoredZipEntry(zw, zipPath, path); err != nil {
-					return err
+			data, rerr := os.ReadFile(e.path)
+			if rerr != nil {
+				e.preErr = rerr
+				return
+			}
+			if uint64(len(data)) >= 0xffffffff {
+				return // Zip64 scale: streaming path
+			}
+			var buf bytes.Buffer
+			fw, ferr := flate.NewWriter(&buf, 5) // archive/zip's default Deflate level
+			if ferr != nil {
+				e.preErr = ferr
+				return
+			}
+			if _, werr := fw.Write(data); werr != nil {
+				e.preErr = werr
+				return
+			}
+			if cerr := fw.Close(); cerr != nil {
+				e.preErr = cerr
+				return
+			}
+			e.comp = buf.Bytes()
+			e.crc = crc32.ChecksumIEEE(data)
+			e.rawLen = len(data)
+		})
+	}
+	if err == nil {
+		for _, e := range entries {
+			if e.preErr != nil {
+				err = e.preErr
+				break
+			}
+			if e.stored {
+				if werr := writeStoredZipEntry(zw, e.zipPath, e.path); werr != nil {
+					err = werr
+					break
 				}
-				return nil
+				continue
 			}
-
-			// Fixed timestamp: a build must be byte-identical no
-			// matter when it runs (see utils.ReproducibleTime).
-			hdr := &zip.FileHeader{
-				Name:   zipPath,
-				Method: zip.Deflate,
+			if e.comp != nil {
+				w, werr := zw.CreateRaw(rawDeflateHeader(e.zipPath, e.crc, len(e.comp), e.rawLen))
+				if werr != nil {
+					err = werr
+					break
+				}
+				if _, werr := w.Write(e.comp); werr != nil {
+					err = fmt.Errorf("failed to write %s into the .aix: %w", e.rel, werr)
+					break
+				}
+				continue
 			}
+			hdr := &zip.FileHeader{Name: e.zipPath, Method: zip.Deflate}
 			hdr.SetModTime(utils.ReproducibleTime())
-			w, err := zw.CreateHeader(hdr)
-			if err != nil {
-				return err
+			w, werr := zw.CreateHeader(hdr)
+			if werr != nil {
+				err = werr
+				break
 			}
-
-			f, err := os.Open(path)
-			if err != nil {
-				return err
+			f, oerr := os.Open(e.path)
+			if oerr != nil {
+				err = oerr
+				break
 			}
-
-			// Close explicitly after the copy: a deferred Close
-			// inside this WalkDir loop would hold every raw file
-			// open until the whole .aix is packed.
 			_, copyErr := io.Copy(w, f)
 			f.Close()
 			if copyErr != nil {
-				return fmt.Errorf("failed to write %s into the .aix: %w", rel, copyErr)
+				err = fmt.Errorf("failed to write %s into the .aix: %w", e.rel, copyErr)
+				break
 			}
 		}
-		return nil
-	})
+	}
 
+	bc.profileNested("assemble zip pack", zipT0)
 	zwClosed = true
 	if closeErr := zw.Close(); closeErr != nil && err == nil {
 		err = closeErr
