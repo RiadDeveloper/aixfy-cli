@@ -3,9 +3,9 @@ package commands
 import (
 	"bytes"
 	"encoding/gob"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"aixfy/pkg/buildstate"
 	"aixfy/pkg/services"
@@ -137,10 +137,21 @@ func (c *trimRefsCache) save() {
 	_ = writeFileAtomic(c.path, buf.Bytes(), 0644)
 }
 
+// Keys are built by concatenation, not fmt.Sprintf: the trim
+// scan builds one per program class and the fixpoint one per
+// reachable library class on every R8 edit build (speed round
+// 2026-12-16). The byte shape is unchanged, so existing cache
+// files stay valid.
 func trimRefsKey(entryName string, crc uint32, size uint64) string {
-	return fmt.Sprintf("%s\x00%d\x00%d", entryName, crc, size)
+	return entryName + "\x00" + strconv.FormatUint(uint64(crc), 10) + "\x00" + strconv.FormatUint(size, 10)
 }
 
 func trimSupersKey(jarPath string, jarSize, jarMtime int64, class string) string {
-	return fmt.Sprintf("%s\x00%d\x00%d\x00%s", jarPath, jarSize, jarMtime, class)
+	return trimSupersPrefix(jarPath, jarSize, jarMtime) + class
+}
+
+// trimSupersPrefix is the per-jar half of trimSupersKey, built
+// once per jar by the fixpoint instead of once per class.
+func trimSupersPrefix(jarPath string, jarSize, jarMtime int64) string {
+	return jarPath + "\x00" + strconv.FormatInt(jarSize, 10) + "\x00" + strconv.FormatInt(jarMtime, 10) + "\x00"
 }

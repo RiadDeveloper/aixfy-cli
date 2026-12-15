@@ -706,21 +706,21 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 		}
 		return readZipEntry(f)
 	}
-	jarStats := make(map[int][2]int64)
+	jarPrefixes := make(map[int]string)
 	supersKey := func(jarIdx int, class string) (string, bool) {
 		if refsCache == nil {
 			return "", false
 		}
-		st, ok := jarStats[jarIdx]
+		prefix, ok := jarPrefixes[jarIdx]
 		if !ok {
 			info, err := os.Stat(allJars[jarIdx])
 			if err != nil {
 				return "", false
 			}
-			st = [2]int64{info.Size(), info.ModTime().UnixNano()}
-			jarStats[jarIdx] = st
+			prefix = trimSupersPrefix(allJars[jarIdx], info.Size(), info.ModTime().UnixNano())
+			jarPrefixes[jarIdx] = prefix
 		}
-		return trimSupersKey(allJars[jarIdx], st[0], st[1], class), true
+		return prefix + class, true
 	}
 	for len(queue) > 0 {
 		class := queue[len(queue)-1]
