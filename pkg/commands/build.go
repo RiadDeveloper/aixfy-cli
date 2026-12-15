@@ -55,7 +55,14 @@ type BuildCommand struct {
 	// compact "where the time went" line, so the author sees
 	// at a glance what a build actually cost.
 	profileSteps []profileStep
-	keepKotlin   bool
+	// kotlinDaemonServed / xtendDaemonServed record that the
+	// daemon served that language compile, so the outer
+	// profile step (the one the breakdown shows) carries the
+	// "(daemon)" label instead of a second inner step
+	// double-counting the same seconds.
+	kotlinDaemonServed bool
+	xtendDaemonServed  bool
+	keepKotlin         bool
 	// kotlinRefMemo caches mergedJarsRefKotlin results per build
 	// (S14): the same jar list is scanned three times per build
 	// (the keepKotlin flip, the stdlib fallback, the stdlib
@@ -403,6 +410,11 @@ type BuildCommand struct {
 type profileStep struct {
 	name string
 	took time.Duration
+	// nested marks a step measured inside another profiled
+	// step (the R8 trim's owners/program-scan/fixpoint inside
+	// "r8 classpath trim"): debug detail only, never in the
+	// breakdown, or the same seconds count twice.
+	nested bool
 }
 
 // profile logs how long a build step took, at debug level only:
@@ -426,6 +438,15 @@ func (bc *BuildCommand) profileDur(step string, took time.Duration) {
 	bc.lgr.Dbg(fmt.Sprintf("profile: %s took %s", step, took.Round(time.Millisecond)))
 }
 
+// profileNested is profile for a step inside another
+// profiled step: recorded for the debug log, excluded from
+// the breakdown so nested seconds never double-count.
+func (bc *BuildCommand) profileNested(step string, since time.Time) {
+	took := time.Since(since)
+	bc.profileSteps = append(bc.profileSteps, profileStep{name: step, took: took, nested: true})
+	bc.lgr.Dbg(fmt.Sprintf("profile: %s took %s (nested)", step, took.Round(time.Millisecond)))
+}
+
 // profileBreakdown renders the slow recorded steps as one
 // compact line — "kotlin 2.9s · r8 run 12.5s · dex d8 run 1.1s"
 // — in the order they ran. Steps under half a second are left
@@ -433,7 +454,7 @@ func (bc *BuildCommand) profileDur(step string, took time.Duration) {
 func (bc *BuildCommand) profileBreakdown() string {
 	var parts []string
 	for _, s := range bc.profileSteps {
-		if s.took < 500*time.Millisecond {
+		if s.nested || s.took < 500*time.Millisecond {
 			continue
 		}
 		parts = append(parts, fmt.Sprintf("%s %s", s.name, s.took.Round(100*time.Millisecond)))
@@ -2968,7 +2989,11 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		if err != nil {
 			return err
 		}
-		bc.profile("xtend", xtendT0)
+		xtendLabel := "xtend"
+		if bc.xtendDaemonServed {
+			xtendLabel = "xtend (daemon)"
+		}
+		bc.profile(xtendLabel, xtendT0)
 		bc.lgr.Info(fmt.Sprintf("Xtend compiled %d file(s) in %s", len(xtendFiles), time.Since(xtendT0).Round(time.Millisecond)))
 		javaFiles = append(javaFiles, generated...)
 	}
@@ -2978,7 +3003,11 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		if err := bc.compileKtFiles(cfg, compileClasspath, cfg.Kotlin.CompilerVersion, ktFiles); err != nil {
 			return err
 		}
-		bc.profile("kotlin", ktT0)
+		kotlinLabel := "kotlin"
+		if bc.kotlinDaemonServed {
+			kotlinLabel = "kotlin (daemon)"
+		}
+		bc.profile(kotlinLabel, ktT0)
 		bc.lgr.Info(fmt.Sprintf("Kotlin compiled %d file(s) in %s", len(ktFiles), time.Since(ktT0).Round(time.Millisecond)))
 	}
 
@@ -3550,7 +3579,6 @@ func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, 
 	if !kotlinDaemonEnabled(bc.noDaemon) {
 		return false, nil
 	}
-	t0 := time.Now()
 	client := newKotlinDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, aixfycJar)
 	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolKotlin))
@@ -3566,7 +3594,7 @@ func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, 
 		}
 		return false, nil
 	}
-	bc.profile("kotlin (daemon)", t0)
+	bc.kotlinDaemonServed = true
 	return true, err
 }
 

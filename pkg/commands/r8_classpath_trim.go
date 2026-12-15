@@ -550,7 +550,7 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 		}
 	}
 
-	bc.profile("r8 trim owners", ownersT0)
+	bc.profileNested("r8 trim owners", ownersT0)
 	// Program classes and everything they reference.
 	prog, err := zip.OpenReader(programJar)
 	if err != nil {
@@ -672,9 +672,9 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 	for _, name := range rulesSupertypeNames(rules) {
 		add(name)
 	}
-	bc.profile("r8 trim program scan", scanT0)
+	bc.profileNested("r8 trim program scan", scanT0)
 	fixpointT0 := time.Now()
-	defer bc.profile("r8 trim fixpoint", fixpointT0)
+	defer bc.profileNested("r8 trim fixpoint", fixpointT0)
 
 	// Supertype fixpoint: walk each reachable library type's
 	// superclass/interfaces, in every jar that provides it.

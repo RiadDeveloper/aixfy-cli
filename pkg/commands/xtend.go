@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/jarsecurity"
@@ -296,7 +295,6 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 		bc.lgr.Dbg(fmt.Sprintf("Xtend daemon unavailable: could not determine Java version: %v", err))
 		return false, nil
 	}
-	t0 := time.Now()
 	client := newXtendDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, driverJar)
 	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolXtend))
@@ -312,7 +310,7 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 		}
 		return false, nil
 	}
-	bc.profile("xtend (daemon)", t0)
+	bc.xtendDaemonServed = true
 	return true, err
 }
 
