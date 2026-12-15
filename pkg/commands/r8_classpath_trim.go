@@ -535,6 +535,7 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 	// Owner map over android.jar (index 0) + the classpath jars,
 	// from the shared jarScan listings the dedup trio already made.
 	allJars := append([]string{androidJar}, libraryJars...)
+	ownersT0 := time.Now()
 	owners := make(map[string][]int)
 	jarClassCounts := make([]int, len(allJars))
 	for idx, jar := range allJars {
@@ -549,6 +550,7 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 		}
 	}
 
+	bc.profile("r8 trim owners", ownersT0)
 	// Program classes and everything they reference.
 	prog, err := zip.OpenReader(programJar)
 	if err != nil {
@@ -581,6 +583,7 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 	// main cost, and it runs on every R8 build, cache hits
 	// included. zip.File.Open is safe for concurrent use (each
 	// open gets its own section reader over the shared file).
+	scanT0 := time.Now()
 	var classFiles []*zip.File
 	for _, f := range prog.File {
 		if strings.HasSuffix(f.Name, ".class") && !f.FileInfo().IsDir() {
@@ -597,9 +600,16 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 	if workers < 1 {
 		workers = 1
 	}
+	// Per-entry refs cache (trim_refs_cache.go): an unchanged
+	// class's referenced types come from the cache by central-
+	// directory identity, no decompression. Workers read the
+	// loaded map concurrently and collect their misses for the
+	// merge below; the cache is saved once, after the fixpoint.
+	refsCache := bc.loadTrimRefsCache()
 	type scanResult struct {
-		refs map[string]bool
-		err  error
+		refs  map[string]bool
+		fresh map[string][]string
+		err   error
 	}
 	results := make([]scanResult, workers)
 	var wg sync.WaitGroup
@@ -608,22 +618,49 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 		go func(w int) {
 			defer wg.Done()
 			refs := make(map[string]bool)
+			fresh := make(map[string][]string)
 			for i := w; i < len(classFiles); i += workers {
 				f := classFiles[i]
+				if refsCache != nil {
+					if cached, ok := refsCache.data.Refs[trimRefsKey(f.Name, f.CRC32, f.UncompressedSize64)]; ok {
+						for _, ref := range cached {
+							refs[ref] = true
+						}
+						continue
+					}
+				}
 				data, rerr := readZipEntry(f)
 				if rerr != nil {
 					results[w].err = fmt.Errorf("reading %s from the merged jar: %w", f.Name, rerr)
 					return
 				}
-				if !classReferencedTypes(data, refs) {
+				classRefs := make(map[string]bool)
+				if !classReferencedTypes(data, classRefs) {
 					results[w].err = fmt.Errorf("parsing %s in the merged jar", f.Name)
 					return
 				}
+				list := make([]string, 0, len(classRefs))
+				for ref := range classRefs {
+					refs[ref] = true
+					list = append(list, ref)
+				}
+				sort.Strings(list)
+				fresh[trimRefsKey(f.Name, f.CRC32, f.UncompressedSize64)] = list
 			}
 			results[w].refs = refs
+			results[w].fresh = fresh
 		}(w)
 	}
 	wg.Wait()
+	if refsCache != nil {
+		for _, res := range results {
+			for key, list := range res.fresh {
+				refsCache.data.Refs[key] = list
+				refsCache.dirty = true
+			}
+		}
+		defer refsCache.save()
+	}
 	for _, res := range results {
 		if res.err != nil {
 			return nil, 0, 0, res.err
@@ -635,6 +672,9 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 	for _, name := range rulesSupertypeNames(rules) {
 		add(name)
 	}
+	bc.profile("r8 trim program scan", scanT0)
+	fixpointT0 := time.Now()
+	defer bc.profile("r8 trim fixpoint", fixpointT0)
 
 	// Supertype fixpoint: walk each reachable library type's
 	// superclass/interfaces, in every jar that provides it.
@@ -666,10 +706,34 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 		}
 		return readZipEntry(f)
 	}
+	jarStats := make(map[int][2]int64)
+	supersKey := func(jarIdx int, class string) (string, bool) {
+		if refsCache == nil {
+			return "", false
+		}
+		st, ok := jarStats[jarIdx]
+		if !ok {
+			info, err := os.Stat(allJars[jarIdx])
+			if err != nil {
+				return "", false
+			}
+			st = [2]int64{info.Size(), info.ModTime().UnixNano()}
+			jarStats[jarIdx] = st
+		}
+		return trimSupersKey(allJars[jarIdx], st[0], st[1], class), true
+	}
 	for len(queue) > 0 {
 		class := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
 		for _, jarIdx := range owners[class] {
+			if key, ok := supersKey(jarIdx, class); ok {
+				if cached, hit := refsCache.data.Supers[key]; hit {
+					for _, name := range cached {
+						add(name)
+					}
+					continue
+				}
+			}
 			data, rerr := libraryClassBytes(jarIdx, class)
 			if rerr != nil {
 				return nil, 0, 0, fmt.Errorf("reading reachable library class %s: %w", class, rerr)
@@ -677,6 +741,10 @@ func (bc *BuildCommand) computeR8ClasspathTrim(programJar, androidJar string, li
 			super, ifaces, ok := classSupertypesLean(data)
 			if !ok {
 				return nil, 0, 0, fmt.Errorf("parsing reachable library class %s in %s", class, filepath.Base(allJars[jarIdx]))
+			}
+			if key, ok := supersKey(jarIdx, class); ok {
+				refsCache.data.Supers[key] = append([]string{super}, ifaces...)
+				refsCache.dirty = true
 			}
 			add(super)
 			for _, iface := range ifaces {
