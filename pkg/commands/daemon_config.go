@@ -26,7 +26,7 @@ import (
 // edit compiles in ~1s warm instead of ~17s of cold JVM
 // class loading). The cost is RAM: the five JVMs together
 // hold ~1.09 GB resident while running, each exiting by
-// itself after 600s idle. `aixfy daemon disable` is the
+// itself after 1800s idle. `aixfy daemon disable` is the
 // persistent opt-out for a machine that cannot spare it;
 // `aixfy daemon enable` turns them back on;
 // `aixfy daemon status` shows the effective state per tool.
@@ -200,7 +200,7 @@ func newDaemonConfigCmd() *cobra.Command {
 	daemonCmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Turn the warm build daemons on or off for every build on this machine.",
-		Long:  "The five warm daemons (Kotlin, Xtend, javac, R8, D8) keep one JVM per tool hot across builds, so repeat builds skip the compiler JVM startup — a Kotlin edit compiles in ~1s instead of ~17s cold, for example. They are on by default on desktop and Android alike. Together they hold about 1.09 GB of RAM while running; each one exits by itself after 600s idle.\n\n`aixfy daemon disable` turns them off persistently for every later build on this machine (for a machine that cannot spare the RAM), and `aixfy daemon enable` turns them back on — no per-shell environment variables either way. A per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) still overrides the config in both directions, and --no-daemon / AIXFY_NO_DAEMON=1 on a build always wins. The individual *-daemon commands (kotlin-daemon, xtend-daemon, javac-daemon, r8-daemon, d8-daemon) start, stop and inspect each daemon by hand.",
+		Long:  "The five warm daemons (Kotlin, Xtend, javac, R8, D8) keep one JVM per tool hot across builds, so repeat builds skip the compiler JVM startup — a Kotlin edit compiles in ~1s instead of ~17s cold, for example. They are on by default on desktop and Android alike. Together they hold about 1.09 GB of RAM while running; each one exits by itself after 1800s idle.\n\n`aixfy daemon disable` turns them off persistently for every later build on this machine (for a machine that cannot spare the RAM), and `aixfy daemon enable` turns them back on — no per-shell environment variables either way. A per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) still overrides the config in both directions, and --no-daemon / AIXFY_NO_DAEMON=1 on a build always wins. The individual *-daemon commands (kotlin-daemon, xtend-daemon, javac-daemon, r8-daemon, d8-daemon) start, stop and inspect each daemon by hand.",
 		Args:  noPositionalArgs,
 	}
 	enableCmd := &cobra.Command{
@@ -216,7 +216,7 @@ func newDaemonConfigCmd() *cobra.Command {
 			}
 			lgr.Info("Warm daemons enabled for every build on this machine.")
 			lgr.Info("Saved to " + path + " — builds read it automatically, no environment variables needed.")
-			lgr.Info("Cost: the five daemons (Kotlin, Xtend, javac, R8, D8) together hold about 1.09 GB of RAM while running, and each exits by itself after 600s idle. They start in the background when a build first needs them, so the first build may still compile cold while they warm up.")
+			lgr.Info("Cost: the five daemons (Kotlin, Xtend, javac, R8, D8) together hold about 1.09 GB of RAM while running, and each exits by itself after 1800s idle. They spawn overlapped with the first build that needs them and serve that build's phases as their first runs, so later builds reuse them warm.")
 			lgr.Info("Overrides still win: AIXFY_<TOOL>_DAEMON=0 turns one tool off, and --no-daemon (or AIXFY_NO_DAEMON=1) turns them all off for one build. Run `aixfy daemon disable` to turn them off persistently.")
 		},
 	}
@@ -232,7 +232,7 @@ func newDaemonConfigCmd() *cobra.Command {
 				os.Exit(1)
 			}
 			lgr.Info("Warm daemons disabled for every build on this machine (" + path + ").")
-			lgr.Info("Builds compile in fresh JVMs again — slower, but no daemon RAM — unless a per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) turns one back on for a shell. Daemons already running are no longer used by builds and exit by themselves after 600s idle; the *-daemon stop commands stop them now. Run `aixfy daemon enable` to turn them back on.")
+			lgr.Info("Builds compile in fresh JVMs again — slower, but no daemon RAM — unless a per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) turns one back on for a shell. Daemons already running are no longer used by builds and exit by themselves after 1800s idle; the *-daemon stop commands stop them now. Run `aixfy daemon enable` to turn them back on.")
 		},
 	}
 	statusCmd := &cobra.Command{
@@ -261,7 +261,7 @@ func newDaemonConfigCmd() *cobra.Command {
 				_, reason := daemonEnablementReason(tool)
 				lgr.Info(fmt.Sprintf("%s daemon: %s", tool.Name, reason))
 			}
-			lgr.Info("Per-build override: --no-daemon (or AIXFY_NO_DAEMON=1) always wins. Running daemons exit after 600s idle; together they hold about 1.09 GB of RAM.")
+			lgr.Info("Per-build override: --no-daemon (or AIXFY_NO_DAEMON=1) always wins. Running daemons exit after 1800s idle; together they hold about 1.09 GB of RAM.")
 		},
 	}
 	daemonCmd.AddCommand(enableCmd, disableCmd, statusCmd)

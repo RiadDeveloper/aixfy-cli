@@ -338,3 +338,21 @@ func TestDaemonStartQueueProcessWideAndRetirementClaim(t *testing.T) {
 		t.Error("retirement claim must dedup within the build")
 	}
 }
+
+// Daemon lifecycle guards (2026-12-15 phone always-cold
+// report): idle is long enough to survive a real
+// edit-build-fix loop, and the compile/lifetime caps bound
+// residency without guaranteeing a cold build every few
+// builds. Warmup compiles count toward the cap, so the cap
+// must stay well above the warmup count.
+func TestDaemonLifecycleGuards(t *testing.T) {
+	if daemonIdleSeconds < 1800 {
+		t.Errorf("daemonIdleSeconds = %d, want >= 1800 (30m idle)", daemonIdleSeconds)
+	}
+	if daemonMaxCompiles < 50 {
+		t.Errorf("daemonMaxCompiles = %d, want >= 50", daemonMaxCompiles)
+	}
+	if daemonMaxLifetimeSec < 7200 {
+		t.Errorf("daemonMaxLifetimeSec = %d, want >= 7200 (2h)", daemonMaxLifetimeSec)
+	}
+}

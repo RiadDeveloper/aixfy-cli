@@ -21,7 +21,7 @@
 // single fat jar), so warm-vs-cold can only differ by JVM reuse
 // — which the pin checks prove. The cost is one more resident
 // JVM per tool in use, and every daemon exits by itself after
-// 600s idle, so none outstays its welcome.
+// 1800s idle, so none outstays its welcome.
 //
 // The protocol is one per tool, identical for all of them (v1,
 // one TCP connection per request, all lines LF):
@@ -113,15 +113,24 @@ import (
 // daemon that hears nothing for this long exits by itself, so it
 // can never outstay its welcome holding phone RAM. The client
 // passes them explicitly so a default change on either side
-// cannot silently drift apart. Idle is 10 minutes, not 2: a real
-// edit-build-fix-build loop is minutes apart, and a 120s idle
-// meant the daemon died between almost every build in real use,
-// so the warm path rarely paid. The 25-compile / 30-minute
-// lifetime caps still bound the total residency.
+// cannot silently drift apart. Idle is 30 minutes (raised from
+// 10 on 2026-12-15, the phone always-cold report): a real
+// edit-build-fix-build loop is minutes apart, and even 600s
+// meant the daemon died between builds in real use — reading
+// docs, fixing a block, answering a message — so the warm path
+// rarely paid. The app stops every daemon on exit/trim anyway,
+// and a desktop daemon holding RAM for 30 idle minutes is the
+// price of the next build being warm; `aixfy daemon disable`
+// is the opt-out. The 50-compile / 2-hour lifetime caps still
+// bound the total residency (warmup compiles count toward the
+// compile cap; at 50 that is 2 of 50, not 2 of 25), and a
+// retiring daemon's replacement warms in the background while
+// the next build queues behind that warmup or spawn-serves —
+// never a guaranteed cold build at the cap.
 const (
-	daemonIdleSeconds    = 600
-	daemonMaxCompiles    = 25
-	daemonMaxLifetimeSec = 1800
+	daemonIdleSeconds    = 1800
+	daemonMaxCompiles    = 50
+	daemonMaxLifetimeSec = 7200
 )
 
 // daemonDialTimeout bounds the connect to a daemon that is
@@ -430,7 +439,7 @@ func (c *compilerDaemonClient) fingerprintJars() []string {
 // warm JVMs full-tiered on the theory that C2 pays back over a
 // daemon's life; T3 measured the opposite for Kotlin (C2
 // compiler threads steal cores from short compiles, ~1.5-2x
-// slower per warm request, no crossover inside the 25-compile
+// slower per warm request, no crossover inside the compile
 // cap), and the T7 A/B/A (same box, daemons restarted per leg,
 // steady builds) measured the same for the other three:
 // XtendTest warm phases full-tiered -> capped: xtend ~405ms ->

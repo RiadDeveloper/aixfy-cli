@@ -32,7 +32,7 @@ package commands
 // repetition, that warms.
 //
 // The realistic compile writes only under the daemon's warmup
-// dir, counts as one compile against the daemon's 25-compile cap
+// dir, counts as one compile against the daemon's 50-compile cap
 // (like the main warmup), and its failure never un-warms the
 // daemon: the marker already landed, extras are best-effort.
 

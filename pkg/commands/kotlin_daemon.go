@@ -86,7 +86,7 @@ var kotlinDaemonTool = compilerDaemonTool{
 		// (T3 harness, KtBasic, 12 rounds) the full-tiered
 		// daemon JVM compiles ~1.5-2x slower per request than
 		// the C1-capped one, with no crossover inside the
-		// daemon's 25-compile cap. Output bytes are identical
+		// daemon's compile cap. Output bytes are identical
 		// either way (the cold path has always run capped).
 		return append(fastJVMArgs(), kotlinCompilerAddOpensArgs(javaMajor)...)
 	},

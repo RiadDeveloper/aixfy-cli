@@ -714,7 +714,7 @@ Simply type aixfy help [path to command] for full details.`,
 // (default-on everywhere since 2026-12-14, with the opt-outs
 // named).
 func daemonLong(benefit, envVar string) string {
-	return benefit + " It is on by default on desktop and Android alike and starts itself when a build needs it (the Android app also warms it at launch). Run `aixfy daemon disable` to turn every daemon off persistently, set " + envVar + "=0 to turn just this one off per shell, or start it by hand with the start subcommand below. --no-daemon on a build (or AIXFY_NO_DAEMON=1) forces it off anywhere. It exits by itself after 600s idle, and never breaks a build when it is unavailable (the build falls back to a cold run)."
+	return benefit + " It is on by default on desktop and Android alike and starts itself when a build needs it (the Android app also warms it at launch). Run `aixfy daemon disable` to turn every daemon off persistently, set " + envVar + "=0 to turn just this one off per shell, or start it by hand with the start subcommand below. --no-daemon on a build (or AIXFY_NO_DAEMON=1) forces it off anywhere. It exits by itself after 1800s idle, and never breaks a build when it is unavailable (the build falls back to a cold run)."
 }
 
 // daemonStepStart/daemonStepDone bracket a daemon start/stop:
@@ -880,7 +880,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	// Kotlin daemon commands — the warm-JVM Kotlin compiler
 	// (see kotlin_daemon.go). The daemon starts itself on the
-	// first Kotlin build, exits by itself after 600s idle, and
+	// first Kotlin build, exits by itself after 1800s idle, and
 	// never breaks a build when it is unavailable. These three
 	// subcommands are the manual controls: start it and warm it
 	// up (the app calls this at launch, so the first build
@@ -1031,7 +1031,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// Xtend daemon commands — the warm-JVM Xtend compiler
 	// (see xtend_daemon.go). Same shape as kotlin-daemon: the
 	// daemon starts itself on the first Xtend build, exits by
-	// itself after 600s idle, and never breaks a build when it
+	// itself after 1800s idle, and never breaks a build when it
 	// is unavailable. These three subcommands are the manual
 	// controls: start it and warm it up (the app calls this at
 	// launch, so the first build compiles warm), stop it now
@@ -1181,7 +1181,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// Javac daemon commands — the warm-JVM javac compiler (see
 	// javac_daemon.go). Same shape as kotlin-daemon /
 	// xtend-daemon: the daemon starts itself on the first Java
-	// build, exits by itself after 600s idle, and never breaks a
+	// build, exits by itself after 1800s idle, and never breaks a
 	// build when it is unavailable. These three subcommands are
 	// the manual controls: start it and warm it up (the app
 	// calls this at launch, so the first build compiles warm),
@@ -1330,7 +1330,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// D8 daemon commands — the warm-JVM D8 dexer (see
 	// d8_daemon.go). Same shape as javac-daemon: the daemon
 	// starts itself on the first dex run, exits by itself after
-	// 600s idle, and never breaks a build when it is
+	// 1800s idle, and never breaks a build when it is
 	// unavailable. These three subcommands are the manual
 	// controls: start it and warm it up (the app calls this at
 	// launch, so the first build dexes warm), stop it now (the
@@ -1477,7 +1477,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// R8 daemon commands — the warm-JVM R8 shrinker (see
 	// r8_daemon.go). Same shape as d8-daemon: the daemon starts
 	// itself on the first cache-miss shrink, exits by itself
-	// after 600s idle, and never breaks a build when it is
+	// after 1800s idle, and never breaks a build when it is
 	// unavailable. These three subcommands are the manual
 	// controls: start it and warm it up (the app calls this at
 	// launch, so the first shrink runs warm), stop it now (the
