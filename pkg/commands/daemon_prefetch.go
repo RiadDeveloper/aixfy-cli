@@ -81,12 +81,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/services"
 )
 
 // Daemon tool keys for prefetch selection and the per-build
@@ -118,6 +120,24 @@ const daemonStartAfterBuildLockEnv = "AIXFY_DAEMON_START_AFTER_BUILD_LOCK"
 // "no stop recorded yet at spawn"; absent means an explicit
 // start, which is never cancelled.
 const daemonStartEpochEnv = "AIXFY_DAEMON_START_EPOCH"
+
+// daemonStartDelayEnv tells a `<tool>-daemon start` child to
+// wait this many milliseconds before even checking the build
+// lock. Set only on the create-time prewarm children (see
+// spawnCreateDaemonWarmers): `aixfy create` returns instantly
+// and the author usually presses build seconds later — the
+// grace delay lets that first build take the lock first, so
+// the warmers then behave as post-build warmers and never
+// compete with it; when the author instead reads the scaffold
+// first, warming starts after the delay and the first build
+// finds the daemons warm.
+const daemonStartDelayEnv = "AIXFY_DAEMON_START_DELAY_MS"
+
+// createDaemonPrewarmDelayMs is the grace delay above. Two
+// seconds covers a scripted `create && cd && build` chain and
+// a fast human; it is short enough that a human who opens the
+// project first still gets warm daemons.
+const createDaemonPrewarmDelayMs = 2000
 
 // daemonWarmerEpoch reads the warmer child's epoch snapshot
 // from its environment (see daemonStartEpochEnv).
@@ -396,6 +416,12 @@ func detachedWarmerCommand(tool, exe, lockPath, epoch, cwd string, env []string)
 // the daemon start itself needs no build lock, and the
 // cross-process daemon locks dedup concurrent warmers.
 func waitForBuildLockRelease() {
+	if delayMs, err := strconv.Atoi(os.Getenv(daemonStartDelayEnv)); err == nil && delayMs > 0 {
+		if delayMs > 60000 {
+			delayMs = 60000
+		}
+		time.Sleep(time.Duration(delayMs) * time.Millisecond)
+	}
 	lockPath := os.Getenv(daemonStartAfterBuildLockEnv)
 	if lockPath == "" {
 		return
@@ -560,4 +586,82 @@ func (bc *BuildCommand) prefetchJavacDaemon(_ []string) {
 	}
 	client := newJavacDaemonClient(bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, toolsJar)
 	bc.startDaemonInBackground(daemonToolJavac, client, nil, "", false)
+}
+
+// spawnCreateDaemonWarmers arranges detached daemon warmers
+// for a just-created project, so the author's first build —
+// the complaint this round exists for — finds the language,
+// javac, D8 and (for Kotlin/Xtend, whose templates force it)
+// R8 daemons already warm instead of paying every cold JVM
+// phase serially. Create itself stays instant: the children
+// are detached `aixfy <tool>-daemon start` processes in the
+// project dir, carrying the project's build-lock path, a
+// stop-epoch snapshot and the grace delay (see
+// daemonStartDelayEnv), so a build pressed immediately wins
+// the lock and the warmers queue behind it exactly like the
+// post-build warmers, while a build pressed after reading
+// the scaffold finds warm daemons. This is daemon prewarm,
+// not background building: nothing compiles the project, and
+// every opt-out (daemon disable, AIXFY_NO_DAEMON, per-tool
+// env) is respected through the same enablement checks the
+// build's prefetch uses. Best-effort throughout: a spawn
+// failure is a debug line and the first build simply compiles
+// cold, as before.
+func spawnCreateDaemonWarmers(fs *services.FileService, lgr *services.Logger, projectDir, lang string) {
+	enabled := func(tool string) bool {
+		switch tool {
+		case daemonToolXtend:
+			return xtendDaemonEnabled(false)
+		case daemonToolKotlin:
+			return kotlinDaemonEnabled(false)
+		case daemonToolJavac:
+			return javacDaemonEnabled(false)
+		case daemonToolD8:
+			return d8DaemonEnabled(false)
+		case daemonToolR8:
+			return r8DaemonEnabled(false)
+		}
+		return false
+	}
+	tools := createDaemonPrewarmTools(lang, enabled)
+	if len(tools) == 0 {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	lockPath := filepath.Join(projectDir, ".AIXFY", buildLockFileName)
+	// Stagger the warmers behind the language daemon on
+	// low-core machines: four warmup JVMs at once on 1.5-4
+	// cores starve each other and the expensive language
+	// warmup (Kotlin ~19s sandbox alone) finishes last
+	// instead of first. On 6+ cores they all start together.
+	staggerMs := 0
+	if runtime.NumCPU() < 6 {
+		staggerMs = 3000
+	}
+	for i, tool := range tools {
+		epoch := ""
+		if toolStruct, ok := daemonToolStruct(tool); ok {
+			epoch = newCompilerDaemonClient(toolStruct, fs, nil, nil, false, "", 0, "").readStopEpoch()
+		}
+		cmd := detachedWarmerCommand(tool, exe, lockPath, epoch, projectDir, os.Environ())
+		cmd.Env = append(cmd.Env, daemonStartDelayEnv+"="+strconv.Itoa(createDaemonPrewarmDelayMs+i*staggerMs))
+		if err := cmd.Start(); err != nil {
+			lgr.Dbg(fmt.Sprintf("%s daemon create-time warmer did not spawn (%v) — the first build compiles cold and retries", tool, err))
+			continue
+		}
+		_ = cmd.Process.Release()
+	}
+}
+
+// createDaemonPrewarmTools picks the daemons a just-created
+// project of lang will need on its first build: the language
+// daemon, javac and D8 always, R8 only for Kotlin/Xtend
+// (their templates force it — resolveShrinkers; the Java
+// template ships R8 off, so an R8 warmer would be pure
+// waste). Disabled tools are dropped by enabled.
+func createDaemonPrewarmTools(lang string, enabled func(string) bool) []string {
+	return selectDaemonPrefetchTools(lang == "xtend", lang == "kotlin", lang != "java", enabled)
 }

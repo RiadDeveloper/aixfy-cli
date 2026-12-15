@@ -691,3 +691,20 @@ func TestPrefetchFingerprintMatchesBuildFingerprint(t *testing.T) {
 		t.Errorf("r8 prefetch fingerprint jars = %v, want 4 entries incl. asm + strip-debug", r8Prefetch.fingerprintJars())
 	}
 }
+
+func TestCreateDaemonPrewarmTools(t *testing.T) {
+	all := func(string) bool { return true }
+	none := func(string) bool { return false }
+	for lang, want := range map[string]string{
+		"java":   "javac,d8",
+		"kotlin": "kotlin,javac,d8,r8",
+		"xtend":  "xtend,javac,d8,r8",
+	} {
+		if got := strings.Join(createDaemonPrewarmTools(lang, all), ","); got != want {
+			t.Errorf("createDaemonPrewarmTools(%q) = %q, want %q", lang, got, want)
+		}
+		if got := createDaemonPrewarmTools(lang, none); len(got) != 0 {
+			t.Errorf("createDaemonPrewarmTools(%q, none enabled) = %v, want empty", lang, got)
+		}
+	}
+}

@@ -569,6 +569,12 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// that simply has no JDK yet.
 	c.lgr.StopTask(true)
 
+	// Warm the build daemons in the background so the first
+	// build does not pay every cold JVM phase (see
+	// spawnCreateDaemonWarmers). Detached and best-effort:
+	// create returns instantly either way.
+	spawnCreateDaemonWarmers(c.fs, c.lgr, projectDir, lang)
+
 	// Print success info — downgraded when the editor files did not
 	// all land: the old code printed SUCCESS even then.
 	relDir, _ := filepath.Rel(c.fs.Cwd, projectDir)
