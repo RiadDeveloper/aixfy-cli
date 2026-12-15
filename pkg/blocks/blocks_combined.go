@@ -1,6 +1,9 @@
 package blocks
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/color"
@@ -33,6 +36,10 @@ func WriteCombinedBlocksImage(compDir string) error {
 // order. When ordered is nil, the PNGs are globbed in the fixed
 // Event→Method→Getter→Setter→Designer→Helper order instead.
 func WriteCombinedBlocksImageOrdered(compDir string, ordered []string) error {
+	return writeCombinedBlocksImageOrdered(compDir, ordered, nil)
+}
+
+func writeCombinedBlocksImageOrdered(compDir string, ordered []string, cache *pngCache) error {
 	var paths []string
 	if ordered != nil {
 		for _, rel := range ordered {
@@ -52,7 +59,7 @@ func WriteCombinedBlocksImageOrdered(compDir string, ordered []string) error {
 	// No blocks left (a renamed/removed block, or every block
 	// gone) is handled inside stackPathsToPNG: the stale combined
 	// image is removed instead of being left in place.
-	return stackPathsToPNG(compDir, "blocks.png", paths)
+	return stackPathsToPNGCached(compDir, "blocks.png", paths, cache)
 }
 
 // WriteComponentsImage stacks every component's blocks.png in a
@@ -65,6 +72,10 @@ func WriteCombinedBlocksImageOrdered(compDir string, ordered []string) error {
 // component with no blocks (no blocks.png) is skipped; if no
 // component has blocks, a stale components.png is removed instead.
 func WriteComponentsImage(platformDir string, compNames []string) error {
+	return writeComponentsImage(platformDir, compNames, nil)
+}
+
+func writeComponentsImage(platformDir string, compNames []string, cache *pngCache) error {
 	var paths []string
 	for _, name := range compNames {
 		p := filepath.Join(platformDir, name, "blocks.png")
@@ -79,7 +90,7 @@ func WriteComponentsImage(platformDir string, compNames []string) error {
 	// A component with no blocks (no blocks.png) is skipped above;
 	// when no component has blocks at all the stale components.png
 	// is removed inside stackPathsToPNG instead of being left.
-	return stackPathsToPNG(platformDir, "components.png", paths)
+	return stackPathsToPNGCached(platformDir, "components.png", paths, cache)
 }
 
 // stackPathsToPNG decodes the PNGs in paths, stacks them vertically
@@ -88,9 +99,40 @@ func WriteComponentsImage(platformDir string, compNames []string) error {
 // when paths is empty — or every PNG is unreadable — a stale file at
 // the destination is removed instead of being left in place.
 func stackPathsToPNG(dir, name string, paths []string) error {
+	return stackPathsToPNGCached(dir, name, paths, nil)
+}
+
+// stackPathsToPNGCached is stackPathsToPNG with the per-block PNG
+// content cache (png_cache.go): the combined image is a pure
+// function of its ordered input PNGs, so a hit on their hashes
+// serves the stored stacked bytes and skips decode + stack +
+// encode. Input bytes are read and hashed either way (cheap
+// next to decoding them); a corrupt input still fails loudly in
+// decodePNGs on the miss path exactly as before.
+func stackPathsToPNGCached(dir, name string, paths []string, cache *pngCache) error {
 	if len(paths) == 0 {
 		_ = os.Remove(filepath.Join(dir, name))
 		return nil
+	}
+	key := ""
+	if cache != nil {
+		hashes := make([]string, 0, len(paths))
+		for _, p := range paths {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				// Let decodePNGs produce the loud error below.
+				hashes = nil
+				break
+			}
+			sum := sha256.Sum256(data)
+			hashes = append(hashes, hex.EncodeToString(sum[:]))
+		}
+		if hashes != nil {
+			key = cache.combinedKey(name, hashes)
+			if data, ok := cache.get(key); ok {
+				return writeBytesAtomic(dir, name, data)
+			}
+		}
 	}
 	imgs, err := decodePNGs(paths)
 	if err != nil {
@@ -101,7 +143,15 @@ func stackPathsToPNG(dir, name string, paths []string) error {
 		_ = os.Remove(filepath.Join(dir, name))
 		return nil
 	}
-	return writePNGAtomic(dir, name, stackImages(imgs))
+	if key == "" {
+		return writePNGAtomic(dir, name, stackImages(imgs))
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, stackImages(imgs)); err != nil {
+		return err
+	}
+	cache.put(key, buf.Bytes())
+	return writeBytesAtomic(dir, name, buf.Bytes())
 }
 
 // decodePNGs opens and decodes each PNG in paths, in order. A corrupt

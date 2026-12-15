@@ -194,10 +194,35 @@ func drawStringWithTriangle(ctx *gg.Context, text string, x, y, fontSize float64
 
 // RasterizeSVGToPNG takes an SVG XML byte slice, renders it to PNG at destPath, and overlays text.
 func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
+	img, err := rasterizeSVG(svgBytes)
+	if err != nil {
+		return err
+	}
+	// Write out to PNG file, atomically (writePNGAtomic: temp
+	// file + rename): the old code created destPath directly and
+	// encoded into it, so a failed encode or a killed build left
+	// a truncated PNG behind and the combiner then failed loudly
+	// on the corrupt file. A failure here now leaves the previous
+	// good PNG untouched.
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("failed to create directory for PNG: %w", err)
+	}
+	if err := writePNGAtomic(dir, filepath.Base(destPath), img); err != nil {
+		return fmt.Errorf("failed to write PNG file: %w", err)
+	}
+	return nil
+}
+
+// rasterizeSVG renders an SVG to an in-memory image: shapes via
+// oksvg, text overlaid via gg. Split from RasterizeSVGToPNG so
+// the PNG cache (png_cache.go) can encode the same image to
+// bytes it stores and serves on later builds.
+func rasterizeSVG(svgBytes []byte) (image.Image, error) {
 	// 1. Render SVG shapes using oksvg
 	icon, err := oksvg.ReadIconStream(bytes.NewReader(svgBytes))
 	if err != nil {
-		return fmt.Errorf("failed to read SVG: %w", err)
+		return nil, fmt.Errorf("failed to read SVG: %w", err)
 	}
 
 	w := int(icon.ViewBox.W)
@@ -224,7 +249,7 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 	// across all three, serialising every block's tail.
 	var doc SVGDoc
 	if err := xml.Unmarshal(svgBytes, &doc); err != nil {
-		return fmt.Errorf("failed to parse SVG XML text: %w", err)
+		return nil, fmt.Errorf("failed to parse SVG XML text: %w", err)
 	}
 
 	textMu.Lock()
@@ -312,23 +337,10 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 	}
 	textMu.Unlock()
 
-	// 3. Write out to PNG file (outside the text lock: encode +
-	// disk I/O no longer serialise behind the draw loop). Atomic
-	// (writePNGAtomic: temp file + rename): the old code created
-	// destPath directly and encoded into it, so a failed encode
-	// or a killed build left a truncated PNG behind and the
-	// combiner then failed loudly on the corrupt file. A failure
-	// here now leaves the previous good PNG untouched.
-	dir := filepath.Dir(destPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create directory for PNG: %w", err)
-	}
-
-	if err := writePNGAtomic(dir, filepath.Base(destPath), ctx.Image()); err != nil {
-		return fmt.Errorf("failed to write PNG file: %w", err)
-	}
-
-	return nil
+	// The PNG encode + disk write happen in the caller, outside
+	// the text lock: encode and I/O never serialise behind the
+	// draw loop.
+	return ctx.Image(), nil
 }
 
 func parseSVGColor(c string) string {

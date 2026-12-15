@@ -16,6 +16,18 @@ import (
 // GenerateMethodSVG); when off, only defaults are drawn — the
 // historical output, kept byte-identical.
 func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow bool) error {
+	return GenerateBlocksImagesCached(componentsJsonPath, projectDir, shadow, "")
+}
+
+// GenerateBlocksImagesCached is GenerateBlocksImages with the
+// per-block PNG content cache rooted at cacheDir (empty disables
+// it): a block whose SVG is unchanged since an earlier build
+// serves its stored PNG bytes instead of re-rasterizing, so a
+// metadata-only edit (description, version) no longer re-renders
+// the whole block set. Output bytes are identical either way —
+// see png_cache.go for the key coverage and safety argument.
+func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, shadow bool, cacheDir string) error {
+	cache := newPNGCache(cacheDir)
 	// 1. Read and parse components.json
 	data, err := os.ReadFile(componentsJsonPath)
 	if err != nil {
@@ -123,7 +135,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 					defer wg.Done()
 					svg := GenerateEventSVG(p, cName, &ev)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Event", ev.Name+".svg")
-					if err := WriteBlockPNG(dest, svg); err != nil {
+					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
 						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
 					}
 				}(platform, comp.Name, event)
@@ -139,7 +151,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 					defer wg.Done()
 					svg := GenerateMethodSVG(p, cName, &m, shadow)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Method", m.Name+".svg")
-					if err := WriteBlockPNG(dest, svg); err != nil {
+					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
 						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
 					}
 				}(platform, comp.Name, method)
@@ -159,7 +171,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 							defer wg.Done()
 							svg := GenerateGetterSVG(p, cName, &pr)
 							dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Getter", pr.Name+".svg")
-							if err := WriteBlockPNG(dest, svg); err != nil {
+							if err := writeBlockPNGCached(dest, svg, cache); err != nil {
 								fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
 							}
 						}(platform, comp.Name, prop)
@@ -173,7 +185,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 							defer wg.Done()
 							svg := GenerateSetterSVG(p, cName, &pr, designerProps, shadow)
 							dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Setter", pr.Name+".svg")
-							if err := WriteBlockPNG(dest, svg); err != nil {
+							if err := writeBlockPNGCached(dest, svg, cache); err != nil {
 								fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
 							}
 						}(platform, comp.Name, prop, comp.Properties)
@@ -191,7 +203,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 					defer wg.Done()
 					svg := GenerateDesignerSVG(p, &dp)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Designer", dp.Name+".svg")
-					if err := WriteBlockPNG(dest, svg); err != nil {
+					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
 						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
 					}
 				}(platform, comp.Name, prop)
@@ -264,7 +276,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 					defer wg.Done()
 					svg := GenerateHelperSVG(p, t, d)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Helper", t+".svg")
-					if err := WriteBlockPNG(dest, svg); err != nil {
+					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
 						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
 					}
 				}(platform, comp.Name, tag, defaultOpt)
@@ -282,31 +294,51 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 	// blocks.png), so the whole set can be shared as one file. The
 	// blocks are stacked in components.json order, not the combiner's
 	// fixed type order.
+	// The combined images are independent per platform+component
+	// (each stacks only its own directory's PNGs), so they stack
+	// concurrently; components.png below depends on every
+	// component's blocks.png and runs after this barrier. Errors
+	// keep the first-failure shape of the per-block phase.
+	var combWg sync.WaitGroup
 	for _, platform := range platforms {
 		for _, comp := range comps {
-			dir := filepath.Join(projectDir, "out", "blocks", platform, comp.Name)
-			ordered := combinedOrder(comp)
-			if err := WriteCombinedBlocksImageOrdered(dir, ordered); err != nil {
-				return fmt.Errorf("failed to write combined blocks image for %s: %w", dir, err)
-			}
+			combWg.Add(1)
+			go func(platform string, comp ComponentMetadata) {
+				defer combWg.Done()
+				dir := filepath.Join(projectDir, "out", "blocks", platform, comp.Name)
+				ordered := combinedOrder(comp)
+				if err := writeCombinedBlocksImageOrdered(dir, ordered, cache); err != nil {
+					fail(fmt.Errorf("failed to write combined blocks image for %s: %w", dir, err))
+				}
+			}(platform, comp)
 		}
+	}
+	combWg.Wait()
+	if firstErr != nil {
+		return firstErr
 	}
 
 	// One combined image per platform for the whole extension:
 	// every component's blocks.png stacked in components.json
 	// order into out/blocks/<platform>/components.png, so the
 	// extension's full block set can be shared as a single file.
-	for _, platform := range platforms {
-		names := make([]string, 0, len(comps))
-		for _, comp := range comps {
-			names = append(names, comp.Name)
-		}
-		platformDir := filepath.Join(projectDir, "out", "blocks", platform)
-		if err := WriteComponentsImage(platformDir, names); err != nil {
-			return fmt.Errorf("failed to write components image for %s: %w", platformDir, err)
-		}
+	names := make([]string, 0, len(comps))
+	for _, comp := range comps {
+		names = append(names, comp.Name)
 	}
-	return nil
+	var compWg sync.WaitGroup
+	for _, platform := range platforms {
+		compWg.Add(1)
+		go func(platform string) {
+			defer compWg.Done()
+			platformDir := filepath.Join(projectDir, "out", "blocks", platform)
+			if err := writeComponentsImage(platformDir, names, cache); err != nil {
+				fail(fmt.Errorf("failed to write components image for %s: %w", platformDir, err))
+			}
+		}(platform)
+	}
+	compWg.Wait()
+	return firstErr
 }
 
 // checkCaseInsensitiveCollisions fails loudly when two component or

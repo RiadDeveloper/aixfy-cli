@@ -8629,6 +8629,10 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	rawDir := bc.fs.BuildRawDir()
 	cwd := bc.fs.Cwd
 	sharedDir := docsBlocksSharedDir(bc.fs)
+	blockPNGCacheDir := ""
+	if sharedDir != "" {
+		blockPNGCacheDir = filepath.Join(filepath.Dir(sharedDir), "block-png-cache")
+	}
 	genDocs := cfg.GenDocs
 	targetPlatform := cfg.TargetPlatform
 	shadowBlocks := cfg.ShadowBlocks
@@ -8636,7 +8640,7 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	job := &docsBlocksJob{done: make(chan docsBlocksResult, 1)}
 	go func() {
 		t0 := time.Now()
-		job.done <- docsBlocksResult{err: generateDocsAndBlocks(rawDir, cwd, sharedDir, genDocs, blocks, targetPlatform, shadowBlocks), took: time.Since(t0)}
+		job.done <- docsBlocksResult{err: generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir, genDocs, blocks, targetPlatform, shadowBlocks), took: time.Since(t0)}
 	}()
 	return job
 }
@@ -8646,7 +8650,7 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 // generateDocsAndBlocks wrapper in docs_blocks_cache.go skips it
 // when the docs/blocks cache proves the outputs on disk are
 // already exactly what it would write.
-func generateDocsAndBlocksUncached(rawDir, cwd string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
+func generateDocsAndBlocksUncached(rawDir, cwd, blockPNGCacheDir string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
 	if genDocs {
 		if err := docs.Generate(rawDir, cwd, targetPlatform); err != nil {
 			return err
@@ -8657,7 +8661,7 @@ func generateDocsAndBlocksUncached(rawDir, cwd string, genDocs, blocks bool, tar
 		if _, err := os.Stat(componentsJson); os.IsNotExist(err) {
 			return nil
 		}
-		return pkgblocks.GenerateBlocksImages(componentsJson, cwd, shadowBlocks)
+		return pkgblocks.GenerateBlocksImagesCached(componentsJson, cwd, shadowBlocks, blockPNGCacheDir)
 	}
 	return removeStaleBlockImages(cwd)
 }

@@ -60,7 +60,7 @@ func mtime(t *testing.T, path string) time.Time {
 
 func TestDocsBlocksCacheHitSkipsAndRestoresPlaceholder(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, ".AIXFY", docsBlocksCacheFileName)); err != nil {
@@ -81,7 +81,7 @@ func TestDocsBlocksCacheHitSkipsAndRestoresPlaceholder(t *testing.T) {
 	}
 	old := ageOutputs(t, cwd)
 
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := mtime(t, docsBlocksPNG(t, cwd)); !got.Equal(old) {
@@ -148,7 +148,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 	for name, damage := range cases {
 		t.Run(name, func(t *testing.T) {
 			raw, cwd := docsBlocksCacheFixture(t)
-			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 				t.Fatal(err)
 			}
 			wantPNG, err := os.ReadFile(docsBlocksPNG(t, cwd))
@@ -157,7 +157,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 			}
 			damage(t, cwd)
 			old := ageOutputs(t, cwd)
-			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 				t.Fatal(err)
 			}
 			if got := mtime(t, docsBlocksPNG(t, cwd)); got.Equal(old) {
@@ -176,7 +176,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 			}
 			// And the next call hits again.
 			old = ageOutputs(t, cwd)
-			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+			if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 				t.Fatal(err)
 			}
 			if got := mtime(t, docsBlocksPNG(t, cwd)); !got.Equal(old) {
@@ -188,7 +188,7 @@ func TestDocsBlocksCacheMissOnOutputDamage(t *testing.T) {
 
 func TestDocsBlocksCacheInvalidation(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -198,7 +198,7 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(changed), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "blocks", "appinventor", "Demo", "Method", "Salute.png")); err != nil {
@@ -210,7 +210,7 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 
 	// shadow_blocks toggle regenerates (different PNG bytes).
 	old := ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", true); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", true); err != nil {
 		t.Fatal(err)
 	}
 	salute := filepath.Join(cwd, "out", "blocks", "appinventor", "Demo", "Method", "Salute.png")
@@ -220,7 +220,7 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 
 	// target_platform change regenerates the docs for that builder.
 	old = ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "kodular", true); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "kodular", true); err != nil {
 		t.Fatal(err)
 	}
 	if got := mtime(t, salute); got.Equal(old) {
@@ -239,7 +239,7 @@ func TestDocsBlocksCacheInvalidation(t *testing.T) {
 	// version constant is the invalidation lever, covered in
 	// TestDocsBlocksCacheKeyCoverage).
 	old = ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "kodular", true); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "kodular", true); err != nil {
 		t.Fatal(err)
 	}
 	if got := mtime(t, salute); !got.Equal(old) {
@@ -251,14 +251,14 @@ func TestDocsBlocksCacheModes(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
 
 	// Blocks only: no docs, and a second call hits.
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), false, true, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "documentation.md")); !os.IsNotExist(err) {
 		t.Error("blocks-only build must not write documentation.md")
 	}
 	old := ageOutputs(t, cwd)
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), false, true, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := mtime(t, docsBlocksPNG(t, cwd)); !got.Equal(old) {
@@ -267,13 +267,13 @@ func TestDocsBlocksCacheModes(t *testing.T) {
 
 	// Neither: stale images removed (existing behaviour), and
 	// re-enabling regenerates rather than trusting the manifest.
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), false, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "blocks")); !os.IsNotExist(err) {
 		t.Error("neither-mode must remove out/blocks")
 	}
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), false, true, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(docsBlocksPNG(t, cwd)); err != nil {
@@ -281,7 +281,7 @@ func TestDocsBlocksCacheModes(t *testing.T) {
 	}
 
 	// Docs on top of a blocks-only manifest regenerates both.
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "out", "documentation.md")); err != nil {
@@ -296,26 +296,26 @@ func TestDocsBlocksCachePreservesErrorSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Missing components.json: docs fail loudly, blocks-only no-op.
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), true, false, "", false); err == nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), true, false, "", false); err == nil {
 		t.Error("docs without components.json must fail")
 	}
-	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), false, true, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, filepath.Join(cwd, "shared-cache"), filepath.Join(cwd, "block-png-cache"), false, true, "", false); err != nil {
 		t.Errorf("blocks-only without components.json must be a no-op: %v", err)
 	}
 	// Unknown target platform fails loudly even with a manifest
 	// from a previous good build present.
 	raw2, cwd2 := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), filepath.Join(cwd2, "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), true, false, "no-such-builder", false); err == nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), filepath.Join(cwd2, "block-png-cache"), true, false, "no-such-builder", false); err == nil {
 		t.Error("unknown target platform must fail")
 	}
 	// Empty component set wipes stale images and is not cached.
 	if err := os.WriteFile(filepath.Join(raw2, "components.json"), []byte("[]"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, filepath.Join(cwd2, "shared-cache"), filepath.Join(cwd2, "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(cwd2, "out", "blocks", "appinventor")); !os.IsNotExist(err) {
@@ -367,7 +367,7 @@ func TestDocsBlocksCacheKeyCoverage(t *testing.T) {
 func TestDocsBlocksSharedStoreFreshCopyRestore(t *testing.T) {
 	raw, cwd := docsBlocksCacheFixture(t)
 	shared := filepath.Join(t.TempDir(), "docs-blocks-cache")
-	if err := generateDocsAndBlocks(raw, cwd, shared, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw, cwd, shared, filepath.Join(t.TempDir(), "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	wantPNG, err := os.ReadFile(docsBlocksPNG(t, cwd))
@@ -389,7 +389,7 @@ func TestDocsBlocksSharedStoreFreshCopyRestore(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("stale"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateDocsAndBlocks(raw2, cwd2, shared, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw2, cwd2, shared, filepath.Join(t.TempDir(), "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	gotPNG, err := os.ReadFile(docsBlocksPNG(t, cwd2))
@@ -424,7 +424,7 @@ func TestDocsBlocksSharedStoreFreshCopyRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw3, cwd3 := docsBlocksCacheFixture(t)
-	if err := generateDocsAndBlocks(raw3, cwd3, shared, true, false, "", false); err != nil {
+	if err := generateDocsAndBlocks(raw3, cwd3, shared, filepath.Join(t.TempDir(), "block-png-cache"), true, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	gotPNG, err = os.ReadFile(docsBlocksPNG(t, cwd3))
