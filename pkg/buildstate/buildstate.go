@@ -174,7 +174,56 @@ func loadFingerprintCache(fs *services.FileService) *fingerprintCache {
 			fc.gen++
 		}
 	}
+	fc.pruneStale()
 	return fc
+}
+
+// maxFingerprintCacheEntries bounds the shared cache file. It
+// is keyed by absolute path and never pruned, so it grows with
+// every project file ever hashed on the install — the parse
+// sits inside every build's fingerprint phase, and a bloated
+// file (13k entries / 2.9 MB observed) taxes every build for
+// entries whose files are long gone. Over the cap, entries
+// whose file no longer exists are dropped (parallel stats,
+// once, at load) and the pruned file is saved back; a real
+// install's live set — tool jars plus a few projects' inputs —
+// stays far under the cap, so the prune never runs there.
+const maxFingerprintCacheEntries = 4000
+
+func (fc *fingerprintCache) pruneStale() {
+	if len(fc.files) <= maxFingerprintCacheEntries {
+		return
+	}
+	paths := make([]string, 0, len(fc.files))
+	for p := range fc.files {
+		paths = append(paths, p)
+	}
+	missing := make([]bool, len(paths))
+	workers := 8
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := w; i < len(paths); i += workers {
+				if _, err := os.Stat(paths[i]); err != nil {
+					missing[i] = true
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	dropped := 0
+	for i, p := range paths {
+		if missing[i] {
+			delete(fc.files, p)
+			dropped++
+		}
+	}
+	if dropped > 0 {
+		fc.dirty = true
+		fc.gen++
+	}
 }
 
 // loadFrom reads one cache file into fc.files. False when the file
