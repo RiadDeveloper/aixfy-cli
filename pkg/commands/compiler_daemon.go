@@ -263,6 +263,20 @@ type compilerDaemonTool struct {
 	// hierarchy loading inside a build. Extra failures never
 	// fail the warmup: the main compile is what warmth means.
 	WarmupExtraArgs func(c *compilerDaemonClient, classpath []string, kaptClasspath string) ([]string, error)
+	// YieldWarmupExtrasToRealRequests makes the warmup extras
+	// queue-jumpable: a real build request records a pending
+	// marker (markRealRequestPending) before it queues in the
+	// daemon, and the warmup checks it before sending each
+	// extra, abandoning the remaining extras when a real
+	// request is waiting. Only javac sets it: its deep extras
+	// (realistic pre-pass + processor skeleton pass) now also
+	// run on a build-triggered start, overlapped with the
+	// language compile, and a processor pass that arrives
+	// mid-warmup must never wait behind extras it could have
+	// beaten by loading the processor classes itself. The one
+	// extra already running when the request arrives is the
+	// bound, like every other tool's preload.
+	YieldWarmupExtrasToRealRequests bool
 }
 
 // compilerDaemonEnabled reports whether builds may use this
@@ -340,12 +354,26 @@ type compilerDaemonClient struct {
 	// empty means "none".
 	extraClasspath []string
 	// deepWarmup asks start() for the realistic extra warmup
-	// compile where the tool gates it on an explicit start
-	// (javac — see javacDaemonWarmupExtraArgs). Set only by the
-	// `<tool>-daemon start` command (the app's prewarm, a manual
-	// start): never by a build's background starter, whose
-	// warmup runs overlapped with a live build.
+	// compile where the tool gates it (javac — see
+	// javacDaemonWarmupExtraArgs). Set by the `<tool>-daemon
+	// start` command (the app's prewarm, a manual start, the
+	// detached warmer) and by a build's in-process javac
+	// background starter (startDaemonInBackground), whose
+	// extras overlap the language compile and yield to a
+	// waiting real pass.
 	deepWarmup bool
+	// processorOnlyWarmup is the build-triggered javac start's
+	// deep shape: only the processor skeleton extra, without
+	// the realistic pre-pass extra ahead of it (783ms sandbox
+	// the processor pass then queues behind when the language
+	// compile is short — measured processor pass 863ms ->
+	// 1.551s). The processor extra alone (581ms sandbox) is
+	// the queue bound, and it yields before starting when a
+	// real pass is already waiting. Set by
+	// startDaemonInBackground for javac; explicit starts keep
+	// the full deepWarmup (realistic + processor), which also
+	// warms the Java pre-pass shape.
+	processorOnlyWarmup bool
 	// startEpoch/startEpochSet carry the stop-epoch snapshot
 	// for a QUEUED background start (the detached post-build
 	// warmer, a build's in-process starter): the epoch value
@@ -944,6 +972,14 @@ func (c *compilerDaemonClient) compileWarmOnly(argsFile string, timeout time.Dur
 // output and returns it at the end, so lines arrive in one
 // burst — the task heartbeat covers the wait.
 func (c *compilerDaemonClient) requestWarm(argsFile string, timeout time.Duration, logFn func(string), startBackground func(retiring bool), extendOnStarted bool, allowSpawn bool) (served bool, err error) {
+	// A real build request (allowSpawn — the warm-only strip
+	// service is not one) announces itself before queueing, so
+	// a warmup running its extras in this daemon yields the
+	// remaining extras instead of queueing them ahead of this
+	// compile (YieldWarmupExtrasToRealRequests).
+	if allowSpawn && c.tool.YieldWarmupExtrasToRealRequests {
+		defer c.markRealRequestPending()()
+	}
 	c.coldReason = ""
 	decision, st, fp, reason := c.decideCompile(!allowSpawn)
 	switch decision {
@@ -1283,6 +1319,68 @@ type compilerDaemonWarmState struct {
 
 func (c *compilerDaemonClient) warmFile() string {
 	return filepath.Join(c.dir(), "warm.json")
+}
+
+// compilerDaemonRealRequest is the pending-real-request marker
+// (real-request.json): written by a build phase about to queue
+// a real compile in the daemon, read by a warmup deciding
+// whether to send its next extra (YieldWarmupExtrasToRealRequests).
+// Token makes the removal owner-only when two builds overlap.
+type compilerDaemonRealRequest struct {
+	PID      int    `json:"pid"`
+	Token    string `json:"token"`
+	UnixNano int64  `json:"unixNano"`
+}
+
+func (c *compilerDaemonClient) realRequestFile() string {
+	return filepath.Join(c.dir(), "real-request.json")
+}
+
+// markRealRequestPending records that a real build request is
+// about to queue in this daemon and returns the clear
+// function. Best-effort: a marker that cannot be written only
+// means the warmup extras do not yield this once.
+func (c *compilerDaemonClient) markRealRequestPending() func() {
+	token := daemonTmpSuffix()
+	raw, err := json.Marshal(compilerDaemonRealRequest{PID: os.Getpid(), Token: token, UnixNano: time.Now().UnixNano()})
+	if err != nil || os.MkdirAll(c.dir(), 0755) != nil {
+		return func() {}
+	}
+	tmp := c.realRequestFile() + ".tmp." + token
+	if os.WriteFile(tmp, raw, 0644) != nil || os.Rename(tmp, c.realRequestFile()) != nil {
+		_ = os.Remove(tmp)
+		return func() {}
+	}
+	return func() {
+		// Owner-only removal: a concurrent build's newer
+		// marker must survive this request finishing.
+		if raw, err := os.ReadFile(c.realRequestFile()); err == nil {
+			var m compilerDaemonRealRequest
+			if json.Unmarshal(raw, &m) == nil && m.Token == token {
+				_ = os.Remove(c.realRequestFile())
+			}
+		}
+	}
+}
+
+// realRequestPending reports whether a real build request is
+// waiting on (or running in) this daemon right now. A marker
+// whose owner died, or one older than any legitimate queued
+// compile, is stale and does not count — a crashed build must
+// not suppress warmup extras forever.
+func (c *compilerDaemonClient) realRequestPending() bool {
+	raw, err := os.ReadFile(c.realRequestFile())
+	if err != nil {
+		return false
+	}
+	var m compilerDaemonRealRequest
+	if json.Unmarshal(raw, &m) != nil || m.PID <= 0 {
+		return false
+	}
+	if time.Since(time.Unix(0, m.UnixNano)) > daemonCompileTimeoutFirst {
+		return false
+	}
+	return m.PID == os.Getpid() || daemonProcessAlive(m.PID)
 }
 
 func (c *compilerDaemonClient) warmupDir() string {
@@ -1660,7 +1758,25 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 			c.debugf("%s daemon extra warmup skipped: %v", c.tool.Name, err)
 		} else {
 			for _, extraFile := range extraFiles {
-				if _, _, _, reqErr := c.compileRequest(st.Port, extraFile, daemonCompileTimeoutFirst, true); reqErr != nil {
+				// Queue-jump: a real build request waiting on
+				// this daemon beats the remaining extras —
+				// abandon them rather than queue preloads
+				// ahead of the compile the user is waiting
+				// for (javac's deep extras on a build-triggered
+				// start; see YieldWarmupExtrasToRealRequests).
+				// The extra already running when the request
+				// arrived is the bound, and that request's own
+				// pass loads whatever the abandoned extras
+				// would have, exactly as before deep warmup
+				// ran on build-triggered starts.
+				if c.tool.YieldWarmupExtrasToRealRequests && c.realRequestPending() {
+					c.debugf("%s daemon extra warmup yielded to a waiting build compile — the remaining preloads are skipped this start", c.tool.Name)
+					break
+				}
+				extraT0 := time.Now()
+				_, _, _, reqErr := c.compileRequest(st.Port, extraFile, daemonCompileTimeoutFirst, true)
+				c.debugf("%s daemon extra warmup %s took %s", c.tool.Name, filepath.Base(extraFile), time.Since(extraT0).Round(time.Millisecond))
+				if reqErr != nil {
 					c.debugf("%s daemon extra warmup request failed: %v", c.tool.Name, reqErr)
 					break
 				}

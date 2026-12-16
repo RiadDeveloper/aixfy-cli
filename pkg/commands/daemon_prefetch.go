@@ -291,6 +291,24 @@ func (bc *BuildCommand) startDaemonInBackground(tool string, client *compilerDae
 	} else if !bc.claimDaemonStart(tool) {
 		return
 	}
+	// A build-triggered javac start runs the processor deep
+	// warmup too (2026-12-16): it overlaps the language
+	// compile, so the processor pass finds the processor
+	// classes already loaded instead of paying their first
+	// load itself (phone 2.256s for a 1-file processor pass;
+	// sandbox first pass 863ms vs 329ms deep-warmed).
+	// Processor-only, without the realistic pre-pass extra
+	// ahead of it: that extra (783ms sandbox) is what a
+	// short language compile leaves the processor pass
+	// queueing behind. The extra yields before starting when
+	// a real pass is already waiting
+	// (YieldWarmupExtrasToRealRequests), so a Java build whose
+	// pre-pass arrives immediately is not delayed behind it
+	// either — the old reason deep warmup was
+	// explicit-start-only.
+	if tool == daemonToolJavac {
+		client.processorOnlyWarmup = true
+	}
 	// Snapshot the stop epoch at queue time, like the detached
 	// warmer's spawn-time snapshot: a stop issued while this
 	// start sits in the serial queue (or runs) negates it
@@ -481,9 +499,10 @@ func (bc *BuildCommand) backgroundDaemonClient(tool compilerDaemonTool, javaMajo
 // failure is a debug line — the phase itself retries the
 // spawn bounded, then compiles cold with a visible reason.
 // Called from Run right after the fingerprint-skip decision,
-// so a skipped build spawns nothing. Javac is arranged later
-// (prefetchJavacDaemon in compile()): its warmup is small and
-// overlaps the language compile.
+// so a skipped build spawns nothing. Javac starts here as
+// well (prefetchJavacDaemon): its trivial + processor-only
+// deep warmup overlaps the sync/pre-compile phases and the
+// language compile.
 func (bc *BuildCommand) prefetchDaemons(cfg *config.Config, pgBuild, r8Build bool) {
 	_, ktFiles, _, xtendFiles, err := listSourceFiles(bc.fs.SrcDir())
 	if err != nil {
@@ -499,8 +518,8 @@ func (bc *BuildCommand) prefetchDaemons(cfg *config.Config, pgBuild, r8Build boo
 	tools := selectDaemonPrefetchTools(hasXtend, hasKotlin, runR8, bc.daemonToolEnabled)
 	// Spawn order: language daemon first (its phase comes
 	// first and its boot must never wait behind R8/D8), then
-	// R8, then D8 — the order their phases run in. Javac is
-	// not spawned here (see above).
+	// R8, then D8 — the order their phases run in. Javac's
+	// warmup start follows below.
 	var spawnOrder []string
 	for _, want := range []string{daemonToolXtend, daemonToolKotlin, daemonToolR8, daemonToolD8} {
 		for _, tool := range tools {
@@ -554,6 +573,18 @@ func (bc *BuildCommand) prefetchDaemons(cfg *config.Config, pgBuild, r8Build boo
 			}
 		}
 		bc.spawnDaemonOnlyInBackground(tool, client, delay)
+	}
+	// Javac starts here too (2026-12-16), not only in
+	// compile(): its trivial + processor-only deep warmup
+	// needs the sync check / pre-compile overlap as well as
+	// the language compile to finish before the processor
+	// pass arrives — starting in compile() left the warmup
+	// still running when a short language compile ended, so
+	// the processor extra always yielded and the first
+	// processor pass paid the processor class load itself.
+	// The claim dedups the later prefetchJavacDaemon calls.
+	if bc.daemonToolEnabled(daemonToolJavac) {
+		bc.prefetchJavacDaemon(nil)
 	}
 }
 

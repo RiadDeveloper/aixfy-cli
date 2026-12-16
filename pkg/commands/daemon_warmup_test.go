@@ -28,6 +28,7 @@ func fakeWarmupToolTree(t *testing.T) string {
 		"runtime/annotations.jar",
 		"runtime/android-36.jar",
 		"runtime/notajar.txt",
+		"tools/aixfy-processor.jar",
 	} {
 		full := filepath.Join(dir, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
@@ -147,10 +148,12 @@ func TestDaemonWarmupExtraRealisticArgs(t *testing.T) {
 }
 
 // TestJavacDaemonWarmupExtraDeepGate: the javac realistic extra
-// runs only on an explicit start (deepWarmup) — a build's
-// in-process background starter must not pay it overlapped with
-// the live build. When it runs it is still -proc:none (never a
-// processor run into the real project).
+// runs only on a deep start (deepWarmup — an explicit start or
+// a build's in-process background starter, which sets it in
+// startDaemonInBackground). The realistic request itself is
+// still -proc:none (never a processor run into the real
+// project; the processor skeleton request rides after it when
+// the processor jar resolves).
 func TestJavacDaemonWarmupExtraDeepGate(t *testing.T) {
 	root := fakeWarmupToolTree(t)
 	c := warmupTestClient(t, javacDaemonTool, root)
@@ -159,8 +162,37 @@ func TestJavacDaemonWarmupExtraDeepGate(t *testing.T) {
 	}
 	c.deepWarmup = true
 	files, err := javacDaemonWarmupExtraArgs(c, nil, "")
-	if err != nil || len(files) != 1 {
-		t.Fatalf("javac extra with deepWarmup = %v, %v; want one args file", files, err)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("javac extra with deepWarmup = %v, %v; want realistic + processor args files", files, err)
+	}
+	if !strings.HasSuffix(files[1], "javac-proc.args") {
+		t.Errorf("javac deep extra[1] = %q, want javac-proc.args", files[1])
+	}
+	// The build-triggered shape: the processor skeleton pass
+	// is the main warmup compile (no trivial or realistic
+	// compile queueing ahead of it), with the embedded Warmup
+	// classes written for the helper classloader, and no
+	// extras behind it.
+	c.deepWarmup = false
+	c.processorOnlyWarmup = true
+	main, err := javacDaemonWarmupArgs(c, nil, "")
+	if err != nil || !strings.HasSuffix(main, "javac-proc.args") {
+		t.Fatalf("javac main warmup processor-only = %q, %v; want javac-proc.args", main, err)
+	}
+	if files, err := javacDaemonWarmupExtraArgs(c, nil, ""); err != nil || files != nil {
+		t.Fatalf("javac extra processor-only = %v, %v; want nil, nil", files, err)
+	}
+	for _, class := range []string{"Warmup.class", "Warmup$Mode.class"} {
+		raw, err := os.ReadFile(filepath.Join(javacDaemonWarmupSkeletonDir(c), ".AIXFY", "build", "classes", "aixfy", "warmup", class))
+		if err != nil || len(raw) < 4 || raw[0] != 0xca || raw[1] != 0xfe {
+			t.Errorf("embedded warmup class %s = %d bytes, err %v; want a class file", class, len(raw), err)
+		}
+	}
+	c.processorOnlyWarmup = false
+	c.deepWarmup = true
+	files, err = javacDaemonWarmupExtraArgs(c, nil, "")
+	if err != nil || len(files) != 2 {
+		t.Fatalf("javac extra with deepWarmup again = %v, %v", files, err)
 	}
 	if !strings.HasSuffix(files[0], "javac-real.args") {
 		t.Errorf("javac extra args file = %q, want javac-real.args", files[0])
@@ -305,5 +337,48 @@ func TestEnsureDaemonWarmupJarReuseAndRebuild(t *testing.T) {
 	}
 	if !warmupJarUsable(jarPath) {
 		t.Error("warmup.jar not usable after source-change rebuild")
+	}
+}
+
+// TestRealRequestPendingMarker: a real build request's pending
+// marker is visible to a warmup deciding whether to yield its
+// extras, clears owner-only, and a stale marker (dead owner,
+// or older than any legitimate queued compile) never counts.
+func TestRealRequestPendingMarker(t *testing.T) {
+	root := fakeWarmupToolTree(t)
+	c := warmupTestClient(t, javacDaemonTool, root)
+	if c.realRequestPending() {
+		t.Fatal("pending with no marker")
+	}
+	clear := c.markRealRequestPending()
+	if !c.realRequestPending() {
+		t.Fatal("marker not pending after mark")
+	}
+	// A newer marker from another request survives this
+	// request's clear (owner-only removal).
+	clear2 := c.markRealRequestPending()
+	clear()
+	if !c.realRequestPending() {
+		t.Fatal("first clear removed the second request's marker")
+	}
+	clear2()
+	if c.realRequestPending() {
+		t.Fatal("marker still pending after owner clear")
+	}
+	// Dead owner: stale.
+	dead := `{"pid":999999,"token":"x","unixNano":` + fmt.Sprint(time.Now().UnixNano()) + `}`
+	if err := os.WriteFile(c.realRequestFile(), []byte(dead), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if c.realRequestPending() {
+		t.Fatal("dead-owner marker counts as pending")
+	}
+	// Live owner but ancient: stale.
+	old := fmt.Sprintf(`{"pid":%d,"token":"x","unixNano":%d}`, os.Getpid(), time.Now().Add(-time.Hour).UnixNano())
+	if err := os.WriteFile(c.realRequestFile(), []byte(old), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if c.realRequestPending() {
+		t.Fatal("ancient marker counts as pending")
 	}
 }

@@ -65,6 +65,7 @@
 package commands
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -106,6 +107,9 @@ var javacDaemonTool = compilerDaemonTool{
 	},
 	WarmupArgs:      javacDaemonWarmupArgs,
 	WarmupExtraArgs: javacDaemonWarmupExtraArgs,
+	// The deep extras yield to a waiting real pass — see the
+	// field comment in compiler_daemon.go.
+	YieldWarmupExtrasToRealRequests: true,
 }
 
 func newJavacDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, daemonToolsJar string) *javacDaemonClient {
@@ -347,34 +351,61 @@ public class Warmup extends AndroidNonvisibleComponent {
 // trivial source plus the args file the daemon compiles, under
 // the daemon's warmup dir. Both classpath arguments are unused
 // (the warmup class has no dependencies; only Kotlin has a kapt
-// classpath).
+// classpath). A processor-only start (build-triggered, see
+// processorOnlyWarmup) makes the processor skeleton pass the
+// main warmup compile instead: spawn -> processor pass is the
+// shortest path to a daemon whose processor classes are
+// loaded, and running the trivial compile first left the
+// processor extra still queued when a short language compile
+// ended (it yielded every time in the sandbox, so the first
+// processor pass paid the class load itself). The skeleton
+// pass loads javac's attribution too, so nothing the trivial
+// compile warmed is lost. Falls back to the trivial compile
+// when the runtime or processor jar does not resolve.
 func javacDaemonWarmupArgs(c *compilerDaemonClient, cp []string, kapt string) (string, error) {
+	if c.processorOnlyWarmup && warmupHasRuntime(warmupRuntimeClasspath(c, nil)) {
+		if pf, err := javacDaemonWarmupProcessorArgs(c); err == nil && pf != "" {
+			return pf, nil
+		}
+	}
 	return javacDaemonWarmupArgsShape(c, cp, kapt, false)
 }
 
 // javacDaemonWarmupExtraArgs builds the realistic extra warmup
-// (see daemon_warmup.go) — but only on an explicit
-// `javac-daemon start` (c.deepWarmup: the app's prewarm, a
-// manual start). The javac daemon is the one tool a build warms
-// in-process, overlapped with the live build: measured sandbox,
-// the realistic extra there competed with the cold pre-pass it
-// overlapped and made the first build slower (PropTest cold
-// build 4.9-5.0s -> 5.6-7.3s), while on an explicit start its
-// ~1.05s of background time buys ~0.37s off the first build's
-// two passes. The deep extra now also runs the annotation
+// (see daemon_warmup.go) on a deep start (c.deepWarmup: an
+// explicit `javac-daemon start` — the app's prewarm, a manual
+// start, the detached warmer — and, since 2026-12-16, a
+// build's in-process background starter). The deep extra runs
+// the realistic pre-pass shape and then the annotation
 // processor itself (javacDaemonWarmupProcessorArgs): measured
 // 2026-12-14, the first processor pass in a daemon's life ran
 // ~2x the steady pass on every fixture (474-1084ms vs
 // 296-791ms sandbox) because the processor's classes had
 // never loaded — the realistic pre-pass extra never touched
-// them. The per-request env sidecar makes that warmup safe:
-// it points AIXFY_PROJECT_ROOT at a skeleton project under
-// the warmup dir, so nothing writes into the real project.
-// Skipped (nil, nil) without deepWarmup or when the runtime
-// jars do not resolve; the processor request alone is
-// skipped when the processor jar does not resolve.
+// them; on the phone the first 1-file processor pass took
+// 2.256s. A build-triggered start overlaps the language
+// compile, so the extras are usually done before the
+// processor pass arrives; when a real pass arrives
+// mid-warmup the remaining extras yield to it
+// (YieldWarmupExtrasToRealRequests) instead of queueing ahead
+// of it — the measured reason deep warmup used to be
+// explicit-start-only (the realistic extra competing with a
+// cold Java pre-pass made the first build slower, PropTest
+// 4.9-5.0s -> 5.6-7.3s sandbox). The per-request env sidecar
+// makes the processor warmup safe: it points
+// AIXFY_PROJECT_ROOT at a skeleton project under the warmup
+// dir, so nothing writes into the real project. Skipped
+// (nil, nil) without deepWarmup or when the runtime jars do
+// not resolve; the processor request alone is skipped when
+// the processor jar does not resolve.
 func javacDaemonWarmupExtraArgs(c *compilerDaemonClient, cp []string, kapt string) ([]string, error) {
-	if !c.deepWarmup || !warmupHasRuntime(warmupRuntimeClasspath(c, nil)) {
+	if (!c.deepWarmup && !c.processorOnlyWarmup) || !warmupHasRuntime(warmupRuntimeClasspath(c, nil)) {
+		return nil, nil
+	}
+	if c.processorOnlyWarmup && !c.deepWarmup {
+		// Build-triggered start: the processor skeleton pass
+		// already ran as the main warmup compile (see
+		// javacDaemonWarmupArgs); no extras queue behind it.
 		return nil, nil
 	}
 	f, err := javacDaemonWarmupArgsShape(c, cp, kapt, true)
@@ -437,9 +468,37 @@ func javacDaemonWarmupProcessorArgs(c *compilerDaemonClient) (string, error) {
 			return "", fmt.Errorf("cannot write the warmup skeleton file %s: %w", path, err)
 		}
 	}
+	// The realistic source and its precompiled classes: the
+	// source is the -proc:only input, the classes are where
+	// the processor's helper classloader finds the @Options
+	// enum. Writing both here (instead of relying on the
+	// realistic extra having compiled them) is what lets the
+	// processor-only build-triggered warmup skip that extra.
+	srcPath := filepath.Join(c.warmupDir(), "src", "aixfy", "warmup", "Warmup.java")
+	if err := os.MkdirAll(filepath.Dir(srcPath), 0755); err != nil {
+		return "", fmt.Errorf("cannot create the warmup source dir %s: %w", filepath.Dir(srcPath), err)
+	}
+	if err := os.WriteFile(srcPath, []byte(javacDaemonWarmupRealSource), 0644); err != nil {
+		return "", fmt.Errorf("cannot write the warmup source %s: %w", srcPath, err)
+	}
+	classPkgDir := filepath.Join(classesDir, "aixfy", "warmup")
+	if err := os.MkdirAll(classPkgDir, 0755); err != nil {
+		return "", fmt.Errorf("cannot create the warmup classes dir %s: %w", classPkgDir, err)
+	}
+	for name, encoded := range map[string]string{
+		"Warmup.class":      javacWarmupClassBase64,
+		"Warmup$Mode.class": javacWarmupModeClassBase64,
+	} {
+		raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(encoded, "\n", ""))
+		if err != nil {
+			return "", fmt.Errorf("decoding the embedded warmup class %s: %w", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(classPkgDir, name), raw, 0644); err != nil {
+			return "", fmt.Errorf("cannot write the warmup class %s: %w", name, err)
+		}
+	}
 	runtimeCp := warmupRuntimeClasspath(c, nil)
 	compileCp := append(append([]string(nil), runtimeCp...), classesDir)
-	srcPath := filepath.Join(c.warmupDir(), "src", "aixfy", "warmup", "Warmup.java")
 	args := []string{
 		"-source", "1.8",
 		"-target", "1.8",

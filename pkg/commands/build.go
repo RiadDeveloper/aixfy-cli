@@ -1679,9 +1679,8 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// phase then serves through its daemon and leaves it warm —
 	// see daemon_prefetch.go. A daemon whose jar the auto-sync
 	// has not fetched yet simply does not spawn here; its phase
-	// spawns it after the sync, as before. The javac daemon
-	// starts later, in compile(), overlapped with the language
-	// compile.
+	// spawns it after the sync, as before. The javac daemon's
+	// warmup start is arranged here too (see prefetchDaemons).
 	bc.prefetchDaemons(cfg, pgBuild, r8Build)
 
 	// Check if dependencies need sync

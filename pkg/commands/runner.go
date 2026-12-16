@@ -909,6 +909,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// spawning build to finish first (no-op otherwise).
 			waitForBuildLockRelease()
 			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
 			fs, err := services.NewFileService(getCwd(), lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -1235,14 +1236,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// build request carries its own env sidecar
 			// (see javac_daemon.go), so start needs no
 			// project env at all.
-			client := newJavacDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+			client := newJavacDaemonClient(fs, nil, lgr.Dbg, verboseFlag, bc.javaExe(), major, jar)
 			// A detached post-build warmer carries its spawn-time
 			// stop-epoch snapshot; a stop issued after it was
 			// queued cancels this start (no-op for explicit starts).
 			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
-			// An explicit start (the app's prewarm) also runs
-			// the realistic extra warmup; a build's in-process
-			// background starter does not (see
+			// An explicit start (the app's prewarm) runs the
+			// deep warmup, like a build's in-process
+			// background starter (see
 			// javacDaemonWarmupExtraArgs).
 			client.deepWarmup = true
 			stepStart := daemonStepStart(lgr, "Starting the javac daemon and warming it up")
