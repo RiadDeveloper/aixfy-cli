@@ -431,14 +431,18 @@ func TestFingerprintCoversCpp(t *testing.T) {
 // under the project dir, which the compilers/ + optimizers/ dirs
 // mark as a tool tree, so ResolveFilePath finds them there.
 // The fixture enables the gated tools (S9): desugar on (min_sdk 7
-// < 24, so rt.jar + the desugarer jar are hashed) and Xtend on,
-// so every jar in the map is actually a fingerprint input here —
+// < 24, so rt.jar + the desugarer jar are hashed), Xtend on, and
+// ProGuard on (`proguard: true`, so its jar dir is hashed —
+// gated 2026-12-17 like the other shrinker/language jars), so
+// every jar in the map is actually a fingerprint input here —
 // the skip side of the gates is covered by
 // TestFingerprintSkipsUnusedToolJars.
 func TestFingerprintCoversToolJars(t *testing.T) {
 	fs, cfg := fingerprintTestFS(t)
 	cfg.Desugar = true
 	cfg.Xtend = true
+	proguardOn := true
+	cfg.Proguard = &proguardOn
 	toolJars := map[string]string{
 		"tools/asm-9.11.1.jar": "asm-v1",
 		"tools/jetifier.jar":   "jetifier-v1",

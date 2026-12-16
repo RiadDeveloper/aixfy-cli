@@ -109,7 +109,12 @@ type BuildCommand struct {
 	// the trimmed jars) on the identical list. Cleared with
 	// the other dep-resolution caches.
 	libraryTrioMemo map[string]libraryTrioResult
-	blocks          bool
+	// reflectMemo memoizes jarHasKotlinReflect per jar identity
+	// (path+size+mtime) for this build: gather rules, snapshot
+	// and strip each asked, re-opening the merged jar's central
+	// directory every time (2026-12-17).
+	reflectMemo map[string]bool
+	blocks      bool
 	// docs forces documentation + block images for this build
 	// (the --docs flag), whatever gen_docs says. Plain builds
 	// stay minimal: docs/blocks are extra outputs, generated
@@ -6808,10 +6813,32 @@ func jarReferencedKotlinClasses(jarPath string) ([]string, error) {
 // is present. An empty artJarPath (unit tests calling
 // gatherProguardRules with no jar) answers from refOnlyJars alone.
 func (bc *BuildCommand) kotlinReflectPresent(artJarPath string) bool {
-	if artJarPath != "" && jarHasKotlinReflect(artJarPath) {
+	if artJarPath != "" && bc.jarHasKotlinReflectMemo(artJarPath) {
 		return true
 	}
 	return bc.refOnlyHasKotlinReflect()
+}
+
+// jarHasKotlinReflectMemo is jarHasKotlinReflect memoized per
+// jar identity for this build. The merged jar is rewritten
+// during a build (strip, shrink), so the key carries
+// size+mtime — a rewritten jar re-scans, an unchanged one
+// answers from the memo.
+func (bc *BuildCommand) jarHasKotlinReflectMemo(jarPath string) bool {
+	info, err := os.Stat(jarPath)
+	if err != nil {
+		return jarHasKotlinReflect(jarPath)
+	}
+	key := fmt.Sprintf("%s\x00%d\x00%d", jarPath, info.Size(), info.ModTime().UnixNano())
+	if bc.reflectMemo == nil {
+		bc.reflectMemo = make(map[string]bool)
+	}
+	if v, ok := bc.reflectMemo[key]; ok {
+		return v
+	}
+	v := jarHasKotlinReflect(jarPath)
+	bc.reflectMemo[key] = v
+	return v
 }
 
 // kotlinMetadataClasses returns the internal names (com/example/Foo,
@@ -10022,27 +10049,47 @@ func (bc *BuildCommand) getManifestClasses() ([]string, error) {
 // true, so the @Serializable scan runs exactly as before.
 func (bc *BuildCommand) serializableTypePresent(artJarPath string, libraryJars []string) bool {
 	const entry = "kotlinx/serialization/Serializable.class"
-	if classes, err := bc.jarClasses(artJarPath); err == nil {
-		for _, cls := range classes {
-			if cls == entry {
-				return true
-			}
-		}
-	} else {
-		return true
-	}
-	for _, jar := range libraryJars {
-		classes, err := bc.jarClasses(jar)
+	// Direct central-directory entry scan (2026-12-17): the
+	// old path went through jarScan, whose first call parses
+	// the multi-MB jarscan cache — defeating the trio result
+	// cache that just avoided it. Four zip opens are cheaper
+	// than one cache parse. An unreadable jar answers true,
+	// exactly as before.
+	if artJarPath != "" {
+		found, err := jarHasEntryName(artJarPath, entry)
 		if err != nil {
 			return true
 		}
-		for _, cls := range classes {
-			if cls == entry {
-				return true
-			}
+		if found {
+			return true
+		}
+	}
+	for _, jar := range libraryJars {
+		found, err := jarHasEntryName(jar, entry)
+		if err != nil {
+			return true
+		}
+		if found {
+			return true
 		}
 	}
 	return false
+}
+
+// jarHasEntryName reports whether a jar's central directory
+// lists entry. No class bytes are read.
+func jarHasEntryName(jarPath, entry string) (bool, error) {
+	zr, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return false, err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name == entry {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath string, libraryJars []string) ([]string, error) {

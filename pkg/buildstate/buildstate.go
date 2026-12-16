@@ -1362,10 +1362,18 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// output while the fingerprint stayed put, so a --proguard
 	// build skipped as "up to date" on the old shrinker's output.
 	// Fallback is the legacy tools/proguard.jar, mirroring PgJars.
-	if !hashToolJarDir(h, fs, fc, "proguard", "optimizers", "proguard") {
-		if path, err := fs.ResolveFilePath("tools", "proguard.jar"); err == nil {
-			if _, sha, err := fc.hashFile(path); err == nil {
-				fmt.Fprintf(h, "tool:proguard.jar:%s\n", sha)
+	// Gated like the other shrinker/language jars (2026-12-17):
+	// ProGuard can only change the output when it runs — the
+	// --proguard flag or `proguard: true` in aixfy.yml (the same
+	// selection build.go makes) — so plain/R8 builds no longer
+	// stat its whole dir every fingerprint.
+	proguardMayRun := opts.Proguard || (cfg != nil && cfg.Proguard != nil && *cfg.Proguard)
+	if proguardMayRun {
+		if !hashToolJarDir(h, fs, fc, "proguard", "optimizers", "proguard") {
+			if path, err := fs.ResolveFilePath("tools", "proguard.jar"); err == nil {
+				if _, sha, err := fc.hashFile(path); err == nil {
+					fmt.Fprintf(h, "tool:proguard.jar:%s\n", sha)
+				}
 			}
 		}
 	}
