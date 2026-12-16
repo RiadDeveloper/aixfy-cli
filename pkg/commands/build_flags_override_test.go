@@ -114,3 +114,13 @@ func TestDoProjectDepsNeedSyncNoDeps(t *testing.T) {
 		t.Fatal("project with an unsynced dependency reported as synced")
 	}
 }
+
+func TestProguardOptimizerCrash(t *testing.T) {
+	crash := []string{"Unexpected error", "java.lang.NullPointerException: Cannot invoke \"proguard.optimize.info.ClassOptimizationInfo.isSimpleEnum()\""}
+	if !proguardOptimizerCrash(crash) {
+		t.Fatal("optimizer NPE not detected")
+	}
+	if proguardOptimizerCrash([]string{"Error: missing class com.example.Foo"}) {
+		t.Fatal("ordinary ProGuard error misread as optimizer crash")
+	}
+}

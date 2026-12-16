@@ -5575,10 +5575,29 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Shrinking bytecode with ProGuard"}
+	var pgLines []string
+	pr := &utils.ProcessRunner{LogCallback: func(line string) {
+		pgLines = append(pgLines, line)
+		bc.logLine(line)
+	}, SlowNote: "Shrinking bytecode with ProGuard"}
 	pgT0 := time.Now()
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
-		return err
+		// ProGuard 7.10.0's optimizer can crash with an NPE
+		// (SimpleEnumUseSimplifier) when a program class was
+		// stripped because a library jar carries the same class
+		// — a Gson dependency against MIT's bundled gson-2.1 is
+		// the proven case. Shrinking/obfuscating without the
+		// optimizer still produces a correct, smaller .aix, so
+		// retry once with -dontoptimize instead of failing the
+		// whole build on a shrinker bug.
+		if !proguardOptimizerCrash(pgLines) {
+			return err
+		}
+		bc.lgr.Warn("ProGuard's optimizer crashed on this project — retrying with -dontoptimize (shrinking and obfuscation still run)")
+		pgLines = nil
+		if err := pr.RunExecutable(bc.javaExe(), append(args, "-dontoptimize"), nil); err != nil {
+			return err
+		}
 	}
 	bc.profile("proguard run", pgT0)
 
@@ -5609,6 +5628,18 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	}
 	bc.warnIfShrinkerLostKotlinMetadata(artJarPath, snap, "ProGuard")
 	return nil
+}
+
+// proguardOptimizerCrash reports whether ProGuard died inside
+// its optimizer (the SimpleEnumUseSimplifier NPE), the one
+// failure execProGuard retries with -dontoptimize.
+func proguardOptimizerCrash(lines []string) bool {
+	for _, line := range lines {
+		if strings.Contains(line, "NullPointerException") && strings.Contains(line, "proguard.optimize") {
+			return true
+		}
+	}
+	return false
 }
 
 func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
