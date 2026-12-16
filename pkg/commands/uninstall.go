@@ -123,9 +123,9 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 	u.lgr.Info("This will remove:")
 	for _, t := range targets {
 		if t.path == "" {
-			u.lgr.Info(fmt.Sprintf("  - %s (%s)", t.what, installRoot))
+			u.lgr.Log(fmt.Sprintf("    - %s (%s)", t.what, installRoot))
 		} else {
-			u.lgr.Info(fmt.Sprintf("  - %s: %s", t.what, t.path))
+			u.lgr.Log(fmt.Sprintf("    - %s: %s", t.what, t.path))
 		}
 	}
 	u.lgr.Info("Your extension projects are not touched — only the tool itself is removed.")

@@ -19,7 +19,7 @@ func TestLogWarningsRecapMergesDiagAndToolWarnings(t *testing.T) {
 		bc.lgr.Warn("local proguard-rules.pro: rule \"-keeppackagenames gnu.kawa**\" matches no class")
 		bc.logWarningsRecap()
 	})
-	if !strings.Contains(out, "2 warning(s):") {
+	if !strings.Contains(out, "2 warnings") {
 		t.Fatalf("recap header missing or wrong count:\n%s", out)
 	}
 	if !strings.Contains(out, "deprecated") {
@@ -39,7 +39,7 @@ func TestLogWarningsRecapDedupsToolWarnings(t *testing.T) {
 		bc.lgr.Warn("same warning twice")
 		bc.logWarningsRecap()
 	})
-	if !strings.Contains(out, "1 warning(s):") {
+	if !strings.Contains(out, "1 warning") {
 		t.Fatalf("recap header missing or wrong count:\n%s", out)
 	}
 	if strings.Count(out, "same warning twice") != 3 {
@@ -47,7 +47,7 @@ func TestLogWarningsRecapDedupsToolWarnings(t *testing.T) {
 		// recap — the recap itself never shows it twice.
 		t.Fatalf("warning appears %d times, want 3 (2 inline + 1 recap):\n%s", strings.Count(out, "same warning twice"), out)
 	}
-	afterHeader := out[strings.Index(out, "1 warning(s):"):]
+	afterHeader := out[strings.Index(out, "1 warning"):]
 	if strings.Count(afterHeader, "same warning twice") != 1 {
 		t.Fatalf("recap shows the warning %d times, want 1:\n%s", strings.Count(afterHeader, "same warning twice"), out)
 	}
@@ -63,10 +63,10 @@ func TestLogWarningsRecapCapsAtFive(t *testing.T) {
 		}
 		bc.logWarningsRecap()
 	})
-	if !strings.Contains(out, "7 warning(s):") {
+	if !strings.Contains(out, "7 warnings") {
 		t.Fatalf("recap header missing or wrong count:\n%s", out)
 	}
-	if !strings.Contains(out, "... and 2 more warning(s)") {
+	if !strings.Contains(out, "… and 2 more") {
 		t.Fatalf("overflow line missing:\n%s", out)
 	}
 	if strings.Count(out, "warning number 6") != 1 {
@@ -99,17 +99,17 @@ func TestLogFinalLineFailureRecapsWarnings(t *testing.T) {
 		bc.lgr.Warn("dropping provided kotlin-stdlib — ships an older version")
 		bc.logFinalLine(false)
 	})
-	if !strings.Contains(out, "1 warning(s):") {
+	if !strings.Contains(out, "1 warning") {
 		t.Fatalf("failure path shows no warnings recap:\n%s", out)
 	}
 	if !strings.Contains(out, "dropping provided kotlin-stdlib") {
 		t.Fatalf("tool warning missing from failure recap:\n%s", out)
 	}
-	if !strings.Contains(out, "BUILD FAILED") {
-		t.Fatalf("failure banner missing:\n%s", out)
+	if !strings.Contains(out, "Build failed") {
+		t.Fatalf("failure summary missing:\n%s", out)
 	}
 	// The recap comes before the banner, not after it.
-	if strings.Index(out, "warning(s):") > strings.Index(out, "BUILD FAILED") {
-		t.Fatalf("warnings recap printed after the failure banner:\n%s", out)
+	if strings.Index(out, "1 warning") > strings.Index(out, "Build failed") {
+		t.Fatalf("warnings recap printed after the failure summary:\n%s", out)
 	}
 }

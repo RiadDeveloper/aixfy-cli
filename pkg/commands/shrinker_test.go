@@ -63,7 +63,7 @@ func TestResolveShrinkers(t *testing.T) {
 			keepKotlin: true,
 			wantR8:     true,
 			wantPG:     false,
-			wantInfo:   "Kotlin enabled: shrinking with R8",
+			wantInfo:   "Shrinking with R8 — the Kotlin standard library",
 		},
 		{
 			name:       "kotlin project with proguard keeps proguard, no forced r8",
@@ -85,7 +85,7 @@ func TestResolveShrinkers(t *testing.T) {
 			cfg:      &config.Config{Xtend: true},
 			wantR8:   true,
 			wantPG:   false,
-			wantInfo: "Xtend enabled: shrinking with R8",
+			wantInfo: "Shrinking with R8 — the Xtend runtime libraries",
 		},
 		{
 			name:   "xtend project with proguard keeps proguard",
@@ -99,7 +99,7 @@ func TestResolveShrinkers(t *testing.T) {
 			keepKotlin: true,
 			wantR8:     true,
 			wantPG:     false,
-			wantInfo:   "Kotlin enabled: shrinking with R8",
+			wantInfo:   "Shrinking with R8 — the Kotlin standard library",
 		},
 	}
 

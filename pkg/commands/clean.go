@@ -37,7 +37,7 @@ func (c *CleanCommand) Run(cleanOut bool) int {
 	}
 	defer unlock()
 
-	c.lgr.StartTask("Cleaning build files and caches")
+	c.lgr.StartTaskWhy("Clean", "removing build files and caches")
 
 	// Delete contents of .AIXFY if it exists
 	if err := c.cleanDotAIXFY(); err != nil {

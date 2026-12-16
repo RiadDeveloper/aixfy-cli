@@ -444,11 +444,11 @@ func TestRunVersionGuardSilentNoPrevious(t *testing.T) {
 }
 
 // TestAgainstLateSnapshotFailurePrintsBanner (A8R4-02) proves the
-// --against late-snapshot failure prints the BUILD FAILED banner
+// --against late-snapshot failure prints the Build failed summary
 // like every other build failure: build PropTest once, then rebuild
 // with --against a copy of its own .aix while deleting that copy
 // mid-build — after the up-front validation has passed (the
-// "Compiling sources" marker) but before the late snapshot, which
+// "▸ Compile" marker) but before the late snapshot, which
 // runs after DEX generation. Before the fix the build exited 1
 // with the error line and no banner; after it, the banner is
 // printed. Gated on AIXFY_TEST_FULL=1: two full builds, ~3 minutes.
@@ -495,7 +495,7 @@ func TestAgainstLateSnapshotFailurePrintsBanner(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
 		logData, _ := os.ReadFile(logPath)
-		if strings.Contains(string(logData), "Compiling sources") {
+		if strings.Contains(string(logData), "▸ Compile") {
 			if err := os.Remove(againstPath); err != nil {
 				logFile.Close()
 				t.Fatalf("removing --against file mid-build: %v", err)
@@ -507,7 +507,7 @@ func TestAgainstLateSnapshotFailurePrintsBanner(t *testing.T) {
 	}
 	if !deleted {
 		logFile.Close()
-		t.Fatal("build never reached Compiling sources within 3 minutes; --against file left in place")
+		t.Fatal("build never reached the Compile phase within 3 minutes; --against file left in place")
 	}
 	waitErr := cmd.Wait()
 	logFile.Close()
@@ -522,7 +522,7 @@ func TestAgainstLateSnapshotFailurePrintsBanner(t *testing.T) {
 	if !strings.Contains(log, "version-bump guard failed") {
 		t.Fatalf("log must name the version-bump guard failure, got:\n%s", log)
 	}
-	if !strings.Contains(log, "BUILD FAILED") {
-		t.Fatalf("late-snapshot failure printed no BUILD FAILED banner, got:\n%s", log)
+	if !strings.Contains(log, "Build failed") {
+		t.Fatalf("late-snapshot failure printed no Build failed summary, got:\n%s", log)
 	}
 }

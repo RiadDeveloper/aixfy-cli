@@ -218,7 +218,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		}
 	}
 
-	c.lgr.StartTask("Getting things ready")
+	c.lgr.StartTaskWhy("Create", "writing your new extension project")
 
 	extPath := filepath.Join(projectDir, "src")
 	for _, p := range strings.Split(orgName, ".") {
@@ -578,29 +578,26 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// Print success info — downgraded when the editor files did not
 	// all land: the old code printed SUCCESS even then.
 	relDir, _ := filepath.Rel(c.fs.Cwd, projectDir)
+	rule := color.New(color.FgHiBlack).Sprint(strings.Repeat("─", 56))
 	fmt.Println()
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
+	fmt.Println(rule)
 	if vscodeFailed {
-		fmt.Printf("  ⚠         %s\n", color.New(color.FgYellow, color.Bold).Sprint("EXTENSION GENERATED WITH WARNINGS"))
+		fmt.Println(color.YellowString("⚠") + " " + color.New(color.Bold).Sprint("Extension created with warnings"))
 	} else {
-		fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("EXTENSION GENERATED SUCCESSFULLY!"))
+		fmt.Println(color.GreenString("✓") + " " + color.New(color.Bold).Sprint("Extension created"))
 	}
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
+	fmt.Printf("  %s%s\n", color.New(color.FgHiBlack).Sprint("Directory   "), color.BlueString(relDir))
 	if vscodeFailed {
 		fmt.Println("  ⚠ Some VS Code files could not be written (see warnings above).")
 		fmt.Println("    Run `aixfy ide` inside the project to regenerate them.")
-		fmt.Println()
 	}
 	if iconFailed {
 		fmt.Println("  ⚠ The default icon.png could not be copied — add your own assets/icon.png.")
-		fmt.Println()
 	}
-	fmt.Println("  👉 Next steps:")
+	fmt.Println("  Next steps:")
 	fmt.Printf("    1. %s into %s\n", color.YellowString("cd"), color.BlueString(relDir))
-	fmt.Printf("    2. Run %s to compile your starter extension!\n", color.YellowString("aixfy build"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Println()
+	fmt.Printf("    2. Run %s to build your starter extension\n", color.YellowString("aixfy build"))
+	fmt.Println(rule)
 
 	// The project landed; only optional editor files may have
 	// failed (warned about above, regenerable with `aixfy ide`).

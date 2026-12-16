@@ -481,7 +481,7 @@ func bundledToolchainFetchCoords(ai2ProvidedToFetch, toolsToFetch map[resolver.S
 }
 
 func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven bool, opts SyncOptions) int {
-	dc.lgr.StartTask("Initializing dependency synchronization")
+	dc.lgr.StartTaskWhy("Preparing sync", "checking which libraries are missing")
 
 	// --dev-deps and --project-deps together sync nothing (P1-02):
 	// every gate on both sides is false in that combination, yet
@@ -963,7 +963,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// ScopeCompile-only gate never fired for it — the sync reported
 	// success and the build then failed on the missing jar.
 	if !onlyProject && (anyScopeToFetch(ai2ProvidedToFetch) || anyScopeToFetch(toolsToFetch)) {
-		dc.lgr.StartTask("Syncing dev-dependencies")
+		dc.lgr.StartTaskWhy("Tool libraries", "downloading the libraries Aixfy itself builds with")
 
 		var userRepos []string
 		if cfg != nil {
@@ -1055,7 +1055,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	}
 
 	if cfg == nil {
-		dc.lgr.Info("Sync complete.")
+		dc.lgr.Info("Libraries are ready.")
 		return 0
 	}
 
@@ -1115,7 +1115,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 				}
 			}
 		} else {
-			dc.lgr.StartTask("Syncing project dependencies")
+			dc.lgr.StartTaskWhy("Project libraries", "downloading the libraries your extension uses")
 			if err := dc.syncProjectDeps(cfg, extProvidedCoords, extCoords, androidMavenFallback, opts.NoSources, force); err != nil {
 				dc.lgr.StopTask(false)
 				dc.lgr.Err(err.Error())
@@ -1162,7 +1162,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		// provided-deps.xml, and updateEclipseClasspath rewrites
 		// .classpath, so a half-resolved list would wipe good files and
 		// only fail afterwards.
-		dc.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
+		dc.lgr.StartTaskWhy("Editor files", "telling your editor where the libraries are")
 
 		extDeps, err = dc.lib.ExtensionDependencies(cfg, false, true, true)
 		if err != nil {
@@ -1291,7 +1291,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// The line sits after the --manifest merge on purpose: it
 	// used to print before the merge, so a failed merge exited 1
 	// after the log already claimed success (P2-05).
-	dc.lgr.Info("Sync complete.")
+	dc.lgr.Info("Libraries are ready.")
 
 	return 0
 }

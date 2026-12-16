@@ -40,8 +40,8 @@ func cursorEscapesOK() bool {
 type Logger struct {
 	Debug         bool
 	isTaskRunning bool
-	hasTaskLogged bool
 	taskTitle     string
+	taskWhy       string
 	taskStart     time.Time
 	// mu guards the task state and the live-progress line: Log is
 	// already called from concurrent drain goroutines (ProcessRunner
@@ -196,9 +196,21 @@ func (l *Logger) logWriter() io.Writer {
 	return os.Stdout
 }
 
+// The line markers: one quiet glyph per severity, no
+// "info/warn/error" prefix words — the glyph and its colour say
+// it, and the message gets the whole line. Detail facts get a
+// dim middle dot; warnings and errors keep their ⚠/✗ so they
+// still stand out in a scrollback. Every marker is two spaces
+// of indent plus glyph plus space, so message text always
+// starts in the same column, inside a task or out.
+func detailMarker() string { return "  " + color.New(color.FgHiBlack).Sprint("·") + " " }
+func warnMarker() string   { return "  " + color.YellowString("⚠") + " " }
+func errorMarker() string  { return "  " + color.RedString("✗") + " " }
+func debugMarker() string  { return "  " + color.BlueString("·") + " " }
+
 func (l *Logger) Dbg(msg string) {
 	if l.Debug {
-		l.Log(msg, color.BlueString("⚙ debug "))
+		l.logLevel(l.logWriter(), "debug", debugMarker(), color.New(color.FgHiBlack).Sprint(msg))
 	}
 }
 
@@ -220,7 +232,7 @@ func (l *Logger) MarkActivity() {
 }
 
 func (l *Logger) Info(msg string) {
-	l.Log(msg, color.CyanString("ℹ info  "))
+	l.logLevel(l.logWriter(), "info", detailMarker(), msg)
 }
 
 func (l *Logger) Warn(msg string) {
@@ -240,7 +252,7 @@ func (l *Logger) Warn(msg string) {
 		}
 		l.mu.Unlock()
 	}
-	l.Log(msg, color.YellowString("⚠ warn  "))
+	l.logLevel(l.logWriter(), "warn", warnMarker(), msg)
 }
 
 // Warnings returns the distinct messages passed to Warn, in the
@@ -277,10 +289,10 @@ func (l *Logger) Err(msg string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.JSON && !l.DataStdout {
-		l.logLockedTo(os.Stdout, msg, color.RedString("✗ error "))
+		l.printLocked(os.Stdout, "error", errorMarker(), msg)
 		return
 	}
-	l.logLockedTo(os.Stderr, msg, color.RedString("✗ error "))
+	l.printLocked(os.Stderr, "error", errorMarker(), msg)
 }
 
 var (
@@ -320,35 +332,44 @@ func (l *Logger) ParseAndLog(chunk string) {
 		}
 
 		var prefix string
+		var level string
 		var msg string
 
 		if warnRegex.MatchString(trimmed) {
-			prefix = color.YellowString("⚠ warn  ")
+			prefix = warnMarker()
+			level = "warn"
 			msg = replaceFirst(warnRegex, trimmed)
 		} else if infoRegex.MatchString(trimmed) {
 			// Checked before errRegex: a D8 "Info: Unexpected error
 			// while reading ..." line is info, not an error — the
 			// word "error" inside it must survive untouched.
-			prefix = color.CyanString("ℹ info  ")
+			prefix = detailMarker()
+			level = "info"
 			msg = replaceFirst(infoRegex, trimmed)
 		} else if errRegex.MatchString(trimmed) {
-			prefix = color.RedString("✗ error ")
+			prefix = errorMarker()
+			level = "error"
 			msg = replaceFirst(errRegex, trimmed)
 		} else if exceptionRegex.MatchString(trimmed) {
-			prefix = color.RedString("✗ error ")
+			prefix = errorMarker()
+			level = "error"
 			msg = trimmed
 		} else if dbgRegex.MatchString(trimmed) {
 			if !l.Debug {
 				continue
 			}
-			prefix = color.BlueString("⚙ debug ")
+			prefix = debugMarker()
+			level = "debug"
 			msg = replaceFirst(dbgRegex, trimmed)
 		} else {
-			prefix = "        "
+			// A plain subprocess line: no glyph, text aligned
+			// with the detail lines around it.
+			prefix = "    "
+			level = "log"
 			msg = trimmed
 		}
 
-		l.Log(strings.TrimRight(msg, "\r\n"), prefix)
+		l.logLevel(l.logWriter(), level, prefix, strings.TrimRight(msg, "\r\n"))
 	}
 }
 
@@ -375,117 +396,175 @@ func (l *Logger) Log(message string, prefix ...string) {
 	if l.Discard {
 		return
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.logLockedTo(l.logWriter(), message, prefix...)
-}
-
-// logLocked is Log with the mutex held: the state reads/writes and
-// the print happen as one critical section, so concurrent callers
-// (drain goroutines, the task heartbeat) can never interleave
-// mid-line or race the task fields.
-func (l *Logger) logLocked(message string, prefix ...string) {
-	l.logLockedTo(l.logWriter(), message, prefix...)
-}
-
-// logLockedTo is logLocked writing to w: Err passes stderr,
-// everything else the log writer. The task decoration (the
-// start-line rewrite, the progress-line ending) only ever
-// touches stdout, where those lines live.
-func (l *Logger) logLockedTo(w io.Writer, message string, prefix ...string) {
 	pref := ""
 	if len(prefix) > 0 {
 		pref = prefix[0]
 	}
+	l.logLevel(l.logWriter(), jsonLevel(pref), pref, message)
+}
+
+// logLevel is the one print path: level is the machine-readable
+// severity for JSON mode, pref the human marker rendered before
+// the message. Callers that know their severity (Info, Warn,
+// Err, Dbg, ParseAndLog) pass it directly instead of encoding it
+// in a prefix word for jsonLevel to fish back out.
+func (l *Logger) logLevel(w io.Writer, level, pref, message string) {
+	if l.Discard {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.printLocked(w, level, pref, message)
+}
+
+// logLocked is a bare log line with the mutex held: the state
+// reads/writes and the print happen as one critical section, so
+// concurrent callers (drain goroutines, the task heartbeat) can
+// never interleave mid-line or race the task fields.
+func (l *Logger) logLocked(message string) {
+	l.printLocked(l.logWriter(), "log", "", message)
+}
+
+// printLocked renders one line. The progress-line ending only
+// ever touches stdout, where that line lives.
+func (l *Logger) printLocked(w io.Writer, level, pref, message string) {
+	message = strings.TrimRight(message, "\r\n")
 
 	// JSON mode: one object per line, no task decoration, no
 	// cursor escapes — the app's parser reads level + message.
+	// Colour codes never ride along, even when a caller coloured
+	// part of the message for the human rendering.
 	if l.JSON {
-		l.logJSONTo(w, jsonLevel(pref), strings.TrimRight(message, "\r\n"))
+		// Blank lines are human spacing; the JSON stream has no
+		// use for an empty message object.
+		if message == "" {
+			return
+		}
+		l.logJSONTo(w, level, ansiRe.ReplaceAllString(message, ""))
 		l.lastLogAt = time.Now()
 		utils.MarkOutputActivity()
 		return
 	}
 
 	// A live progress line is on screen (no trailing newline):
-	// end it first, so this line starts on a fresh line. It counts
-	// as output during the task, so the start-line rewrite below
-	// must not fire — its target line is no longer the last one.
+	// end it first, so this line starts on a fresh line.
 	if l.progressLen > 0 {
 		fmt.Println()
 		l.progressLen = 0
-		l.hasTaskLogged = true
 	}
 
-	if w == os.Stdout && !l.hasTaskLogged && l.isTaskRunning && cursorEscapesOK() {
-		// Overwrite the "..." line
-		fmt.Print("\033[1A\033[2K")
-		fmt.Printf("%s %s %s\n", color.New(color.FgHiBlack).Sprint("╭─"), color.CyanString("⚙️ "), color.New(color.Bold).Sprint(l.taskTitle))
-		l.hasTaskLogged = true
+	// A bare line inside a task (compiler output, progress,
+	// heartbeat) indents to sit under the phase header; a line
+	// that brought its own marker already carries its indent.
+	if pref == "" && l.isTaskRunning && message != "" {
+		pref = "  "
 	}
 
-	if l.isTaskRunning {
-		pref = color.New(color.FgHiBlack).Sprint("│  ") + pref
-	}
-
-	fmt.Fprintln(w, pref+strings.TrimRight(message, "\r\n"))
+	fmt.Fprintln(w, pref+message)
 	l.lastLogAt = time.Now()
 	utils.MarkOutputActivity()
-	// Any line printed while a task runs marks the task as logged:
-	// StopTask then prints the ╰─ Done form instead of trying to
-	// rewrite the start line — on a pipe as well as a TTY. The
-	// old code only set this in the TTY rewrite branch, so on
-	// piped output a task that logged lines still got no Done
-	// line at all (every task vanished silently from piped
-	// builds). A task with no lines at all keeps the flag false
-	// and StopTask still prints nothing (pinned by
-	// TestFixF_StopTaskNoBlankLineWhenNothingLogged).
-	l.hasTaskLogged = true
 }
 
+// ruleWidth is the width of the header/summary rule: wide
+// enough to frame the output, narrow enough for a phone
+// terminal in portrait.
+const ruleWidth = 56
+
+// Header prints a command title over a rule — the frame the
+// phases below it hang from:
+//
+//	Aixfy build
+//	────────────────────────────────────────────────────────
+//
+// Human rendering only: in JSON mode the task_start events
+// already carry the structure, and a title line would be one
+// more object for the app's parser to skip.
+func (l *Logger) Header(title string) {
+	if l.Discard || l.JSON {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.logWriter()
+	fmt.Fprintln(w, color.New(color.Bold).Sprint(title))
+	fmt.Fprintln(w, color.New(color.FgHiBlack).Sprint(strings.Repeat("─", ruleWidth)))
+	l.lastLogAt = time.Now()
+	utils.MarkOutputActivity()
+}
+
+// Rule prints the closing rule under a summary block. Human
+// rendering only, like Header.
+func (l *Logger) Rule() {
+	if l.Discard || l.JSON {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fmt.Fprintln(l.logWriter(), color.New(color.FgHiBlack).Sprint(strings.Repeat("─", ruleWidth)))
+	l.lastLogAt = time.Now()
+	utils.MarkOutputActivity()
+}
+
+// StartTask opens a phase: one header line naming the work.
+// The header prints immediately and stays — no cursor rewrite
+// when the first detail line lands — so a terminal, a pipe and
+// the Android app's line-by-line terminal all show exactly the
+// same structure.
 func (l *Logger) StartTask(title string) {
+	l.startTask(title, "")
+}
+
+// StartTaskWhy is StartTask with the reason on the same line:
+// "▸ Compile — turning your code into bytecode". The why is
+// plain human language for what the phase is for, so a reader
+// who has never seen a build still knows what is happening
+// and why it takes the time it takes.
+func (l *Logger) StartTaskWhy(title, why string) {
+	l.startTask(title, why)
+}
+
+func (l *Logger) startTask(title, why string) {
 	if l.Discard {
 		return
 	}
 	l.mu.Lock()
-	if l.JSON {
-		if l.isTaskRunning {
-			l.mu.Unlock()
-			l.logJSON("warn", "StartTask called while a task is already running — ignoring")
-			return
-		}
-		l.isTaskRunning = true
-		l.taskTitle = title
-		l.taskStart = time.Now()
-		l.lastLogAt = l.taskStart
-		utils.MarkOutputActivity()
-		l.hasTaskLogged = false
-		l.mu.Unlock()
-		b, err := json.Marshal(map[string]any{"event": "task_start", "task": title})
-		if err == nil {
-			fmt.Println(string(b))
-		}
-		l.startTaskHeartbeat()
-		return
-	}
 	if l.isTaskRunning {
 		// A stray StartTask used to panic and hide the real error,
 		// mirroring the old StopTask behaviour. Like StopTask's
 		// no-op-when-idle, a double start is a warning and a
 		// no-op: the already-running task keeps its title.
 		l.mu.Unlock()
-		l.Warn("StartTask called while a task is already running — ignoring")
+		if l.JSON {
+			l.logJSON("warn", "StartTask called while a task is already running — ignoring")
+		} else {
+			l.Warn("StartTask called while a task is already running — ignoring")
+		}
 		return
 	}
-	l.taskStart = time.Now()
 	l.isTaskRunning = true
 	l.taskTitle = title
+	l.taskWhy = why
+	l.taskStart = time.Now()
 	l.lastLogAt = l.taskStart
 	utils.MarkOutputActivity()
-	l.hasTaskLogged = false
+	isJSON := l.JSON
 	l.mu.Unlock()
 
-	fmt.Printf("  %s %s %s\n", color.CyanString("⚙️ "), title, color.New(color.FgHiBlack).Sprint("..."))
+	if isJSON {
+		event := map[string]any{"event": "task_start", "task": title}
+		if why != "" {
+			event["why"] = why
+		}
+		if b, err := json.Marshal(event); err == nil {
+			fmt.Fprintln(l.logWriter(), string(b))
+		}
+	} else {
+		line := color.CyanString("▸") + " " + color.New(color.Bold).Sprint(title)
+		if why != "" {
+			line += color.New(color.FgHiBlack).Sprint(" — " + why)
+		}
+		fmt.Fprintln(l.logWriter(), line)
+	}
 	l.startTaskHeartbeat()
 }
 
@@ -561,7 +640,7 @@ func (l *Logger) taskHeartbeatLoop(stop <-chan struct{}, done chan<- struct{}) {
 			// resets the clock through logLocked as before.
 			prevLogAt := l.lastLogAt
 			prevShared := utils.LastOutputActivity()
-			l.logLocked(msg)
+			l.printLocked(l.logWriter(), "log", detailMarker(), msg)
 			l.lastLogAt = prevLogAt
 			utils.SetOutputActivity(prevShared)
 			l.mu.Unlock()
@@ -588,6 +667,16 @@ func (l *Logger) stopTaskHeartbeat() {
 	}
 }
 
+// StopTask closes the phase with its verdict and its time:
+//
+//	✓ Compile · 1.68s
+//	✗ Compile failed · 1.68s
+//
+// It always prints, quiet phase or chatty, terminal or pipe:
+// the header line above it is already on screen either way,
+// and a phase with no closing line reads as a hang in a pipe
+// or the app's terminal, where the old cursor rewrite could
+// never run.
 func (l *Logger) StopTask(success ...bool) {
 	if l.Discard {
 		return
@@ -606,68 +695,53 @@ func (l *Logger) StopTask(success ...bool) {
 		ok = success[0]
 	}
 
-	elapsed := time.Since(l.taskStart).Seconds()
+	elapsed := time.Since(l.taskStart)
 	title := l.taskTitle
-	hasLogged := l.hasTaskLogged
 	hadProgress := l.progressLen > 0
 	l.progressLen = 0
 	isJSON := l.JSON
 	l.isTaskRunning = false
-	l.hasTaskLogged = false
+	l.taskWhy = ""
 	l.mu.Unlock()
 
-	// Wait out the heartbeat before printing Done: a heartbeat in
-	// flight must finish first, or its line lands after the Done
-	// line. The wait holds no lock (the goroutine needs it).
+	// Wait out the heartbeat before printing the verdict: a
+	// heartbeat in flight must finish first, or its line lands
+	// after it. The wait holds no lock (the goroutine needs it).
 	l.stopTaskHeartbeat()
 
 	if isJSON {
-		b, err := json.Marshal(map[string]any{"event": "task_done", "task": title, "ok": ok, "elapsed_s": elapsed})
+		b, err := json.Marshal(map[string]any{"event": "task_done", "task": title, "ok": ok, "elapsed_s": elapsed.Seconds()})
 		if err == nil {
 			fmt.Println(string(b))
 		}
 		return
 	}
-	timeStr := fmt.Sprintf("(%.2fs)", elapsed)
 
 	// A live progress line is on screen (no trailing newline):
-	// end it, and count it as output during the task — the
-	// start-line rewrite below would target the progress line,
-	// not the start line, so the ╰─ Done form is the right one.
+	// end it before the verdict line.
 	if hadProgress {
 		fmt.Println()
-		hasLogged = true
 	}
 
-	var line string
-	if hasLogged {
-		status := color.GreenString("✓ Done")
-		if !ok {
-			status = color.RedString("✗ Failed")
-		}
-		line = fmt.Sprintf("%s %s %s", color.New(color.FgHiBlack).Sprint("╰─"), status, color.New(color.FgHiBlack).Sprint(timeStr))
-	} else if stdoutIsTTY() {
-		// No logs happened during the task. Clear the starting
-		// task line when cursor escapes are allowed; without
-		// them (--color=false, TERM=dumb) the summary simply
-		// prints below the start line, plain.
-		if cursorEscapesOK() {
-			fmt.Print("\033[1A\033[2K")
-		}
-		statusIcon := color.GreenString("✓")
-		if !ok {
-			statusIcon = color.RedString("✗")
-		}
-		line = fmt.Sprintf("  %s %s %s", statusIcon, title, color.New(color.FgHiBlack).Sprint(timeStr))
+	mark := color.GreenString("✓")
+	verdict := title
+	if !ok {
+		mark = color.RedString("✗")
+		verdict = title + " " + color.RedString("failed")
 	}
+	fmt.Fprintf(l.logWriter(), "  %s %s %s\n", mark, verdict,
+		color.New(color.FgHiBlack).Sprint("· "+formatTaskElapsed(elapsed)))
+}
 
-	// On a non-TTY with nothing logged, line stays "": there is no
-	// start line to rewrite and no summary to print, so print
-	// nothing. fmt.Println("") used to emit a stray blank line
-	// for every quiet task in piped output.
-	if line != "" {
-		fmt.Println(line)
+// formatTaskElapsed renders a phase time the way the summary
+// reads it: seconds with two decimals while that stays short,
+// then minutes once a phase runs long (a cold sync), so the
+// number never needs counting digits.
+func formatTaskElapsed(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%.2fs", d.Seconds())
 	}
+	return d.Round(100 * time.Millisecond).String()
 }
 
 // LiveProgress reports whether an in-place progress line can be
@@ -699,6 +773,7 @@ func (l *Logger) Progress(msg string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	msg = detailMarker() + msg
 	r := utf8.RuneCountInString(msg)
 	pad := ""
 	if l.progressLen > r {
@@ -758,5 +833,5 @@ func (l *Logger) ProgressDone(msg string) {
 	}
 	l.lastPipedProgressAt = time.Time{}
 	l.mu.Unlock()
-	l.Log(msg)
+	l.logLevel(l.logWriter(), "log", detailMarker(), msg)
 }

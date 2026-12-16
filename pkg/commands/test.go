@@ -209,7 +209,7 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 				return code
 			}
 		}
-		tc.lgr.StartTask("Compiling extension sources")
+		tc.lgr.StartTaskWhy("Compile", "building your extension and its tests")
 		if err := bc.compile(cfg); err != nil {
 			tc.lgr.StopTask(false)
 			return 1

@@ -1183,7 +1183,7 @@ func (ls *LibService) logFindArtifactErrorOnce(coord string) {
 	}
 	ls.loggedFindErrs[coord] = true
 	ls.lgr.Err(fmt.Sprintf("Unable to find a required library in cache: %s", coord))
-	ls.lgr.Log("Try running `aixfy sync`", color.GreenString("help  "))
+	ls.lgr.Log(color.GreenString("→ ")+"Try running `aixfy sync`", "    ")
 }
 
 func (ls *LibService) ProcessorJar() (string, error) {

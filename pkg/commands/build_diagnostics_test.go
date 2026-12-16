@@ -39,14 +39,14 @@ func captureStdout(t *testing.T, fn func()) string {
 
 // Regression test for pre-release issue #10: catchAndStop used to log
 // the build error only at Dbg level, so without -v a failing build
-// showed the BUILD FAILED banner and at most a hint — never the error
+// showed the Build failed summary and at most a hint — never the error
 // itself. With no parsed compiler errors the raw error is the only
 // explanation, so it must print at error level by default.
 func TestCatchAndStopShowsRawErrorByDefault(t *testing.T) {
 	bc := &BuildCommand{lgr: services.NewLogger()} // Debug off: no -v
 
 	// The error line goes to stderr (errors always do); the
-	// banner stays on stdout.
+	// summary stays on stdout.
 	out, errOut := captureStdoutStderr(t, func() {
 		bc.catchAndStop(errors.New("boom: the desugarer exploded"))
 	})
@@ -54,8 +54,8 @@ func TestCatchAndStopShowsRawErrorByDefault(t *testing.T) {
 	if !strings.Contains(errOut, "boom: the desugarer exploded") {
 		t.Fatalf("error line not shown by default; stderr was:\n%s", errOut)
 	}
-	if !strings.Contains(out, "BUILD FAILED") {
-		t.Fatalf("no BUILD FAILED banner; output was:\n%s", out)
+	if !strings.Contains(out, "Build failed") {
+		t.Fatalf("no Build failed summary; output was:\n%s", out)
 	}
 }
 

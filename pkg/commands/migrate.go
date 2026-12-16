@@ -216,20 +216,19 @@ func relOrAbs(cwd, destDir string) string {
 // the Fast path printed a dangling "2." with no "1.". The build
 // step is numbered to follow the steps actually shown.
 func printMigrateBanner(title, relDir string) {
+	rule := color.New(color.FgHiBlack).Sprint(strings.Repeat("─", 56))
 	fmt.Println()
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint(title))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
-	fmt.Println("  👉 Next steps:")
+	fmt.Println(rule)
+	fmt.Println(color.GreenString("✓") + " " + color.New(color.Bold).Sprint(title))
+	fmt.Printf("  %s%s\n", color.New(color.FgHiBlack).Sprint("Directory   "), color.BlueString(relDir))
+	fmt.Println("  Next steps:")
 	step := 1
 	if relDir != "." && relDir != "" {
 		fmt.Printf("    %d. %s into %s\n", step, color.YellowString("cd"), color.BlueString(relDir))
 		step++
 	}
-	fmt.Printf("    %d. Run %s to build your migrated extension!\n", step, color.YellowString("aixfy build"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Println()
+	fmt.Printf("    %d. Run %s to build your migrated extension\n", step, color.YellowString("aixfy build"))
+	fmt.Println(rule)
 }
 
 // editorFilesNote prints the banner footnote used when the migration
@@ -263,7 +262,7 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 		defer unlock()
 	}
 
-	m.lgr.StartTask("Migrating Rush project")
+	m.lgr.StartTaskWhy("Migrate", "converting your Rush project to Aixfy")
 
 	providedJars, providedSources := m.getProvidedDeps()
 
@@ -279,7 +278,7 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	printMigrateBanner("RUSH PROJECT MIGRATED SUCCESSFULLY!", relDir)
+	printMigrateBanner("Rush project migrated", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}
@@ -312,7 +311,7 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, inPl
 		defer unlock()
 	}
 
-	m.lgr.StartTask("Migrating legacy template project")
+	m.lgr.StartTaskWhy("Migrate", "converting your legacy template project to Aixfy")
 
 	providedJars, providedSources := m.getProvidedDeps()
 
@@ -328,7 +327,7 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, inPl
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	printMigrateBanner("TEMPLATE PROJECT MIGRATED SUCCESSFULLY!", relDir)
+	printMigrateBanner("Template project migrated", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}
@@ -361,7 +360,7 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, inPlace b
 		defer unlock()
 	}
 
-	m.lgr.StartTask("Migrating AI2 source project")
+	m.lgr.StartTaskWhy("Migrate", "converting your AI2 source project to Aixfy")
 
 	providedJars, providedSources := m.getProvidedDeps()
 
@@ -377,7 +376,7 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, inPlace b
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	printMigrateBanner("AI2 SOURCE PROJECT MIGRATED SUCCESSFULLY!", relDir)
+	printMigrateBanner("AI2 source project migrated", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}
@@ -409,7 +408,7 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 		defer unlock()
 	}
 
-	m.lgr.StartTask("Migrating FAST-CLI project")
+	m.lgr.StartTaskWhy("Migrate", "converting your FAST-CLI project to Aixfy")
 
 	providedJars, providedSources := m.getProvidedDeps()
 
@@ -425,7 +424,7 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	printMigrateBanner("FAST PROJECT MIGRATED SUCCESSFULLY!", relDir)
+	printMigrateBanner("FAST project migrated", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}

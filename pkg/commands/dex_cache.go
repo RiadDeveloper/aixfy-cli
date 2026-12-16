@@ -334,7 +334,8 @@ func (bc *BuildCommand) tryDexCacheHit(key, outputPath string) bool {
 	for _, line := range meta.LogLines {
 		bc.logLine(line)
 	}
-	bc.lgr.Info(fmt.Sprintf("DEX output reused from cache (key %s) — the dex inputs are unchanged since the last build", shortR8Key(key)))
+	bc.lgr.Info("Dex cache reused — inputs unchanged since the last build")
+	bc.lgr.Dbg(fmt.Sprintf("Dex cache key %s", shortR8Key(key)))
 	return true
 }
 

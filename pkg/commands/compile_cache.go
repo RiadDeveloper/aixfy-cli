@@ -860,7 +860,8 @@ func (bc *BuildCommand) tryCompileCacheHit(key string) bool {
 		bc.logLine(line)
 	}
 	bc.profile("compile cache hit", t0)
-	bc.lgr.Info(fmt.Sprintf("Compile outputs reused from cache (key %s) — sources, classpath and compiler inputs are unchanged since a previous build", shortR8Key(key)))
+	bc.lgr.Info("Compile cache reused — sources and libraries are unchanged since the last compile")
+	bc.lgr.Dbg(fmt.Sprintf("Compile cache key %s", shortR8Key(key)))
 	return true
 }
 

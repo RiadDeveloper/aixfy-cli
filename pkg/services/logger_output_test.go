@@ -51,7 +51,7 @@ func TestErrGoesToStderr(t *testing.T) {
 	if strings.Contains(out, "broken") {
 		t.Fatalf("error line on stdout: %q", out)
 	}
-	if !strings.Contains(errOut, "broken") || !strings.Contains(errOut, "error") {
+	if !strings.Contains(errOut, "✗ broken") {
 		t.Fatalf("error line missing from stderr: %q", errOut)
 	}
 	if !strings.Contains(out, "hello") || !strings.Contains(out, "careful") {
@@ -140,5 +140,93 @@ func TestTaskHeartbeatStandsDownForSharedActivity(t *testing.T) {
 	})
 	if strings.Contains(out, "Still working") {
 		t.Fatalf("task heartbeat fired over shared output activity: %q", out)
+	}
+}
+
+// The phase rendering (2026-12-17 redesign), plain mode: a
+// header naming the phase and why it runs, detail facts under
+// it, warnings standing out, and a verdict line with the time.
+// No "info/warn" prefix words, no emoji, no cursor escapes on
+// a pipe — the same lines a terminal and the app show.
+func TestPhaseRenderingPlain(t *testing.T) {
+	lgr := NewLogger()
+	out, errOut := captureStdoutStderr(t, func() {
+		lgr.Header("Aixfy build")
+		lgr.StartTaskWhy("Compile", "turning your Kotlin code into bytecode")
+		lgr.Info("Android API 36")
+		lgr.Info("1 source file")
+		lgr.Warn("something to check")
+		lgr.StopTask(true)
+		lgr.StartTaskWhy("Shrink", "removing unused code with R8 so the extension stays small")
+		lgr.StopTask(false)
+		lgr.Rule()
+	})
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	want := []string{
+		"Aixfy build",
+		strings.Repeat("─", 56),
+		"▸ Compile — turning your Kotlin code into bytecode",
+		"  · Android API 36",
+		"  · 1 source file",
+		"  ⚠ something to check",
+	}
+	if len(lines) != len(want)+4 {
+		t.Fatalf("phase output has %d lines, want %d:\n%s", len(lines), len(want)+4, out)
+	}
+	for i, w := range want {
+		if lines[i] != w {
+			t.Fatalf("line %d = %q, want %q\nfull output:\n%s", i, lines[i], w, out)
+		}
+	}
+	if !strings.HasPrefix(lines[6], "  ✓ Compile · ") || !strings.HasSuffix(lines[6], "s") {
+		t.Fatalf("verdict line wrong: %q", lines[6])
+	}
+	if lines[7] != "▸ Shrink — removing unused code with R8 so the extension stays small" {
+		t.Fatalf("second header wrong: %q", lines[7])
+	}
+	if !strings.HasPrefix(lines[8], "  ✗ Shrink failed · ") {
+		t.Fatalf("failed verdict line wrong: %q", lines[8])
+	}
+	if lines[9] != strings.Repeat("─", 56) {
+		t.Fatalf("closing rule wrong: %q", lines[9])
+	}
+	for _, junk := range []string{"info", "warn", "⚙", "✨", "\x1b["} {
+		if strings.Contains(out, junk) {
+			t.Fatalf("phase output carries %q:\n%s", junk, out)
+		}
+	}
+	if errOut != "" {
+		t.Fatalf("phase output leaked to stderr: %q", errOut)
+	}
+}
+
+// JSON mode: the phase header is a task_start event carrying
+// the why alongside the task, the verdict a task_done, and the
+// human frame (Header/Rule) prints nothing — the events already
+// carry the structure for the app's parser.
+func TestPhaseRenderingJSON(t *testing.T) {
+	lgr := NewLogger()
+	lgr.JSON = true
+	out := captureStdout(t, func() {
+		lgr.Header("Aixfy build")
+		lgr.StartTaskWhy("Compile", "turning your Kotlin code into bytecode")
+		lgr.Info("Android API 36")
+		lgr.StopTask(true)
+		lgr.Rule()
+	})
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("JSON phase output has %d lines, want 3:\n%s", len(lines), out)
+	}
+	if !strings.Contains(lines[0], `"event":"task_start"`) ||
+		!strings.Contains(lines[0], `"task":"Compile"`) ||
+		!strings.Contains(lines[0], `"why":"turning your Kotlin code into bytecode"`) {
+		t.Fatalf("task_start event wrong: %q", lines[0])
+	}
+	if !strings.Contains(lines[1], `"level":"info"`) || !strings.Contains(lines[1], `"message":"Android API 36"`) {
+		t.Fatalf("info event wrong: %q", lines[1])
+	}
+	if !strings.Contains(lines[2], `"event":"task_done"`) || !strings.Contains(lines[2], `"ok":true`) {
+		t.Fatalf("task_done event wrong: %q", lines[2])
 	}
 }

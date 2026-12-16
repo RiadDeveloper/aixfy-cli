@@ -137,7 +137,7 @@ func (bc *BuildCommand) compileJavaAndProcessor(cfg *config.Config, classpath []
 				// never logged.
 				if index == 0 {
 					bc.profile("javac pre-pass", passT0)
-					bc.lgr.Info(fmt.Sprintf("Java compiled %d file(s) in %s", len(javaFiles), time.Since(javaT0).Round(time.Millisecond)))
+					bc.lgr.Info(fmt.Sprintf("Java compiled %d %s in %s", len(javaFiles), pluralize(len(javaFiles), "file", "files"), time.Since(javaT0).Round(time.Millisecond)))
 				} else {
 					bc.profile("javac processor pass", passT0)
 				}
@@ -174,7 +174,7 @@ func (bc *BuildCommand) compileJavaAndProcessor(cfg *config.Config, classpath []
 	if err != nil {
 		return err
 	}
-	bc.lgr.Info(fmt.Sprintf("Annotation processor ran in %s", time.Since(procT0).Round(time.Millisecond)))
+	bc.lgr.Info(fmt.Sprintf("Blocks read in %s", time.Since(procT0).Round(time.Millisecond)))
 	return nil
 }
 
@@ -193,12 +193,12 @@ func (bc *BuildCommand) compileJavaAndProcessorSeparate(cfg *config.Config, clas
 		if err := bc.compileJavaFiles(cfg, classpath, javaFiles); err != nil {
 			return err
 		}
-		bc.lgr.Info(fmt.Sprintf("Java compiled %d file(s) in %s", len(javaFiles), time.Since(javaT0).Round(time.Millisecond)))
+		bc.lgr.Info(fmt.Sprintf("Java compiled %d %s in %s", len(javaFiles), pluralize(len(javaFiles), "file", "files"), time.Since(javaT0).Round(time.Millisecond)))
 	}
 	procT0 := time.Now()
 	if err := bc.runProcessorPass(cfg, classpath, javaFiles); err != nil {
 		return err
 	}
-	bc.lgr.Info(fmt.Sprintf("Annotation processor ran in %s", time.Since(procT0).Round(time.Millisecond)))
+	bc.lgr.Info(fmt.Sprintf("Blocks read in %s", time.Since(procT0).Round(time.Millisecond)))
 	return nil
 }

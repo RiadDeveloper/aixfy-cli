@@ -25,8 +25,8 @@ func TestTaskHeartbeatFiresAfterSilence(t *testing.T) {
 	if !strings.Contains(out, "elapsed") {
 		t.Fatalf("heartbeat line has no elapsed time: %q", out)
 	}
-	if !strings.Contains(out, "Done") {
-		t.Fatalf("task Done line missing after heartbeat: %q", out)
+	if !strings.Contains(out, "✓ Syncing project dependencies") {
+		t.Fatalf("task verdict line missing after heartbeat: %q", out)
 	}
 }
 
@@ -82,7 +82,7 @@ func TestTaskHeartbeatSilentWhenLogging(t *testing.T) {
 }
 
 // The heartbeat must stop when the task stops: no "Still working"
-// line may appear after the Done line. A leaked goroutine would
+// line may appear after the verdict line. A leaked goroutine would
 // print several more within the post-stop sleep (30ms interval).
 func TestTaskHeartbeatStopsAtStopTask(t *testing.T) {
 	lgr := NewLogger()

@@ -490,7 +490,8 @@ func (bc *BuildCommand) tryR8CacheHit(key, artJarPath, mappingPath string) bool 
 	bc.shrinkMapping = mappingPath
 	bc.r8UnmatchedRules = meta.R8UnmatchedRules
 	bc.r8MalformedInner = meta.R8MalformedInner
-	bc.lgr.Info(fmt.Sprintf("R8 output reused from cache (key %s) — the shrink inputs are unchanged since the last build", shortR8Key(key)))
+	bc.lgr.Info("R8 cache reused — shrink inputs unchanged since the last build")
+	bc.lgr.Dbg(fmt.Sprintf("R8 cache key %s", shortR8Key(key)))
 	return true
 }
 

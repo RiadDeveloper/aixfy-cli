@@ -487,19 +487,104 @@ func (bc *BuildCommand) profileNested(step string, since time.Time) {
 	bc.lgr.Dbg(fmt.Sprintf("profile: %s took %s (nested)", step, took.Round(time.Millisecond)))
 }
 
-// profileBreakdown renders the slow recorded steps as one
-// compact line — "kotlin 2.9s · r8 run 12.5s · dex d8 run 1.1s"
-// — in the order they ran. Steps under half a second are left
-// out; an empty string means nothing was slow enough to show.
+// profileBreakdown renders the slowest recorded steps as one
+// compact line — "r8 12.50s · kotlin 2.90s · dex d8 1.10s" —
+// slowest first, for the summary's Slowest line. Steps under
+// half a second are left out and the line is capped at four:
+// it answers "where did the time go" at a glance, the full
+// profile stays in the debug log. An empty string means
+// nothing was slow enough to show.
 func (bc *BuildCommand) profileBreakdown() string {
-	var parts []string
-	for _, s := range bc.profileSteps {
-		if s.nested || s.took < 500*time.Millisecond {
+	var slow []profileStep
+	for _, st := range bc.profileSteps {
+		if st.nested || st.took < 500*time.Millisecond {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%s %s", s.name, s.took.Round(100*time.Millisecond)))
+		slow = append(slow, st)
+	}
+	sort.SliceStable(slow, func(i, j int) bool { return slow[i].took > slow[j].took })
+	if len(slow) > 4 {
+		slow = slow[:4]
+	}
+	parts := make([]string, 0, len(slow))
+	for _, st := range slow {
+		parts = append(parts, fmt.Sprintf("%s %.2fs", profileStepLabel(st.name), st.took.Seconds()))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// profileStepLabel tidies a profile step name for the summary:
+// the mechanism suffixes ("(daemon)", "(parallel)", a trailing
+// "run") are debug-log detail, not something the summary line
+// needs to explain.
+func profileStepLabel(name string) string {
+	name = strings.TrimSuffix(name, " (daemon)")
+	name = strings.TrimSuffix(name, " (parallel)")
+	name = strings.TrimSuffix(name, " run")
+	// The internal step names, in the words the phases use.
+	switch name {
+	case "javac processor pass":
+		return "blocks read"
+	case "javac pre-pass":
+		return "javac"
+	case "dex d8":
+		return "dex"
+	case "assemble":
+		return "package"
+	case "fingerprint", "fingerprint (post-build)":
+		return "change check"
+	case "pre-compile checks", "pre-compile analyze", "pre-compile classpath", "analyzer":
+		return "source checks"
+	case "docs+blocks":
+		return "docs + blocks"
+	case "ide refresh":
+		return "editor files"
+	case "strip kotlin metadata":
+		return "kotlin notes trim"
+	}
+	return name
+}
+
+// compileWhy is the Compile phase's reason line, naming the
+// language when the project declares one.
+func compileWhy(cfg *config.Config) string {
+	switch {
+	case cfg != nil && cfg.Kotlin.Enabled:
+		return "turning your Kotlin code into bytecode"
+	case cfg != nil && cfg.Xtend:
+		return "turning your Xtend code into bytecode"
+	default:
+		return "turning your Java code into bytecode"
+	}
+}
+
+// groupThousands renders a count with thousands separators:
+// 1027 reads as 1,027 at a glance in the shrink summary.
+func groupThousands(n int) string {
+	s := fmt.Sprintf("%d", n)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	var out []byte
+	for i, c := range []byte(s) {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, c)
+	}
+	if neg {
+		return "-" + string(out)
+	}
+	return string(out)
+}
+
+// displayPath renders a path inside the project relative to
+// it — ".AIXFY/build/files/r8-rules.pro" instead of the whole
+// absolute path — and leaves outside paths as they are.
+func displayPath(cwd, path string) string {
+	if rel, err := filepath.Rel(cwd, path); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return path
 }
 
 // warnOnce logs a warning at most once per build, keyed by its exact
@@ -854,7 +939,7 @@ func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasse
 		afterSize = st.Size()
 	}
 	if afterClasses >= 0 && afterSize >= 0 {
-		bc.lgr.Info(fmt.Sprintf("%s shrunk the merged code from %d %s (%s) to %d %s (%s) — your extension's components and the runtime classes they use were kept", name, beforeClasses, pluralClass(beforeClasses), formatBytes(beforeSize), afterClasses, pluralClass(afterClasses), formatBytes(afterSize)))
+		bc.lgr.Info(fmt.Sprintf("%s: %s %s (%s) → %s %s (%s)", name, groupThousands(beforeClasses), pluralClass(beforeClasses), formatBytes(beforeSize), groupThousands(afterClasses), pluralClass(afterClasses), formatBytes(afterSize)))
 	}
 	if bc.r8UnmatchedRules > 0 {
 		bc.lgr.Dbg(fmt.Sprintf("%s note: %d keep rules matched nothing in this extension — expected for a small extension (the same rules cover bigger ones); safe to ignore", name, bc.r8UnmatchedRules))
@@ -1065,12 +1150,12 @@ func resolveShrinkers(cfg *config.Config, pgBuild, r8Build, keepKotlin bool, inf
 
 	if cfg.Xtend && !runR8 && !runProguard {
 		runR8 = true
-		info("Xtend enabled: shrinking with R8 (required — the Xtend runtime libraries are too large to ship unshrunk)")
+		info("Shrinking with R8 — the Xtend runtime libraries are too large to ship whole")
 	}
 
 	if keepKotlin && !runR8 && !runProguard {
 		runR8 = true
-		info("Kotlin enabled: shrinking with R8 (required — the Kotlin standard library is too large to ship unshrunk)")
+		info("Shrinking with R8 — the Kotlin standard library is too large to ship whole")
 	}
 
 	return runR8, runProguard
@@ -1168,6 +1253,7 @@ func (bc *BuildCommand) effectiveVersionedAix(cfg *config.Config) bool {
 }
 
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
+	bc.lgr.Header("Aixfy build")
 	bc.keepKotlin = kt
 	// --keep-manifest is a deprecated compatibility-only alias:
 	// manifest classes are always kept (see gatherProguardRules),
@@ -1205,7 +1291,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// bookkeeping — joining it here costs nothing when it
 	// already finished behind the shrinker.
 	defer bc.flushStripStores()
-	bc.lgr.StartTask("Initializing build")
+	bc.lgr.StartTaskWhy("Prepare", "reading your project settings")
 	// Per-Run caches (compile classpath, library jars) start
 	// empty: a reused BuildCommand must never serve a previous
 	// build's resolution to this one.
@@ -1689,7 +1775,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	bc.profile("validations", validationsT0)
-	bc.lgr.Info(fmt.Sprintf("Compiling against Android API %d (%s)", compileSDK, androidJar))
+	bc.lgr.Dbg(fmt.Sprintf("Compiling against Android API %d (%s)", compileSDK, androidJar))
 
 	// The build will run (not fingerprint-skipped, and the cheap
 	// up-front validations passed): spawn the daemon JVMs this
@@ -1867,7 +1953,8 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
-	bc.lgr.StartTask("Compiling sources")
+	bc.lgr.StartTaskWhy("Compile", compileWhy(cfg))
+	bc.lgr.Info(fmt.Sprintf("Android API %d", compileSDK))
 	if err := bc.mergeManifests(cfg); err != nil {
 		bc.catchAndStop(err)
 		return 1
@@ -1879,12 +1966,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	bc.lgr.StopTask(true)
 
-	bc.lgr.StartTask("Processing")
+	bc.lgr.StartTaskWhy("Blocks", "checking the blocks and info read from your code")
 	componentsJson := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	buildInfosJson := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	if _, errC := os.Stat(componentsJson); os.IsNotExist(errC) {
 		bc.lgr.Err(fmt.Sprintf("Unable to find components.json at %s", componentsJson))
-		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent (or @Component)", color.GreenString("help "))
+		bc.lgr.Log(color.GreenString("→ ")+"Make sure you have annotated your extension with @DesignerComponent (or @Component)", "    ")
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
@@ -1896,7 +1983,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		var comps []map[string]interface{}
 		if json.Unmarshal(data, &comps) == nil && len(comps) == 0 {
 			bc.lgr.Err("No components found — no class is annotated with @DesignerComponent")
-			bc.lgr.Log("Annotate your extension class with @DesignerComponent (or @Component), then build again", color.GreenString("help "))
+			bc.lgr.Log(color.GreenString("→ ")+"Annotate your extension class with @DesignerComponent (or @Component), then build again", "    ")
 			bc.lgr.StopTask(false)
 			bc.logFinalLine(false)
 			return 1
@@ -1904,7 +1991,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	if _, errB := os.Stat(buildInfosJson); os.IsNotExist(errB) {
 		bc.lgr.Err(fmt.Sprintf("Unable to find component_build_infos.json at %s", buildInfosJson))
-		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent (or @Component)", color.GreenString("help "))
+		bc.lgr.Log(color.GreenString("→ ")+"Make sure you have annotated your extension with @DesignerComponent (or @Component)", "    ")
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
@@ -2162,7 +2249,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.lgr.StopTask(true)
 
 	if cfg.Deannonate {
-		bc.lgr.StartTask("Removing annotations from sources")
+		bc.lgr.StartTaskWhy("Strip annotations", "removing build-only annotations from the shipped code")
 		if err := bc.deannotateSources(sourcesJarPath, cfg); err != nil {
 			return failBuild(err)
 		}
@@ -2182,7 +2269,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		// entirely (see jarNeedsDesugar). D8 still desugars
 		// at dex time if anything downstream needs it.
 		if !jarNeedsDesugar(sourcesJarPath) {
-			bc.lgr.Info("Skipping the desugarer — no lambdas or interface default/static methods in the extension sources.")
+			bc.lgr.Info("Desugar skipped — your code uses no lambdas or default methods for it to rewrite")
 		} else {
 			// The desugarer was written and tested for API 19 and up
 			// (its own floor — see Desugar.kt main): below 19 it still
@@ -2192,14 +2279,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			if cfg.MinSDK < 19 {
 				bc.lgr.Warn(fmt.Sprintf("min_sdk %d is below 19, the lowest API level the bundled desugarer was written and tested for; builds below 19 are untested — raise min_sdk to 19 if the app misbehaves on old devices", cfg.MinSDK))
 			}
-			bc.lgr.StartTask("Desugaring Java 8 language features")
+			bc.lgr.StartTaskWhy("Desugar", "rewriting newer Java features so older Android versions run them")
 			if err := bc.execDesugarer(sourcesJarPath, cfg); err != nil {
 				return failBuild(err)
 			}
 			bc.lgr.StopTask(true)
 		}
 	} else if cfg.Desugar {
-		bc.lgr.Info("Skipping the desugarer — min_sdk 24+ supports lambdas and default methods natively.")
+		bc.lgr.Info("Desugar skipped — min_sdk 24 and up runs lambdas and default methods natively")
 	}
 
 	// String obfuscation runs on the sources jar — the extension's
@@ -2207,14 +2294,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// have all had their turn, and before the merge brings the
 	// dependencies in (they are never touched).
 	if cfg.ObfuscateStrings {
-		bc.lgr.StartTask("Obfuscating string constants")
+		bc.lgr.StartTaskWhy("Hide strings", "scrambling the text inside your code")
 		if err := bc.obfuscateStrings(sourcesJarPath, cfg); err != nil {
 			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	}
 
-	bc.lgr.StartTask("Merging dependencies and compiled sources")
+	bc.lgr.StartTaskWhy("Merge", "combining your code and its libraries into one file")
 	mergeT0 := time.Now()
 	artJarPath, err := bc.mergeToAndroidRuntimeJar(sourcesJarPath, cfg, zipOptimize, shrinkersWillRun(cfg, pgBuild, r8Build, bc.keepKotlin))
 	bc.profile("merge", mergeT0)
@@ -2248,7 +2335,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.profile("manifest classes", manifestT0)
 
 	if len(cfg.Relocate) > 0 {
-		bc.lgr.StartTask("Relocating private libraries")
+		bc.lgr.StartTaskWhy("Relocate", "renaming private libraries so they cannot clash with other extensions")
 		if err := bc.relocateArtJar(artJarPath, cfg); err != nil {
 			return failBuild(err)
 		}
@@ -2291,7 +2378,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// pure-Java builds — whose merged jar the shrinkers already
 	// reduce without any metadata — pay nothing for the pass.
 	if (runR8 || runProguard) && bc.keepKotlin {
-		bc.lgr.StartTask("Stripping unneeded Kotlin metadata")
+		bc.lgr.StartTaskWhy("Trim", "dropping Kotlin notes the shrinker does not need")
 		if err := bc.stripKotlinMetadata(artJarPath); err != nil {
 			return failBuild(err)
 		}
@@ -2310,18 +2397,18 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		if st, err := os.Stat(artJarPath); err == nil {
 			beforeSize = st.Size()
 		}
-		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using R8")
+		bc.lgr.StartTaskWhy("Shrink", "removing unused code with R8 so the extension stays small")
 		if err := bc.execR8(cfg, artJarPath); err != nil {
 			return failBuild(err)
 		}
-		bc.lgr.StopTask(true)
 		if beforeErr == nil {
 			bc.logShrinkerSummary("R8", artJarPath, beforeClasses, beforeSize)
 		} else {
 			bc.flushHeldLogLine()
 		}
+		bc.lgr.StopTask(true)
 
-		bc.lgr.StartTask("Generating DEX bytecode")
+		bc.lgr.StartTaskWhy("Dex", "converting the code to the format Android runs")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
 			return failBuild(err)
 		}
@@ -2332,24 +2419,24 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		if st, err := os.Stat(artJarPath); err == nil {
 			beforeSize = st.Size()
 		}
-		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using ProGuard")
+		bc.lgr.StartTaskWhy("Shrink", "removing unused code with ProGuard so the extension stays small")
 		if err := bc.execProGuard(cfg, artJarPath); err != nil {
 			return failBuild(err)
 		}
-		bc.lgr.StopTask(true)
 		if beforeErr == nil {
 			bc.logShrinkerSummary("ProGuard", artJarPath, beforeClasses, beforeSize)
 		} else {
 			bc.flushHeldLogLine()
 		}
+		bc.lgr.StopTask(true)
 
-		bc.lgr.StartTask("Generating DEX bytecode")
+		bc.lgr.StartTaskWhy("Dex", "converting the code to the format Android runs")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
 			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
 	} else {
-		bc.lgr.StartTask("Generating DEX bytecode")
+		bc.lgr.StartTaskWhy("Dex", "converting the code to the format Android runs")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
 			return failBuild(err)
 		}
@@ -2403,7 +2490,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
-	bc.lgr.StartTask("Packaging the extension")
+	bc.lgr.StartTaskWhy("Package", "writing the .aix file you import into App Inventor")
 	assembleT0 := time.Now()
 	if err := bc.assemble(cfg); err != nil {
 		bc.catchAndStop(err)
@@ -2660,9 +2747,9 @@ func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool
 		// Configure level prefix with colors
 		var prefix string
 		if diag.Level == "ERROR" {
-			prefix = color.RedString("✗ error ")
+			prefix = "  " + color.RedString("✗") + " "
 		} else {
-			prefix = color.YellowString("⚠ warn  ")
+			prefix = "  " + color.YellowString("⚠") + " "
 		}
 
 		// Format header message: [Rule Name] Message
@@ -2674,21 +2761,21 @@ func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool
 
 		// Print file location if available
 		if diag.File != "" {
-			label := color.New(color.FgHiBlack).Sprint("📍 Location:   ")
+			label := color.New(color.FgHiBlack).Sprint("Location  ")
 			fileStr := color.New(color.FgWhite).Sprint(diag.File)
-			bc.lgr.Log(label+fileStr, "        ")
+			bc.lgr.Log(label+fileStr, "    ")
 		}
 
 		// Print helpful fix suggestions if available
 		if diag.Suggestion != "" {
-			label := color.New(color.FgHiBlack).Sprint("💡 Suggestion: ")
+			label := color.New(color.FgHiBlack).Sprint("Fix       ")
 			sugStr := color.GreenString(diag.Suggestion)
-			bc.lgr.Log(label+sugStr, "        ")
+			bc.lgr.Log(label+sugStr, "    ")
 		}
 
 		// Print empty spacing line between multiple issues for clean styling
 		if i < len(diagnostics)-1 {
-			bc.lgr.Log("", "        ")
+			bc.lgr.Log("")
 		}
 	}
 	return hasErrors
@@ -2744,7 +2831,7 @@ func (bc *BuildCommand) catchAndStop(err error) {
 	if bc.diag != nil && bc.diag.HasErrors() {
 		errs := bc.diag.Errors()
 		bc.lgr.Log("")
-		bc.lgr.Log(color.RedString("❌ What went wrong:"))
+		bc.lgr.Log(color.RedString("✗") + " " + color.New(color.Bold).Sprint("What went wrong"))
 		shown := errs
 		if len(shown) > 5 {
 			shown = shown[:5]
@@ -2753,7 +2840,7 @@ func (bc *BuildCommand) catchAndStop(err error) {
 			bc.lgr.Log("  " + diagnostics.Format(d))
 		}
 		if len(errs) > 5 {
-			bc.lgr.Log(fmt.Sprintf("  ... and %d more error(s) — see the full log above.", len(errs)-5))
+			bc.lgr.Log(fmt.Sprintf("  … and %d more %s — see the full log above.", len(errs)-5, pluralize(len(errs)-5, "error", "errors")))
 		}
 	} else if err != nil {
 		// No parsed compiler errors: show the error itself, not just
@@ -2766,7 +2853,7 @@ func (bc *BuildCommand) catchAndStop(err error) {
 		// (e.g. a missing JDK).
 		if hint := diagnostics.HintForError(err); hint != "" {
 			bc.lgr.Log("")
-			bc.lgr.Log(color.YellowString("💡 Hint: ") + hint)
+			bc.lgr.Log("  " + color.GreenString("→") + " " + hint)
 		}
 	}
 	bc.lgr.StopTask(false)
@@ -2807,50 +2894,57 @@ func (bc *BuildCommand) logWarningsRecap() {
 		return
 	}
 	bc.lgr.Log("")
-	bc.lgr.Log(color.YellowString(fmt.Sprintf("⚠ %d warning(s):", len(warns))))
+	bc.lgr.Log(color.YellowString("⚠") + " " + color.New(color.Bold).Sprint(
+		fmt.Sprintf("%d %s", len(warns), pluralize(len(warns), "warning", "warnings"))))
 	shown := warns
 	if len(shown) > 5 {
 		shown = shown[:5]
 	}
 	for _, w := range shown {
-		bc.lgr.Log("  " + w)
+		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("·") + " " + w)
 	}
 	if len(warns) > 5 {
-		bc.lgr.Log(fmt.Sprintf("  ... and %d more warning(s) — see the full log above.", len(warns)-5))
+		bc.lgr.Log(fmt.Sprintf("    … and %d more — see the full log above.", len(warns)-5))
 	}
 }
 
+// logFinalLine is the build's closing block: the warnings
+// recap, then a rule, the verdict with the total time, and the
+// aligned facts under it — where the .aix landed and which
+// steps were slowest. Same shape on success and failure, so
+// the eye always lands in the same place:
+//
+//	────────────────────────────────────────────────────────
+//	✓ Build successful in 3.16s
+//	  Output    out/com.example.test-v1.0.aix (22.8 KB)
+//	  Slowest   r8 1.50s · kotlin 0.90s
+//	────────────────────────────────────────────────────────
 func (bc *BuildCommand) logFinalLine(success bool) {
 	elapsed := time.Since(bc.stopwatch).Seconds()
 	timeStr := fmt.Sprintf("%.2fs", elapsed)
 
+	// Warnings at a glance: every warning of the build, in one
+	// place at the end, so none of them is lost in the
+	// scrollback — the compiler warnings the collector gathered
+	// plus every tool warning the build printed inline (a dead
+	// keep rule, a >4 MB .aix, a deprecated flag, ...). Folded
+	// shrinker notes (duplicate classes, Kotlin-metadata
+	// verification) are not warnings and live in the debug-only
+	// shrinker summary instead, so they never appear here. A
+	// failed build recaps its warnings too: they were lost in
+	// the scrollback exactly when the author most needs them.
+	bc.logWarningsRecap()
+
+	bc.lgr.Log("")
+	bc.lgr.Rule()
 	if success {
-		// Warnings at a glance: every warning of the build, in
-		// one place at the end, so none of them is lost in the
-		// scrollback — the compiler warnings the collector
-		// gathered plus every tool warning the build printed
-		// inline (a dead keep rule, a >4 MB .aix, a deprecated
-		// flag, ...). Folded shrinker notes (duplicate classes,
-		// Kotlin-metadata verification) are not warnings and
-		// live in the debug-only shrinker summary instead, so
-		// they never appear here. Both sources are merged and
-		// deduped by exact text, and the block is the same
-		// shape as the failure block below, capped at the same
-		// 5 items.
-		bc.logWarningsRecap()
-		// Where the time went: the slow steps, in order, so the
-		// author sees at a glance what a build actually cost —
-		// the profile lines stay debug-only, this one line is
-		// the summary. Steps under half a second are noise and
-		// are left out.
-		if breakdown := bc.profileBreakdown(); breakdown != "" {
-			bc.lgr.Log("")
-			bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("⏱ Where the time went:  ") + breakdown)
-		}
+		bc.lgr.Log(color.GreenString("✓") + " " +
+			color.New(color.Bold).Sprint("Build successful") +
+			color.New(color.FgHiBlack).Sprint(" in "+timeStr))
+
 		sizeStr := ""
 		if bc.outputAix != "" {
-			info, err := os.Stat(bc.outputAix)
-			if err == nil {
+			if info, err := os.Stat(bc.outputAix); err == nil {
 				bytes := info.Size()
 				if bytes > 1024*1024 {
 					sizeStr = fmt.Sprintf(" (%.2f MB)", float64(bytes)/(1024*1024))
@@ -2859,39 +2953,31 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 				}
 			}
 		}
-
 		relPath, _ := filepath.Rel(bc.fs.Cwd, bc.outputAix)
 		if relPath == "" {
 			relPath = "out/*.aix"
 		}
+		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("Output    ") +
+			color.BlueString(relPath) + color.New(color.FgHiBlack).Sprint(sizeStr))
 
-		bc.lgr.Log("")
-		bc.lgr.Log(color.CyanString("✨ ══════════════════════════════════════════════════ ✨"))
-		bc.lgr.Log("🎉            " + color.New(color.FgGreen, color.Bold).Sprint("BUILD SUCCESSFUL!"))
-		bc.lgr.Log(color.CyanString("✨ ══════════════════════════════════════════════════ ✨"))
-		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("📦 Output:  ") + color.BlueString(relPath) + color.New(color.FgHiBlack).Sprint(sizeStr))
-		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("⏱️  Time:    ") + color.MagentaString(timeStr))
-		bc.lgr.Log(color.CyanString("✨ ══════════════════════════════════════════════════ ✨"))
-		bc.lgr.Log("")
-	} else {
-		// A failed build had warnings too — a deprecation the
-		// author should still fix — and they were lost in the
-		// scrollback exactly when the author most needs them.
-		// Same recap as the success path, before the banner.
-		bc.logWarningsRecap()
-		bc.lgr.Log("")
-		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
-		bc.lgr.Log("💥               " + color.New(color.FgRed, color.Bold).Sprint("BUILD FAILED"))
-		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
-		if bc.diag != nil && bc.diag.HasErrors() {
-			bc.lgr.Log("  " + color.YellowString("❌ Fix the error(s) above and rebuild."))
-		} else {
-			bc.lgr.Log("  " + color.YellowString("❌ Please check the error logs above."))
+		// Where the time went: the slowest steps, so the author
+		// sees at a glance what a build actually cost — the
+		// profile lines stay debug-only, this one line is the
+		// summary.
+		if breakdown := bc.profileBreakdown(); breakdown != "" {
+			bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("Slowest   ") + breakdown)
 		}
-		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("⏱️  Time:    ") + color.MagentaString(timeStr))
-		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
-		bc.lgr.Log("")
+	} else {
+		bc.lgr.Log(color.RedString("✗") + " " +
+			color.New(color.Bold).Sprint("Build failed") +
+			color.New(color.FgHiBlack).Sprint(" in "+timeStr))
+		if bc.diag != nil && bc.diag.HasErrors() {
+			bc.lgr.Log("  Fix the error above, then build again.")
+		} else {
+			bc.lgr.Log("  Check the error above, then build again.")
+		}
 	}
+	bc.lgr.Rule()
 }
 
 // fingerprintToolchainVersions resolves the native/AIDL
@@ -3077,7 +3163,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	if fileCount == 0 {
 		return fmt.Errorf("no source files found in %s", bc.fs.SrcDir())
 	}
-	bc.lgr.Info(fmt.Sprintf("Picked %d source file(s)", fileCount))
+	bc.lgr.Info(fmt.Sprintf("%d source %s", fileCount, pluralize(fileCount, "file", "files")))
 
 	compileClasspath, err := bc.buildCompileClasspath(cfg)
 	if err != nil {
@@ -3158,7 +3244,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 			return err
 		}
 		bc.profile("aidl", aidlT0)
-		bc.lgr.Info(fmt.Sprintf("AIDL generated %d file(s) in %s", len(generated), time.Since(aidlT0).Round(time.Millisecond)))
+		bc.lgr.Info(fmt.Sprintf("AIDL generated %d %s in %s", len(generated), pluralize(len(generated), "file", "files"), time.Since(aidlT0).Round(time.Millisecond)))
 		javaFiles = append(javaFiles, generated...)
 	}
 
@@ -3177,7 +3263,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 			xtendLabel = "xtend (daemon)"
 		}
 		bc.profile(xtendLabel, xtendT0)
-		bc.lgr.Info(fmt.Sprintf("Xtend compiled %d file(s) in %s", len(xtendFiles), time.Since(xtendT0).Round(time.Millisecond)))
+		bc.lgr.Info(fmt.Sprintf("Xtend compiled %d %s in %s", len(xtendFiles), pluralize(len(xtendFiles), "file", "files"), time.Since(xtendT0).Round(time.Millisecond)))
 		javaFiles = append(javaFiles, generated...)
 	}
 
@@ -3191,7 +3277,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 			kotlinLabel = "kotlin (daemon)"
 		}
 		bc.profile(kotlinLabel, ktT0)
-		bc.lgr.Info(fmt.Sprintf("Kotlin compiled %d file(s) in %s", len(ktFiles), time.Since(ktT0).Round(time.Millisecond)))
+		bc.lgr.Info(fmt.Sprintf("Kotlin compiled %d %s in %s", len(ktFiles), pluralize(len(ktFiles), "file", "files"), time.Since(ktT0).Round(time.Millisecond)))
 	}
 
 	// The Java pre-pass, then the annotation processor exactly
@@ -5195,7 +5281,7 @@ func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin boo
 		merged = true
 	}
 	if merged {
-		bc.lgr.Info(fmt.Sprintf("Bundling Kotlin standard library %s into the extension (MIT's App Inventor runtime does not provide it; declare it under dependencies: in aixfy.yml to make this explicit)", ktVer))
+		bc.lgr.Info(fmt.Sprintf("Kotlin standard library %s bundled in — App Inventor does not provide it", ktVer))
 	}
 	return nil
 }
@@ -5604,7 +5690,7 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	if err := os.WriteFile(tempRulesFile, []byte(strings.Join(rules, "\n")), 0644); err != nil {
 		return err
 	}
-	bc.lgr.Info(fmt.Sprintf("ProGuard rules kept at %s (%d rules) — open it to see exactly what the shrinker was told", getShortPath(tempRulesFile), countShrinkerRules(rules)))
+	bc.lgr.Info(fmt.Sprintf("Keep rules: %s (%d rules)", displayPath(bc.fs.Cwd, tempRulesFile), countShrinkerRules(rules)))
 
 	// The mapping ProGuard writes (-printmapping) is the only way
 	// to read a crash report from this build afterwards: it maps
@@ -6013,7 +6099,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// author's own rules plus every default and generated keep.
 	// It lives under .AIXFY/build/files/ and is overwritten on
 	// the next build; it never enters the .aix.
-	bc.lgr.Info(fmt.Sprintf("R8 rules kept at %s (%d rules) — open it to see exactly what the shrinker was told", getShortPath(tempRulesFile), countShrinkerRules(rules)))
+	bc.lgr.Info(fmt.Sprintf("Keep rules: %s (%d rules)", displayPath(bc.fs.Cwd, tempRulesFile), countShrinkerRules(rules)))
 
 	// R8 shrinks the merged jar the same way ProGuard does: it writes a
 	// JAR of shrunk classes (a .jar --output means class files, not DEX),
@@ -7814,7 +7900,7 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 		return err
 	}
 
-	bc.lgr.Info("Generated AIX file at " + color.BlueString(filepath.Base(aixFile)))
+	bc.lgr.Dbg("Wrote " + filepath.Base(aixFile))
 
 	// Save (or clear) the shrink mapping next to the published
 	// .aix — see publishShrinkMapping. A failure here must not
@@ -7909,7 +7995,7 @@ func (bc *BuildCommand) publishShrinkMapping(aixFile string) error {
 		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
 	}
 	syncDirBestEffort(filepath.Dir(mappingPath))
-	bc.lgr.Info(fmt.Sprintf("Saved mapping file at %s — keep it: it retraces crash reports from this build (`aixfy retrace`)", filepath.Base(mappingPath)))
+	bc.lgr.Info(fmt.Sprintf("Crash-report mapping: %s (retrace with `aixfy retrace`)", filepath.Base(mappingPath)))
 	return nil
 }
 

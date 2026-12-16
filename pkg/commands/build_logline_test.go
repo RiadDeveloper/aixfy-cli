@@ -329,7 +329,7 @@ func TestLogShrinkerSummaryNotesAreDebugOnly(t *testing.T) {
 	out := captureBuildStdout(t, func() {
 		bc.logShrinkerSummary("R8", jarPath, 1027, 1555131)
 	})
-	if !strings.Contains(out, "R8 shrunk the merged code from 1027 classes") || !strings.Contains(out, "to 2 classes") {
+	if !strings.Contains(out, "R8: 1,027 classes") || !strings.Contains(out, "→ 2 classes") {
 		t.Fatalf("shrink summary line missing:\n%s", out)
 	}
 	if strings.Contains(out, "keep rules matched nothing") || strings.Contains(out, "malformed inner-class attributes") {
@@ -584,7 +584,7 @@ func TestLogShrinkerSummaryProGuardNotesAreDebugOnly(t *testing.T) {
 	out := captureBuildStdout(t, func() {
 		bc.logShrinkerSummary("ProGuard", jarPath, 1027, 1555131)
 	})
-	if !strings.Contains(out, "ProGuard shrunk the merged code from 1027 classes") || !strings.Contains(out, "to 2 classes") {
+	if !strings.Contains(out, "ProGuard: 1,027 classes") || !strings.Contains(out, "→ 2 classes") {
 		t.Fatalf("shrink summary line missing:\n%s", out)
 	}
 	if strings.Contains(out, "could not verify Kotlin metadata") || strings.Contains(out, "duplicate class definitions") {

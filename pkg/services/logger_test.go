@@ -11,8 +11,8 @@ import (
 )
 
 // parseLog captures what ParseAndLog prints for one input line.
-// color is forced off so the prefixes are plain text ("ℹ info  ",
-// "✗ error ") regardless of the test runner's TTY.
+// color is forced off so the markers are plain text ("·",
+// "✗") regardless of the test runner's TTY.
 func parseLog(t *testing.T, line string) string {
 	t.Helper()
 	oldNoColor := color.NoColor
@@ -44,11 +44,11 @@ func parseLog(t *testing.T, line string) string {
 func TestParseAndLog_D8InfoLineStaysInfo(t *testing.T) {
 	line := `Info: Unexpected error while reading com.example.ktdeps.KtDeps's kotlin.Metadata: Cannot invoke "com.android.tools.r8.jetbrains.kotlinx.metadata.jvm.KotlinClassMetadata.a()" because "<parameter3>" is null`
 	out := parseLog(t, line)
-	if strings.Contains(out, "✗ error") {
+	if strings.Contains(out, "✗") {
 		t.Fatalf("D8 info line shown as error: %q", out)
 	}
-	if !strings.Contains(out, "ℹ info") {
-		t.Fatalf("D8 info line missing info prefix: %q", out)
+	if !strings.Contains(out, "· Unexpected error") {
+		t.Fatalf("D8 info line missing detail marker: %q", out)
 	}
 	if !strings.Contains(out, "Unexpected error while reading") {
 		t.Fatalf("D8 info line mangled (the word 'error' was stripped): %q", out)
@@ -67,8 +67,8 @@ func TestParseAndLog_RealErrorsStayErrors(t *testing.T) {
 		"src/com/example/Foo.java:12: error: cannot find symbol",
 	} {
 		out := parseLog(t, line)
-		if !strings.Contains(out, "✗ error") {
-			t.Fatalf("%q missing error prefix: %q", line, out)
+		if !strings.Contains(out, "✗") {
+			t.Fatalf("%q missing error marker: %q", line, out)
 		}
 		if !strings.Contains(out, "cannot find symbol") {
 			t.Fatalf("%q lost its message: %q", line, out)
@@ -83,26 +83,26 @@ func TestParseAndLog_RealErrorsStayErrors(t *testing.T) {
 // error: the info match is anchored to the line start.
 func TestParseAndLog_ErrorMentioningInfoStaysError(t *testing.T) {
 	out := parseLog(t, "Error: cannot read info: foo")
-	if strings.Contains(out, "ℹ info") {
+	if strings.Contains(out, "·") {
 		t.Fatalf("error line misclassified as info: %q", out)
 	}
-	if !strings.Contains(out, "✗ error") {
-		t.Fatalf("error line missing error prefix: %q", out)
+	if !strings.Contains(out, "✗") {
+		t.Fatalf("error line missing error marker: %q", out)
 	}
 }
 
 func TestParseAndLog_WarningAndPlainLines(t *testing.T) {
 	out := parseLog(t, "Warning: something looks odd")
-	if !strings.Contains(out, "⚠ warn") || !strings.Contains(out, "something looks odd") {
+	if !strings.Contains(out, "⚠ something looks odd") {
 		t.Fatalf("warning line wrong: %q", out)
 	}
 	out = parseLog(t, "Info: plain info line")
-	if !strings.Contains(out, "ℹ info") || !strings.Contains(out, "plain info line") {
+	if !strings.Contains(out, "· plain info line") {
 		t.Fatalf("info line wrong: %q", out)
 	}
 	out = parseLog(t, "just a plain build line")
-	if strings.Contains(out, "ℹ info") || strings.Contains(out, "✗ error") || strings.Contains(out, "⚠ warn") {
-		t.Fatalf("plain line got a severity prefix: %q", out)
+	if strings.Contains(out, "·") || strings.Contains(out, "✗") || strings.Contains(out, "⚠") {
+		t.Fatalf("plain line got a severity marker: %q", out)
 	}
 	if !strings.Contains(out, "just a plain build line") {
 		t.Fatalf("plain line lost its text: %q", out)

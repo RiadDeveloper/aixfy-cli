@@ -334,7 +334,7 @@ func (c *IdeCommand) Run() int {
 	}
 	defer unlock()
 
-	c.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
+	c.lgr.StartTaskWhy("Editor files", "telling your editor where the libraries are")
 
 	// Resolve both lists up front and abort on any failure BEFORE
 	// touching the IDE files: updateIntellijLibIndex prunes stale
