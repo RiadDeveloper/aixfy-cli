@@ -110,6 +110,11 @@ type BuildCommand struct {
 	// the other dep-resolution caches.
 	libraryTrioMemo map[string]libraryTrioResult
 	blocks          bool
+	// docs forces documentation + block images for this build
+	// (the --docs flag), whatever gen_docs says. Plain builds
+	// stay minimal: docs/blocks are extra outputs, generated
+	// only when asked (flag or gen_docs: true).
+	docs bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -1323,7 +1328,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	fpOpts := buildstate.FingerprintOptions{
 		GradleLauncherUnused: gradleLauncherUnused,
 		Debug:                debugBuild, Proguard: pgBuild, R8: r8Build,
-		ZipOptimize: zipOptimize, Blocks: blocks,
+		ZipOptimize: zipOptimize, Blocks: blocks, Docs: bc.docs,
 		Kt:           kt,
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
 		Alphabetical: alphabetical,
@@ -8838,7 +8843,7 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	if sharedDir != "" {
 		blockPNGCacheDir = filepath.Join(filepath.Dir(sharedDir), "block-png-cache")
 	}
-	genDocs := cfg.GenDocs
+	genDocs := cfg.GenDocs || bc.docs
 	targetPlatform := cfg.TargetPlatform
 	shadowBlocks := cfg.ShadowBlocks
 	blocks := bc.blocks

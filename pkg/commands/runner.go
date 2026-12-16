@@ -740,6 +740,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var optimizeFlag bool
 	var r8DexFlag bool
 	var blocksFlag bool
+	var docsFlag bool
 	var dxFlag bool
 	var gradleFlag bool
 	var mavenFlag bool
@@ -801,6 +802,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			builder := NewBuildCommand(fs, lgr, lib)
+			builder.docs = docsFlag
 			builder.forceRebuild = forceFlag
 			builder.noDaemon = noDaemonFlag
 			builder.againstAix = againstFlag
@@ -813,6 +815,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "Compress AndroidRuntime.jar harder to make the .aix smaller.")
 	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
+	buildCmd.Flags().BoolVar(&docsFlag, "docs", false, "Generate documentation (out/documentation.md) and block images for this build. Off by default so a plain build only builds the extension; set gen_docs: true in aixfy.yml to always generate them.")
 	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "Resolve dependencies with Gradle.")
 	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "Resolve dependencies with Maven.")
@@ -1796,6 +1799,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbOptimizeFlag bool
 	var sbR8DexFlag bool
 	var sbBlocksFlag bool
+	var sbDocsFlag bool
 	var sbDxFlag bool
 	var sbGradleFlag bool
 	var sbMavenFlag bool
@@ -1866,6 +1870,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
+			builder.docs = sbDocsFlag
 			builder.forceRebuild = sbForceFlag
 			builder.noDaemon = sbNoDaemonFlag
 			builder.againstAix = sbAgainstFlag
@@ -1933,6 +1938,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "Compress AndroidRuntime.jar harder to make the .aix smaller.")
 	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVarP(&sbBlocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
+	syncBuildCmd.Flags().BoolVar(&sbDocsFlag, "docs", false, "Generate documentation (out/documentation.md) and block images for this build. Off by default so a plain build only builds the extension; set gen_docs: true in aixfy.yml to always generate them.")
 	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "Resolve dependencies with Gradle, for both the sync and the build.")
 	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "Resolve dependencies with Maven, for both the sync and the build.")

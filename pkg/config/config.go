@@ -493,7 +493,7 @@ func NewDefaultConfig() *Config {
 		CollectRules:         false,
 		Resolver:             resolver,
 		TargetPlatform:       "appinventor",
-		GenDocs:              true,
+		GenDocs:              false,
 		Components:           []string{},
 		ShadowBlocks:         false,
 		AutoVersion:          true,

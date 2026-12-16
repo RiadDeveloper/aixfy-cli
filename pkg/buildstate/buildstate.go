@@ -667,6 +667,10 @@ type FingerprintOptions struct {
 	ZipOptimize bool
 	R8Dex       bool
 	Blocks      bool
+	// Docs is the --docs flag: docs/block images are extra
+	// outputs, so asking for them after a plain build must not
+	// be skipped.
+	Docs bool
 	// KeepManifest is deliberately NOT fingerprinted: the
 	// --keep-manifest flag is a deprecated no-op (manifest
 	// classes are always kept), so toggling it must not force a
@@ -1447,9 +1451,9 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	}
 
 	// Build flags and config knobs that change the output.
-	fmt.Fprintf(h, "flags: debug=%v proguard=%v r8=%v zipOptimize=%v r8Dex=%v blocks=%v kt=%v versionedAix=%v alphabetical=%v minSdk=%d\n",
+	fmt.Fprintf(h, "flags: debug=%v proguard=%v r8=%v zipOptimize=%v r8Dex=%v blocks=%v docs=%v kt=%v versionedAix=%v alphabetical=%v minSdk=%d\n",
 		opts.Debug, opts.Proguard, opts.R8, opts.ZipOptimize, opts.R8Dex,
-		opts.Blocks, opts.Kt, opts.VersionedAix, opts.Alphabetical, opts.MinSdk)
+		opts.Blocks, opts.Docs, opts.Kt, opts.VersionedAix, opts.Alphabetical, opts.MinSdk)
 	if cfg != nil {
 		fmt.Fprintf(h, "cfg: desugar=%v desugarSources=%v desugarDeps=%v desugarDex=%v relocate=%v javaHome=%q resolver=%q autoVersion=%v\n",
 			cfg.Desugar, cfg.DesugarSources, cfg.DesugarDeps, cfg.DesugarDex,

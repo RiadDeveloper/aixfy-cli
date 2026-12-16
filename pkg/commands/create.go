@@ -1196,8 +1196,11 @@ filter_mit_classes: false
 # Output
 # ---------------------------------------------------------------------------
 
-# Enable to write docs in Markdown (out/documentation.md) during build.
-gen_docs: true
+# Enable to write docs in Markdown (out/documentation.md) plus block
+# images during every build. Off by default so a plain build only
+# builds the extension; use 'aixfy build --docs' for a one-off, or
+# 'aixfy build -b' for block images only.
+gen_docs: false
 
 # Enable to increment the version number of each component during build.
 # (Code default when the line is left out: true.)
