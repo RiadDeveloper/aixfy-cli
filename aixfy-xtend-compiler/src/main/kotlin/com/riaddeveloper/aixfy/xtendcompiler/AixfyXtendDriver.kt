@@ -1,6 +1,8 @@
 package com.riaddeveloper.aixfy.xtendcompiler
 
-import org.apache.log4j.BasicConfigurator
+import org.apache.log4j.ConsoleAppender
+import org.apache.log4j.Logger
+import org.apache.log4j.PatternLayout
 import org.eclipse.xtend.core.XtendInjectorSingleton
 import org.eclipse.xtend.core.compiler.batch.XtendBatchCompiler
 import org.eclipse.xtend.core.macro.AnnotationProcessor
@@ -33,12 +35,25 @@ object AixfyXtendDriver {
      */
     const val ENGINE_FAILURE = -1
 
-    // log4j's BasicConfigurator adds a ConsoleAppender to the root
-    // logger on EVERY call: in the daemon this JVM serves many
-    // compiles, so an unguarded call here would duplicate every
-    // log line once per compile served. Configure once per JVM —
-    // the cold path calls run() once per JVM, so it is unaffected.
-    @Volatile private var loggingConfigured = false
+    // The engine reports issues through log4j. A ConsoleAppender
+    // binds System.err when it is created — in the daemon that is
+    // the FIRST compile's capture stream, closed when that
+    // compile ends, so every later compile's issue details were
+    // written into a dead stream and the build showed only
+    // "Xtend compilation failed with N error(s)" with no file,
+    // line or message. Rebind a fresh appender on every run:
+    // the daemon is single-threaded and the cold path runs once
+    // per JVM, so replacing (never adding) cannot duplicate.
+    private fun rebindLogging() {
+        val root = Logger.getRootLogger()
+        root.removeAllAppenders()
+        val appender = ConsoleAppender(
+            PatternLayout("%r [%t] %-5p %c %x - %m%n"),
+            ConsoleAppender.SYSTEM_ERR,
+        )
+        appender.activateOptions()
+        root.addAppender(appender)
+    }
 
     private class CountingCompiler : XtendBatchCompiler() {
         var errors = 0
@@ -51,14 +66,7 @@ object AixfyXtendDriver {
     }
 
     fun run(a: XtendCompilerArgs): Int {
-        if (!loggingConfigured) {
-            synchronized(this) {
-                if (!loggingConfigured) {
-                    BasicConfigurator.configure()
-                    loggingConfigured = true
-                }
-            }
-        }
+        rebindLogging()
         AixfyXtendLogger.verbose = a.verbose
         AixfyXtendLogger.dbg("AixfyXtend 1.0.0 starting (engine $ENGINE)")
         // Explicit setter calls, not Kotlin property syntax: the
