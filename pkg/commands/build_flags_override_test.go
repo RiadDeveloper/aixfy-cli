@@ -93,3 +93,24 @@ func TestMissingRequestedBuildOutputs(t *testing.T) {
 		t.Fatal("missing debug intermediates not reported")
 	}
 }
+
+// A fresh dependency-free project needs no project sync, even
+// with no last_sync.json on disk yet.
+func TestDoProjectDepsNeedSyncNoDeps(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), realRepoLib(t, dir))
+	if dc.doProjectDepsNeedSync(&config.Config{}, nil) {
+		t.Fatal("dependency-free project reported as needing a project sync")
+	}
+	cfg := &config.Config{Dependencies: []string{"com.example:demo:1.0"}}
+	if !dc.doProjectDepsNeedSync(cfg, nil) {
+		t.Fatal("project with an unsynced dependency reported as synced")
+	}
+}

@@ -2437,6 +2437,23 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 		return false
 	}
 
+	// No remote roots and every resolved file on disk: there is
+	// nothing a project sync could fetch, whatever the metadata
+	// says. A fresh dependency-free project has no last_sync.json
+	// yet, and `aixfy sync build --dev-deps` used to fail it with
+	// "project dependencies still need syncing" although the
+	// project has none.
+	if len(remoteConfigRoots(cfg)) == 0 {
+		for _, art := range projectDeps {
+			if !strings.HasSuffix(art.ArtifactFile, ".pom") {
+				if _, err := os.Stat(art.ArtifactFile); os.IsNotExist(err) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
 	// 1. Check if metadata of the last sync matches the current config
 	metaPath := filepath.Join(dc.fs.DotAIXFYDir(), "last_sync.json")
 	metaBytes, err := os.ReadFile(metaPath)
