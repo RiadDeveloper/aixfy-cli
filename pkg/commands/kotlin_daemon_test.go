@@ -62,7 +62,7 @@ func testDaemonClient(t *testing.T) (*kotlinDaemonClient, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newKotlinDaemonClient(fs, nil, nil, false, "java", 17, jar)
+	c := newKotlinDaemonClient(fs, nil, nil, false, "java", 17, []string{jar})
 	c.dirOverride = filepath.Join(dir, "daemon")
 	return c, dir
 }

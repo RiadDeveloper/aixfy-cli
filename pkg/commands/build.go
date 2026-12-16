@@ -3714,11 +3714,18 @@ func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, k
 	// Try AixfyC first — our own Kotlin compiler driver.
 	// If the AixfyC jar is present (compilers/kotlin-compiler/kotlin-compiler-<version>.jar), use it.
 	// Otherwise fall back to the KaptCli path (used before AixfyC was built).
-	aixfycJar, err := bc.lib.AixfycJar()
-	if err == nil && aixfycJar != "" {
-		return bc.compileKtFilesWithAixfyC(cfg, aixfycJar, classpath, ktVer, files)
+	aixfycCp, err := bc.lib.AixfycClasspath()
+	if err == nil && len(aixfycCp) > 0 {
+		return bc.compileKtFilesWithAixfyC(cfg, aixfycCp, classpath, ktVer, files)
 	}
-	// Fallback: KaptCli (pre-AixfyC path)
+	if err != nil && !errors.Is(err, services.ErrAixfycAbsent) {
+		// The driver is present but an engine jar is missing or
+		// failed verification: a broken/tampered install. Fail
+		// loudly before any JVM runs — never silently fall back
+		// to the stock compiler (docs/jar-security.md).
+		return err
+	}
+	// Fallback: KaptCli (pre-AixfyC path, no driver jar at all)
 	return bc.compileKtFilesWithKaptCli(cfg, classpath, ktVer, files)
 }
 
@@ -3742,11 +3749,11 @@ func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, k
 //	(true, err): the daemon answered and the compile failed —
 //	  do NOT retry cold; the compiler's own errors were
 //	  already streamed to the log.
-func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, argsFile string) (bool, error) {
+func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycCp []string, javaMajor int, argsFile string) (bool, error) {
 	if !kotlinDaemonEnabled(bc.noDaemon) {
 		return false, nil
 	}
-	client := newKotlinDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, aixfycJar)
+	client := newKotlinDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, aixfycCp)
 	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolKotlin))
 	if !served {
@@ -3767,7 +3774,7 @@ func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, 
 
 // compileKtFilesWithAixfyC invokes our custom AixfyC compiler driver.
 // AixfyC uses the Kotlin compiler programmatic API with a clean interface we designed.
-func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar string, classpath []string, ktVer string, files []string) error {
+func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycCp []string, classpath []string, ktVer string, files []string) error {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
@@ -3775,8 +3782,10 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 
 	osSep := getCpSeparator()
 
-	// Engine classpath is simply the standalone fat compiler JAR itself!
-	engineClasspath := []string{aixfycJar}
+	// Engine classpath: the signed AixfyC driver jar first, then
+	// the unsigned JetBrains engine jars in merge order (the old
+	// fat jar's contents, split — see AixfycClasspath).
+	engineClasspath := append([]string(nil), aixfycCp...)
 
 	toolsJarPath := ""
 	if jh, err := bc.fs.JavaHomeDir(); err == nil {
@@ -3816,7 +3825,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 	// the cold spawn below, so a daemon failure never breaks a
 	// build. A daemon compile failure (served=true) returns
 	// here and is never retried cold.
-	if served, err := bc.tryKotlinDaemonCompile(aixfycJar, javaMajor, argsFile); served {
+	if served, err := bc.tryKotlinDaemonCompile(aixfycCp, javaMajor, argsFile); served {
 		return err
 	}
 	javaArgs = append(javaArgs, kotlinCompilerAddOpensArgs(javaMajor)...)

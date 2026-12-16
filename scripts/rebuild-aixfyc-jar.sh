@@ -2,29 +2,26 @@
 # Manual rebuild of the AixfyC driver jar (compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar)
 # without Gradle (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-kotlin-compiler/build.gradle.kts (kotlinc, jvmTarget 11
-# — the shipped jar's classes are major version 55 — shadowJar of the
-# Kotlin compiler engine + Kapt + stdlib + reflect). The driver's own
-# classes are obfuscated with ProGuard 7.4.2 (driver only — the engine
-# jars stay -libraryjars) and the final jar is signed with jarsigner
-# (docs/jar-security.md §3).
+# — the shipped jar's classes are major version 55).
 #
-# Method: full shadow rebuild from the component jars (NOT surgical
-# replacement). The 2.4.21 upgrade changes the engine itself, so
-# patching only AixfyC's own classes inside the 1.9.24 jar would keep
-# compiling with the old engine. The component jars are merged in
-# Gradle-shadow order (first wins on duplicates): compiler-embeddable,
-# kapt-embeddable, stdlib, reflect, daemon-embeddable, script-runtime,
-# coroutines, trove4j, annotations, then the freshly compiled AixfyC
-# classes. META-INF/services files are concatenated and de-duplicated
-# (kapt's CompilerPluginRegistrar/CommandLineProcessor services live
-# in the kapt jar, not the compiler jar — dropping them breaks kapt).
-# Signatures and root module-info.class are dropped, like shadow does.
+# SPLIT LAYOUT (2026-12-16): the driver jar holds ONLY our ~17
+# classes, obfuscated with ProGuard 7.4.2 and signed with jarsigner
+# (docs/jar-security.md §3). The JetBrains engine jars ship UNSIGNED,
+# byte-identical to upstream, in compilers/kotlin-compiler/engine/ —
+# signing the old 70 MB fat jar made the JVM verify a SHA-256 digest
+# on every one of 31k class loads and roughly doubled cold class
+# loading, and the design never re-signs a third-party engine: the
+# Go side hash-verifies every engine jar against the signed tools
+# manifest before spawning (LibService.AixfycClasspath). The engine
+# classpath order is the old shadow-merge order (first wins on
+# duplicates): compiler-embeddable, kapt-embeddable, stdlib,
+# reflect, daemon-embeddable, script-runtime, coroutines, trove4j,
+# annotations. META-INF/services need no merging anymore: each
+# engine jar carries its own (kapt's CompilerPluginRegistrar /
+# CommandLineProcessor services live in the kapt jar).
 #
-# The merge is done with Python's zipfile, NOT the `jar` tool:
-# `jar xf`/`jar cfm` mangle non-ASCII entry names (the jar embeds
-# javaslang/λ.class, which came back as javaslang/?.class and broke the
-# compiler at runtime) and synthesize a module-info.class the shipped
-# jar does not have.
+# The driver jar is assembled with Python's zipfile, NOT the `jar`
+# tool (same non-ASCII/module-info lessons as before).
 #
 # Paths: the repo root is derived from this script's location, and the home
 # directory (Gradle cache, JDKs) defaults to $HOME and can be overridden
@@ -121,8 +118,8 @@ echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 echo "=== proguard (driver classes only) ==="
 # Obfuscate ONLY the driver classes (docs/jar-security.md §3): the
 # engine jars stay -libraryjars, never -injars. The obfuscated
-# classes are merged into the shadow jar below, in place of the
-# plain ones.
+# classes are packaged into the driver jar below, in place of
+# the plain ones.
 python3 - "$WORK/classes" "$WORK/driver-classes.jar" <<'PYEOF'
 import os, sys, zipfile
 src, dst = sys.argv[1], sys.argv[2]
@@ -156,48 +153,26 @@ java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_
 echo "obfuscated driver classes: $(du -h "$WORK/driver-obfuscated.jar" | cut -f1)"
 
 OUT_JAR="$REPO_ROOT/compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar"
+ENGINE_DIR="$REPO_ROOT/compilers/kotlin-compiler/engine"
+mkdir -p "$ENGINE_DIR"
 
-echo "=== building shadow jar ==="
-# The obfuscated driver classes are merged in place of the plain
-# ones (they win over any same-named entry, none expected); the
-# .kotlin_module is carried over from the plain classes dir when
-# ProGuard drops it, so the jar keeps it.
-python3 - "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" "$KOTLINC" "$KAPT" "$STDLIB" "$REFLECT" "$DAEMON" "$SCRIPT_RT" "$COROUTINES" "$TROVE" "$ANNOT" <<'PYEOF'
+echo "=== installing unsigned engine jars (upstream bytes) ==="
+# Copy each engine jar exactly as upstream published it — never
+# re-sign, never re-pack. The Go side verifies their SHA-256
+# against the signed tools manifest before every spawn.
+for j in "$KOTLINC" "$KAPT" "$STDLIB" "$REFLECT" "$DAEMON" "$SCRIPT_RT" "$COROUTINES" "$TROVE" "$ANNOT"; do
+  cp "$j" "$ENGINE_DIR/$(basename "$j")"
+  echo "  engine: $(basename "$j") ($(wc -c < "$j" | tr -d ' ') bytes)"
+done
+ENGINE_CP="$ENGINE_DIR/$(basename "$KOTLINC"):$ENGINE_DIR/$(basename "$KAPT"):$ENGINE_DIR/$(basename "$STDLIB"):$ENGINE_DIR/$(basename "$REFLECT"):$ENGINE_DIR/$(basename "$DAEMON"):$ENGINE_DIR/$(basename "$SCRIPT_RT"):$ENGINE_DIR/$(basename "$COROUTINES"):$ENGINE_DIR/$(basename "$TROVE"):$ENGINE_DIR/$(basename "$ANNOT")"
+
+echo "=== building driver jar (our classes only) ==="
+# The obfuscated driver classes plus the .kotlin_module carried
+# over from the plain classes dir when ProGuard drops it.
+python3 - "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" <<'PYEOF'
 import os, sys, zipfile
 out, classes_dir, obfuscated = sys.argv[1], sys.argv[2], sys.argv[3]
-inputs = sys.argv[4:]
-seen = {}          # name -> (data, source jar)
-services = {}      # service name -> [lines in first-seen order]
-service_order = []
-def add_service(name, data, src):
-    lines = [l.strip() for l in data.decode("utf-8", "replace").splitlines()
-             if l.strip() and not l.strip().startswith("#")]
-    if name not in services:
-        services[name] = []
-        service_order.append(name)
-    for l in lines:
-        if l not in services[name]:
-            services[name].append(l)
-for src in inputs:
-    with zipfile.ZipFile(src) as zin:
-        for info in zin.infolist():
-            name = info.filename
-            if name.endswith("/"):
-                continue
-            if name == "META-INF/MANIFEST.MF":
-                continue
-            if name == "module-info.class":
-                continue
-            if name.startswith("META-INF/") and (name.endswith(".SF") or name.endswith(".DSA") or name.endswith(".RSA")):
-                continue
-            if name.startswith("META-INF/services/"):
-                add_service(name, zin.read(name), src)
-                continue
-            if name not in seen:
-                seen[name] = zin.read(name)
-# AixfyC's own classes win over any same-named entry (none expected).
-# These are the OBFUSCATED driver classes (ProGuard output); the
-# manifest ProGuard writes is dropped — the shadow jar has its own.
+seen = {}
 with zipfile.ZipFile(obfuscated) as zob:
     for info in zob.infolist():
         if info.filename == "META-INF/MANIFEST.MF":
@@ -220,45 +195,44 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
         zi.compress_type = zipfile.ZIP_DEFLATED
         zi.external_attr = 0o644 << 16
         zout.writestr(zi, seen[name])
-    for name in service_order:
-        body = ("\n".join(services[name]) + "\n").encode()
-        zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-        zi.compress_type = zipfile.ZIP_DEFLATED
-        zi.external_attr = 0o644 << 16
-        zout.writestr(zi, body)
-print(f"shadow jar: {len(seen)} entries + {len(service_order)} merged services")
+print(f"driver jar: {len(seen)} entries")
 PYEOF
-echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(wc -c < "$WORK/new.jar" | tr -d ' ')"
+echo "rebuilt driver jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(wc -c < "$WORK/new.jar" | tr -d ' ')"
 cp "$WORK/new.jar" "$OUT_JAR"
 ls -la "$OUT_JAR"
 
-echo "=== signing ==="
-# Shade first, sign last (docs/jar-security.md: jarsigner is
-# provenance, not enforcement — the Go-side manifest check is).
-# Fails loudly when the TSA is unreachable: never ship unsigned.
+echo "=== signing (driver only — engine stays unsigned) ==="
+# Sign last (docs/jar-security.md: jarsigner is provenance, not
+# enforcement — the Go-side manifest check is). Fails loudly when
+# the TSA is unreachable: never ship unsigned.
 jarsec_sign_jar "$OUT_JAR"
 
 echo "=== smoke check ==="
-"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt >/dev/null \
+"$JAVA_HOME/bin/javap" -cp "$OUT_JAR:$ENGINE_CP" com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt >/dev/null \
   || { echo "SMOKE FAIL: AixfyCompilerKt class not found in rebuilt jar"; exit 1; }
 echo "AixfyCompilerKt class OK"
-"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.kotlincompiler.AixfyDaemonKt >/dev/null \
+"$JAVA_HOME/bin/javap" -cp "$OUT_JAR:$ENGINE_CP" com.riaddeveloper.aixfy.kotlincompiler.AixfyDaemonKt >/dev/null \
   || { echo "SMOKE FAIL: AixfyDaemonKt class not found in rebuilt jar (the ProGuard keep rule in aixfy-kotlin-compiler/proguard-driver.pro must keep it)"; exit 1; }
 echo "AixfyDaemonKt class OK"
 # jarsigner provenance: the shipped jar must carry a valid signature.
 jarsec_verify_jar "$OUT_JAR"
-# The kapt plugin services must survive the merge: they live in the
-# kapt jar, not the compiler jar, and without them annotation
-# processing never runs. (The old check asserted javaslang/λ.class
-# survived; Kotlin 2.4.21 no longer ships javaslang at all — JetBrains
-# removed that dependency — so the check now asserts the services.)
-python3 - "$OUT_JAR" <<'PYEOF'
-import sys, zipfile
-names = zipfile.ZipFile(sys.argv[1]).namelist()
+# The kapt plugin services live in the kapt engine jar, not the
+# compiler jar, and without them annotation processing never
+# runs. The engine jars must also be UNSIGNED (the whole point
+# of the split) and the driver jar must carry no engine classes.
+python3 - "$OUT_JAR" "$ENGINE_DIR/$(basename "$KAPT")" "$ENGINE_DIR" <<'PYEOF'
+import glob, os, sys, zipfile
+driver = zipfile.ZipFile(sys.argv[1]).namelist()
+assert not any(n.startswith("org/jetbrains/") for n in driver), "SMOKE FAIL: engine classes leaked into the driver jar"
+names = zipfile.ZipFile(sys.argv[2]).namelist()
 for svc in ("META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar",
             "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CommandLineProcessor"):
-    assert svc in names, f"SMOKE FAIL: {svc} lost in rebuild"
-print("kapt plugin services OK")
+    assert svc in names, f"SMOKE FAIL: {svc} missing from the kapt engine jar"
+for jar in sorted(glob.glob(os.path.join(sys.argv[3], "*.jar"))):
+    sig = [n for n in zipfile.ZipFile(jar).namelist()
+           if n.startswith("META-INF/") and n.rsplit(".", 1)[-1] in ("SF", "RSA", "DSA", "EC")]
+    assert not sig, f"SMOKE FAIL: engine jar {os.path.basename(jar)} is signed ({sig}) — engine must stay unsigned"
+print("kapt plugin services OK; engine jars unsigned; driver jar engine-free")
 PYEOF
 # --verbose must no longer swallow the following positional source.
 # The jar refuses to run without a per-spawn token, so mint one for
@@ -268,14 +242,14 @@ SMOKE_TOKEN="$(jarsec_mint_token kotlin-driver)"
 SMOKE_DIR="$WORK/smoke"
 mkdir -p "$SMOKE_DIR"
 printf 'fun main() { println("smoke") }\n' > "$SMOKE_DIR/Hi.kt"
-java -jar "$OUT_JAR" --verbose "$SMOKE_DIR/Hi.kt" --cp "$STDLIB" --out "$SMOKE_DIR/out1" 3<<<"$SMOKE_TOKEN" \
+java -cp "$OUT_JAR:$ENGINE_CP" com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt --verbose "$SMOKE_DIR/Hi.kt" --cp "$STDLIB" --out "$SMOKE_DIR/out1" 3<<<"$SMOKE_TOKEN" \
   || { echo "SMOKE FAIL: --verbose run failed"; exit 1; }
 [ -f "$SMOKE_DIR/out1/HiKt.class" ] \
   || { echo "SMOKE FAIL: --verbose run did not compile Hi.kt"; exit 1; }
 java -cp "$SMOKE_DIR/out1:$STDLIB" HiKt | grep -q smoke \
   || { echo "SMOKE FAIL: compiled HiKt did not run"; exit 1; }
 # No-token refusal: the same run without a token must fail loudly.
-if java -jar "$OUT_JAR" --verbose "$SMOKE_DIR/Hi.kt" --cp "$STDLIB" --out "$SMOKE_DIR/out2" > "$WORK/no-token.log" 2>&1; then
+if java -cp "$OUT_JAR:$ENGINE_CP" com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt --verbose "$SMOKE_DIR/Hi.kt" --cp "$STDLIB" --out "$SMOKE_DIR/out2" > "$WORK/no-token.log" 2>&1; then
   echo "SMOKE FAIL: aixfyc ran without a token (expected refusal)"
   exit 1
 fi

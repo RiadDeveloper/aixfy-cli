@@ -1362,13 +1362,97 @@ func (ls *LibService) findCachedJarByArtifact(artifactID string) (string, error)
 	return matches[0].jar, nil
 }
 
-// AixfycJar returns the path to our custom AixfyC Kotlin compiler driver JAR (kotlin-compiler-<version>.jar).
-//
-// AixfyC is the Kotlin compiler driver built and owned by the Aixfy project.
-// It is now a fat JAR containing the entire Kotlin compiler engine.
-// Source lives at:  aixfy-kotlin-compiler/src/...
-// Output lives at:  compilers/kotlin-compiler/kotlin-compiler-<version>.jar
-func (ls *LibService) AixfycJar() (string, error) {
+// ErrAixfycAbsent marks "no AixfyC driver jar on disk at all" —
+// the one case where callers may fall back to the stock kotlinc /
+// KaptCli path. A driver that IS present but whose engine jars
+// are missing or fail verification is a broken/tampered install
+// and must fail loudly, never silently fall back (docs/
+// jar-security.md: the engine jars are hash-verified before any
+// JVM spawn).
+var ErrAixfycAbsent = errors.New("AixfyC driver jar not found")
+
+// KotlinEngineJarNames are the JetBrains engine jars the AixfyC
+// driver runs against, in the exact order the old signed fat jar
+// merged them (first wins on duplicate entries — compiler-
+// embeddable's kotlin_builtins/kotlin_module copies win over the
+// stdlib/reflect ones, exactly as in the merge). They ship
+// UNSIGNED, byte-identical to upstream, under
+// compilers/kotlin-compiler/engine/: jarsigner-signing 31k engine
+// classes made the JVM verify a SHA-256 digest on every class
+// load and roughly doubled cold class loading, and the design
+// (docs/jar-security.md) never re-signs a third-party engine —
+// the Go side hash-verifies every engine jar against the signed
+// tools manifest instead. Only our small driver jar
+// (kotlin-compiler-<version>.jar, ~17 classes) is signed and
+// token-gated.
+func KotlinEngineJarNames() []string {
+	return []string{
+		"kotlin-compiler-embeddable-" + KotlinEngineVersion + ".jar",
+		"kotlin-annotation-processing-embeddable-" + KotlinEngineVersion + ".jar",
+		"kotlin-stdlib-" + KotlinEngineVersion + ".jar",
+		"kotlin-reflect-" + KotlinEngineVersion + ".jar",
+		"kotlin-daemon-embeddable-" + KotlinEngineVersion + ".jar",
+		"kotlin-script-runtime-" + KotlinEngineVersion + ".jar",
+		"kotlinx-coroutines-core-jvm-1.8.0.jar",
+		"trove4j-1.0.20200330.jar",
+		"annotations-13.0.jar",
+	}
+}
+
+// jarHasEntry reports whether the jar at path contains entry.
+// Used to tell a legacy fat driver jar (engine merged inside,
+// pre-split installs) from the split driver: the fat jar carries
+// the engine's main class, the split driver does not.
+func jarHasEntry(path, entry string) bool {
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name == entry {
+			return true
+		}
+	}
+	return false
+}
+
+// AixfycClasspath returns the full classpath the AixfyC driver
+// JVM runs on: the signed driver jar first, then the unsigned
+// JetBrains engine jars in merge order. Every jar is verified
+// against the signed tools manifest before this returns — the
+// driver with verifyOwnJar, each engine jar with the strict
+// check (a manifest that does not list an engine jar refuses
+// it, like the ProGuard jars: an unlisted engine jar is a
+// planted jar, not a fallback). A missing engine jar is a loud
+// error naming the file. The one exception is a legacy fat
+// driver jar (an install from before the split, engine merged
+// inside the signed jar): it needs no engine jars and returns
+// as a one-entry classpath, hash-verified as before.
+func (ls *LibService) AixfycClasspath() ([]string, error) {
+	driver, err := ls.aixfycDriverJar()
+	if err != nil {
+		return nil, err
+	}
+	if jarHasEntry(driver, "org/jetbrains/kotlin/cli/jvm/K2JVMCompiler.class") {
+		return []string{driver}, nil // legacy fat jar
+	}
+	cp := []string{driver}
+	for _, name := range KotlinEngineJarNames() {
+		path, err := ls.fs.ResolveFilePath("compilers", "kotlin-compiler", "engine", name)
+		if err != nil {
+			return nil, fmt.Errorf("Kotlin engine jar %s not found (expected at compilers/kotlin-compiler/engine/) — the Aixfy install is incomplete: reinstall Aixfy or restore compilers/kotlin-compiler/ from git", name)
+		}
+		if err := ls.verifyOwnJarStrict(path); err != nil {
+			return nil, err
+		}
+		cp = append(cp, path)
+	}
+	return cp, nil
+}
+
+// aixfycDriverJar resolves and verifies only the driver jar.
+func (ls *LibService) aixfycDriverJar() (string, error) {
 	// Primary: versioned path compilers/kotlin-compiler/kotlin-compiler-<version>.jar
 	if path, err := ls.fs.ResolveFilePath("compilers", "kotlin-compiler", "kotlin-compiler-"+KotlinEngineVersion+".jar"); err == nil {
 		if err := ls.verifyOwnJar(path); err != nil {
@@ -1386,7 +1470,24 @@ func (ls *LibService) AixfycJar() (string, error) {
 		}
 		return path, nil
 	}
-	return "", fmt.Errorf("kotlin-compiler-%s.jar not found (expected at compilers/kotlin-compiler/)", KotlinEngineVersion)
+	return "", fmt.Errorf("%w: kotlin-compiler-%s.jar not found (expected at compilers/kotlin-compiler/)", ErrAixfycAbsent, KotlinEngineVersion)
+}
+
+// AixfycJar returns the path to our custom AixfyC Kotlin compiler
+// driver JAR (kotlin-compiler-<version>.jar) — since the split
+// a small signed driver-only jar; the JetBrains engine jars it
+// runs against live unsigned in compilers/kotlin-compiler/
+// engine/ (see AixfycClasspath, which is what compile paths must
+// put on the JVM classpath). AixfycJar still verifies the whole
+// set, so existence checks (doctor, sync self-heal, HasLocalKotlin)
+// fail on a missing/tampered engine jar exactly like a spawn
+// would. Source lives at aixfy-kotlin-compiler/src/...
+func (ls *LibService) AixfycJar() (string, error) {
+	cp, err := ls.AixfycClasspath()
+	if err != nil {
+		return "", err
+	}
+	return cp[0], nil
 }
 
 // AixfyXtendJar returns the path to our custom AixfyXtend compiler driver JAR (aixfy-xtend-compiler-<version>.jar).

@@ -374,12 +374,18 @@ func (bc *BuildCommand) computeCompileCacheKey(cfg *config.Config, classpath []s
 		line("annotations:absent")
 	}
 	if len(srcs.kt) > 0 {
-		if aixfycJar, err := bc.lib.AixfycJar(); err == nil && aixfycJar != "" {
-			sha, err := hashCached("AixfyC jar", aixfycJar)
-			if err != nil {
-				return "", err
+		if aixfycCp, err := bc.lib.AixfycClasspath(); err == nil && len(aixfycCp) > 0 {
+			// Driver + every engine jar, in classpath order: an
+			// engine-only change must invalidate the cache exactly
+			// like a driver change (the split made them separate
+			// files; the old fat jar hashed as one).
+			for _, jar := range aixfycCp {
+				sha, err := hashCached("AixfyC jar", jar)
+				if err != nil {
+					return "", err
+				}
+				line("kotlin-engine:aixfyc:%s:%s", filepath.Base(jar), sha)
 			}
-			line("kotlin-engine:aixfyc:%s:%s", filepath.Base(aixfycJar), sha)
 		} else {
 			// KaptCli fallback: the kotlinc + kapt jars it
 			// will run, in order.

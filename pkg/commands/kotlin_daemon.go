@@ -97,8 +97,22 @@ var kotlinDaemonTool = compilerDaemonTool{
 	WarmupExtraArgs: kotlinDaemonWarmupExtraArgs,
 }
 
-func newKotlinDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, aixfycJar string) *kotlinDaemonClient {
-	return newCompilerDaemonClient(kotlinDaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, aixfycJar)
+// newKotlinDaemonClient takes the full AixfyC classpath (signed
+// driver first, unsigned engine jars after — LibService.
+// AixfycClasspath): the driver is the daemon jar, the engine
+// jars ride extraClasspath so the spawn -cp and the daemon
+// fingerprint cover every jar the daemon runs. An empty
+// classpath builds the stop/status client (no fingerprint).
+func newKotlinDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, classpath []string) *kotlinDaemonClient {
+	jar := ""
+	if len(classpath) > 0 {
+		jar = classpath[0]
+	}
+	c := newCompilerDaemonClient(kotlinDaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, jar)
+	if len(classpath) > 1 {
+		c.extraClasspath = append([]string(nil), classpath[1:]...)
+	}
+	return c
 }
 
 // kotlinDaemonEnabled reports whether Kotlin builds may use the

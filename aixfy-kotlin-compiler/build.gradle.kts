@@ -1,15 +1,21 @@
-import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
-
 // Jar security (docs/jar-security.md §3): driver-only obfuscation
 // needs the ProGuard Gradle plugin. The obfuscateDriverJar task
-// below is intentionally NOT wired into shadowJar yet: swapping the
-// obfuscated driver classes into the shadow output needs
-// exclude/merge-back wiring that cannot be verified in the sandbox
-// (Gradle cannot run there), and a wrong wiring would break the
-// canonical build. The tested path is
-// scripts/rebuild-aixfyc-jar.sh; wire this task into shadowJar on a
+// below is intentionally NOT wired into the jar task yet: swapping
+// the obfuscated driver classes into the jar output cannot be
+// verified in the sandbox (Gradle cannot run there), and a wrong
+// wiring would break the canonical build. The tested path is
+// scripts/rebuild-aixfyc-jar.sh; wire this task into jar on a
 // machine where Gradle runs, then verify the jar still works end to
 // end before relying on it.
+//
+// SPLIT LAYOUT (2026-12-16): the jar task builds ONLY our driver
+// classes (kotlin-compiler-2.4.21.jar, signed + token-gated); the
+// JetBrains engine jars are copied UNSIGNED, byte-identical to
+// upstream, into compilers/kotlin-compiler/engine/ by the
+// copyEngineJars task. Signing the old fat jar made the JVM verify
+// a SHA-256 digest on every engine class load; the Go side
+// hash-verifies the engine jars against the signed tools manifest
+// instead (docs/jar-security.md).
 buildscript {
     repositories {
         mavenCentral()
@@ -21,7 +27,6 @@ buildscript {
 
 plugins {
     kotlin("jvm") version "2.4.21"
-    id("com.github.johnrengelman.shadow") version "8.1.1"
     application
 }
 
@@ -50,8 +55,10 @@ application {
     mainClass.set("com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt")
 }
 
-tasks.named<ShadowJar>("shadowJar") {
-    configurations = listOf(project.configurations.runtimeClasspath.get())
+// Driver-only jar: our classes, nothing of the engine. The
+// engine jars ride the runtime classpath (copyEngineJars below
+// installs them beside the driver).
+tasks.named<Jar>("jar") {
     archiveBaseName.set("kotlin-compiler")
     archiveClassifier.set("")
     archiveVersion.set("2.4.21")
@@ -60,21 +67,27 @@ tasks.named<ShadowJar>("shadowJar") {
         attributes["AixfyC-Version"] = "1.0.0"
         attributes["Kotlin-Engine"] = "2.4.21"
     }
-
-    exclude("META-INF/licenses/**")
-    exclude("META-INF/maven/**")
-    exclude("license/**")
-    exclude("about.html")
-    exclude("readme.txt")
-    exclude("**/LICENSE*")
-    exclude("**/NOTICE*")
-    exclude("**/license*")
-    exclude("**/notice*")
 }
+tasks.named("build") { dependsOn("jar") }
 
-// Disable default jar task in favour of shadowJar
-tasks.named("jar") { enabled = false }
-tasks.named("build") { dependsOn("shadowJar") }
+// Copy the nine upstream engine jars, unsigned and unmodified,
+// into compilers/kotlin-compiler/engine/ in the old shadow-merge
+// order the Go classpath uses (LibService.KotlinEngineJarNames).
+val engineJarNames = listOf(
+    "kotlin-compiler-embeddable-2.4.21.jar",
+    "kotlin-annotation-processing-embeddable-2.4.21.jar",
+    "kotlin-stdlib-2.4.21.jar",
+    "kotlin-reflect-2.4.21.jar",
+    "kotlin-daemon-embeddable-2.4.21.jar",
+    "kotlin-script-runtime-2.4.21.jar",
+    "kotlinx-coroutines-core-jvm-1.8.0.jar",
+    "trove4j-1.0.20200330.jar",
+    "annotations-13.0.jar",
+)
+val copyEngineJars by tasks.registering(Copy::class) {
+    from(project.configurations.runtimeClasspath.get().files.filter { it.name in engineJarNames })
+    into(rootProject.projectDir.resolve("../compilers/kotlin-compiler/engine"))
+}
 
 kotlin {
     jvmToolchain(11)
@@ -96,7 +109,7 @@ tasks.named("compileKotlin") { dependsOn(generateTokenSecret) }
 // classes. The Kotlin compiler engine jars stay in -libraryjars,
 // never in -injars. Produces
 // build/libs/aixfyc-driver-obfuscated.jar; see the buildscript note
-// above for why it is not yet merged into shadowJar here.
+// above for why it is not yet merged into the jar task here.
 val driverClassesJar by tasks.registering(Jar::class) {
     archiveBaseName.set("aixfyc-driver-classes")
     archiveClassifier.set("")

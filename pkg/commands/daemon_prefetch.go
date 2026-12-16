@@ -451,8 +451,16 @@ func waitForBuildLockRelease() {
 // backgroundDaemonClient is a daemon client safe for a
 // background goroutine: nil logLine, debug through the
 // mutex-guarded logger.
-func (bc *BuildCommand) backgroundDaemonClient(tool compilerDaemonTool, javaMajor int, jarPath string) *compilerDaemonClient {
-	return newCompilerDaemonClient(tool, bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, jarPath)
+func (bc *BuildCommand) backgroundDaemonClient(tool compilerDaemonTool, javaMajor int, classpath []string) *compilerDaemonClient {
+	jar := ""
+	if len(classpath) > 0 {
+		jar = classpath[0]
+	}
+	c := newCompilerDaemonClient(tool, bc.fs, nil, bc.lgr.Dbg, false, bc.javaExe(), javaMajor, jar)
+	if len(classpath) > 1 {
+		c.extraClasspath = append([]string(nil), classpath[1:]...)
+	}
+	return c
 }
 
 // prefetchDaemons spawns (only spawns — no warmup compile)
@@ -622,13 +630,13 @@ func (bc *BuildCommand) prefetchDaemonClient(tool string, javaMajor int) (*compi
 		if err != nil {
 			return nil, false
 		}
-		return bc.backgroundDaemonClient(xtendDaemonTool, javaMajor, jar), true
+		return bc.backgroundDaemonClient(xtendDaemonTool, javaMajor, []string{jar}), true
 	case daemonToolKotlin:
-		jar, err := bc.lib.AixfycJar()
+		cp, err := bc.lib.AixfycClasspath()
 		if err != nil {
 			return nil, false
 		}
-		return bc.backgroundDaemonClient(kotlinDaemonTool, javaMajor, jar), true
+		return bc.backgroundDaemonClient(kotlinDaemonTool, javaMajor, cp), true
 	case daemonToolR8, daemonToolD8:
 		toolsJar, err := bc.lib.DaemonToolsJar()
 		if err != nil {

@@ -1307,6 +1307,16 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 				break
 			}
 		}
+		// The unsigned JetBrains engine jars beside the driver
+		// (split layout): an engine-only update changes the
+		// compiled classes exactly like a driver update, so each
+		// one is a tool jar in the fingerprint too. Absent on a
+		// legacy fat-jar install — skipped, like any missing tool.
+		for _, name := range services.KotlinEngineJarNames() {
+			if path, err := fs.ResolveFilePath("compilers", "kotlin-compiler", "engine", name); err == nil {
+				toolJobs = append(toolJobs, toolHashJob{name, path})
+			}
+		}
 	}
 	// The Xtend compiler (AixfyXtend driver jar) is a tool jar too:
 	// the same reasoning as the Kotlin compiler above. Same

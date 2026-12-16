@@ -96,7 +96,7 @@ fi
 AIXFYC_GRADLEW="$AIXFY_HOME/aixfy-kotlin-compiler/gradlew"
 if [ -f "$AIXFYC_GRADLEW" ]; then
     echo "==> Compiling and packaging custom AixfyC compiler driver..."
-    if (cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean shadowJar --no-daemon -q); then
+    if (cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean jar copyEngineJars --no-daemon -q); then
     mkdir -p "$AIXFY_HOME/compilers/kotlin-compiler"
     # Verify the freshly built jar exists BEFORE deleting the old one:
     # if the Gradle build produced nothing (rename/failure), deleting
@@ -108,7 +108,8 @@ if [ -f "$AIXFYC_GRADLEW" ]; then
     fi
     # Delete any stale versioned jars so only the freshly built one remains
     rm -f "$AIXFY_HOME/compilers/kotlin-compiler/kotlin-compiler-"*.jar
-    # Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
+    # Copy the newly built driver jar (Gradle names it based on archiveVersion in build.gradle.kts);
+    # the unsigned engine jars were copied into compilers/kotlin-compiler/engine/ by copyEngineJars.
     for f in "${NEW_JARS[@]}"; do
         cp "$f" "$AIXFY_HOME/compilers/kotlin-compiler/"
         echo "==> Installed: $(basename "$f")"
@@ -118,7 +119,7 @@ if [ -f "$AIXFYC_GRADLEW" ]; then
         exit 1
     fi
     else
-        note_gradle_failed "compilers/kotlin-compiler/kotlin-compiler-*.jar" "gradlew clean shadowJar failed"
+        note_gradle_failed "compilers/kotlin-compiler/kotlin-compiler-*.jar" "gradlew clean jar copyEngineJars failed"
     fi
 else
     # Same failure as the other four rebuilds above: no gradlew
@@ -197,6 +198,14 @@ if ! ls "$DIST_DIR/compilers/kotlin-compiler/"kotlin-compiler-*.jar >/dev/null 2
     echo "[ERROR] Missing in dist: compilers/kotlin-compiler/kotlin-compiler-*.jar"
     MISSING=1
 fi
+# Split layout: the unsigned JetBrains engine jars beside the
+# driver — a dist without them cannot compile Kotlin at all.
+for engine_jar in kotlin-compiler-embeddable-2.4.21.jar kotlin-annotation-processing-embeddable-2.4.21.jar kotlin-stdlib-2.4.21.jar kotlin-reflect-2.4.21.jar kotlin-daemon-embeddable-2.4.21.jar kotlin-script-runtime-2.4.21.jar kotlinx-coroutines-core-jvm-1.8.0.jar trove4j-1.0.20200330.jar annotations-13.0.jar; do
+    if [ ! -f "$DIST_DIR/compilers/kotlin-compiler/engine/$engine_jar" ]; then
+        echo "[ERROR] Missing in dist: compilers/kotlin-compiler/engine/$engine_jar (rebuild with scripts/rebuild-aixfyc-jar.sh)"
+        MISSING=1
+    fi
+done
 # The Xtend driver jar is rebuilt by scripts/rebuild-aixfyxtend-jar.sh
 # (manual, needs the signing keys) — package.sh never rebuilds it, so
 # at minimum fail loudly when it is missing instead of shipping a

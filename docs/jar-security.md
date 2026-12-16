@@ -18,7 +18,7 @@ Own jars (scope — only these):
 | Desugar core | `aixfy-desugar-core/` | `tools/aixfy-desugar.jar` |
 | Relocator | `aixfy-relocator/` | `tools/aixfy-relocator.jar` |
 | Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.4.jar` |
-| Kotlin driver (AixfyC) | `aixfy-kotlin-compiler/` | `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` |
+| Kotlin driver (AixfyC) | `aixfy-kotlin-compiler/` | `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` (driver only, ~17 classes; the JetBrains engine jars ship unsigned in `compilers/kotlin-compiler/engine/`) |
 | Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` |
 | Category check (diagnostic-only, ungated — see §2) | `aixfy-category-check/` | `tools/aixfy-category-check.jar` |
 
@@ -29,6 +29,23 @@ Xtend/Xtext engine — EPL-2.0, redistributed unmodified, attribution kept),
 R8/D8, ProGuard, ASM, Jetifier, `desugar_jdk_libs`. Only our own driver /
 wrapper code around them is hardened. Never obfuscate, encrypt, or re-sign
 a third-party engine.
+
+**Driver/engine split (2026-12-16).** The Kotlin driver used to ship as one
+signed fat jar with the whole JetBrains engine merged in. jarsigner-signing
+31k engine classes made the JVM verify a SHA-256 digest on every class load
+and roughly doubled cold class loading (sandbox daemon cold start + warmup
+21.9s → 10.4s after the split). The driver jar now holds only our classes
+(signed, obfuscated, token-gated as before); the nine engine jars
+(compiler-embeddable, annotation-processing-embeddable, stdlib, reflect,
+daemon-embeddable, script-runtime, coroutines, trove4j, annotations) ship
+unsigned, byte-identical to upstream, in `compilers/kotlin-compiler/engine/`,
+in the old merge order on the classpath. The Go side hash-verifies every
+engine jar against the signed manifest (strict: unlisted refuses) before
+any JVM spawn — a missing or tampered engine jar fails loudly and never
+silently falls back to the stock compiler; only a wholly absent driver jar
+keeps the old KaptCli fallback. A legacy fat driver jar (pre-split install)
+is still recognised and run as-is. The daemon fingerprint and the compile
+cache key hash the driver plus every engine jar.
 
 ## Honest limits — read first
 

@@ -2015,16 +2015,20 @@ func (tc *TestCommand) compileKotlinTests(bc *BuildCommand, cfg *config.Config, 
 	for _, t := range tests {
 		files = append(files, t.path)
 	}
-	if aixfycJar, err := tc.lib.AixfycJar(); err == nil && aixfycJar != "" {
+	if aixfycCp, err := tc.lib.AixfycClasspath(); err == nil && len(aixfycCp) > 0 {
 		procClasspath, err := tc.lib.ProcessorJar()
 		if err == nil {
-			return tc.compileKotlinTestsWithAixfyC(bc, cfg, aixfycJar, procClasspath, testCp, files, outDir, ktVer)
+			return tc.compileKotlinTestsWithAixfyC(bc, cfg, aixfycCp, procClasspath, testCp, files, outDir, ktVer)
 		}
+	} else if err != nil && !errors.Is(err, services.ErrAixfycAbsent) {
+		// Driver present, engine missing/tampered: fail loudly,
+		// never silently fall back to stock kotlinc.
+		return err
 	}
 	return tc.compileKotlinTestsWithKotlinc(bc, cfg, testCp, files, outDir, ktVer)
 }
 
-func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *config.Config, aixfycJar, procClasspath string, testCp, files []string, outDir, ktVer string) error {
+func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *config.Config, aixfycCp []string, procClasspath string, testCp, files []string, outDir, ktVer string) error {
 	aixfycArgs := []string{
 		"--out", getShortPath(outDir),
 		"--cp", strings.Join(shortPaths(testCp), getCpSeparator()),
@@ -2043,7 +2047,7 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *confi
 	// (see tryKotlinDaemonCompile): a served compile returns
 	// here, an unavailable daemon falls through to the cold
 	// spawn below.
-	if served, err := bc.tryKotlinDaemonCompile(aixfycJar, bc.getJavaMajorVersion(), argsFile); served {
+	if served, err := bc.tryKotlinDaemonCompile(aixfycCp, bc.getJavaMajorVersion(), argsFile); served {
 		return err
 	}
 	javaArgs := tc.addOpensArgs(bc)
@@ -2056,7 +2060,7 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *confi
 	}
 	javaArgs = append([]string{"-Djava.io.tmpdir=" + getShortPath(tmpDir)}, javaArgs...)
 	javaArgs = append(javaArgs,
-		"-cp", aixfycJar,
+		"-cp", strings.Join(shortPaths(aixfycCp), getCpSeparator()),
 		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
 		"@"+getShortPath(argsFile),
 	)

@@ -32,6 +32,9 @@ func compileCacheTestTree(t *testing.T) (*BuildCommand, string, *config.Config, 
 	write(install, "tools/aixfy-processor.jar", "fake processor")
 	write(install, "runtime/annotations.jar", "fake annotations")
 	write(install, "compilers/kotlin-compiler/kotlin-compiler-"+services.KotlinEngineVersion+".jar", "fake aixfyc")
+	for _, name := range services.KotlinEngineJarNames() {
+		write(install, "compilers/kotlin-compiler/engine/"+name, "fake engine "+name)
+	}
 	write(install, "compilers/xtend-compiler/aixfy-xtend-compiler-"+services.XtendVersion+".jar", "fake aixfyxtend")
 	write(project, "aixfy.yml", "version: 1.0\nmin_sdk: 21\n")
 	javaSrc := write(project, "src/com/example/Foo.java", "package com.example; class Foo {}")
