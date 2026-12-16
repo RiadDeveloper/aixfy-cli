@@ -1,5 +1,6 @@
 package com.riaddeveloper.aixfy.annotationprocessor.helper
 
+import com.riaddeveloper.aixfy.annotationprocessor.util.aixfyBuildClassesDir
 import com.riaddeveloper.aixfy.annotationprocessor.util.aixfyEnv
 
 import java.io.File
@@ -53,7 +54,7 @@ internal object Hldr {
                 "AIXFY_HOME environment variable is not set; the build must set it to the Aixfy " +
                 "installation directory before running the annotation processor."
             )
-        val clsDir = Paths.get(pr, ".AIXFY", "build", "classes")
+        val clsDir = aixfyBuildClassesDir(pr)
         // annotations.jar lives at runtime/annotations.jar under the
         // install root (new layout); there is no runtime.jar at all,
         // so the old runtime.jar URL was dead and is dropped, not

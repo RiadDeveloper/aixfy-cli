@@ -22,3 +22,21 @@ fun aixfyEnv(name: String): String? {
     }
     return System.getenv(name)
 }
+
+// Build-intermediates dirs. The Go build passes the real
+// locations (AIXFY_BUILD_RAW_DIR / AIXFY_BUILD_CLASSES_DIR)
+// because intermediates may be redirected to internal scratch
+// when the project sits on Android shared storage — writing
+// to the legacy <project>/.AIXFY/build/... path then puts
+// components.json where the build never looks (2026-12-16
+// phone failure). Unset (direct processor run) keeps the
+// legacy project-local layout.
+fun aixfyBuildRawDir(projectRoot: String): java.nio.file.Path =
+    aixfyEnv("AIXFY_BUILD_RAW_DIR")?.takeIf { it.isNotBlank() }
+        ?.let { java.nio.file.Paths.get(it) }
+        ?: java.nio.file.Paths.get(projectRoot, ".AIXFY", "build", "raw")
+
+fun aixfyBuildClassesDir(projectRoot: String): java.nio.file.Path =
+    aixfyEnv("AIXFY_BUILD_CLASSES_DIR")?.takeIf { it.isNotBlank() }
+        ?.let { java.nio.file.Paths.get(it) }
+        ?: java.nio.file.Paths.get(projectRoot, ".AIXFY", "build", "classes")

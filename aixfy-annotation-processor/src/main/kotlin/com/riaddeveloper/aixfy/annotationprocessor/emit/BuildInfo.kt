@@ -1,5 +1,6 @@
 package com.riaddeveloper.aixfy.annotationprocessor.emit
 
+import com.riaddeveloper.aixfy.annotationprocessor.util.aixfyBuildRawDir
 import com.riaddeveloper.aixfy.annotationprocessor.util.aixfyEnv
 
 import com.riaddeveloper.aixfy.annotationprocessor.model.AixfyYaml
@@ -40,7 +41,7 @@ internal class InfoGen(
             "AIXFY_PROJECT_ROOT environment variable is not set; the build must set it to the " +
             "extension project directory before running the annotation processor."
         )
-    private val rawBuildDir = Paths.get(projectRoot, ".AIXFY", "build", "raw").apply {
+    private val rawBuildDir = aixfyBuildRawDir(projectRoot).apply {
         if (!this.exists()) this.createDirectories()
     }
 

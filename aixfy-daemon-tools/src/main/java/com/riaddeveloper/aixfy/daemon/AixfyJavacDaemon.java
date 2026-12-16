@@ -223,6 +223,8 @@ public final class AixfyJavacDaemon {
         "AIXFY_HOME",
         "AIXFY_ANNOTATIONS_JAR",
         "AIXFY_DEPENDENCY_CLASSPATH",
+        "AIXFY_BUILD_RAW_DIR",
+        "AIXFY_BUILD_CLASSES_DIR",
         "SOURCE_DATE_EPOCH",
     };
 

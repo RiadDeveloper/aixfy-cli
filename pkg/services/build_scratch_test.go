@@ -55,3 +55,24 @@ func TestBuildScratchDir(t *testing.T) {
 		t.Errorf("forced scratch = %q, want under home build-scratch", forced)
 	}
 }
+
+// Xtend gen output must stay project-local even when build
+// scratch is redirected: XtendBatchCompiler requires source and
+// output folders to share a common parent (2026-12-16 phone
+// failure on shared storage).
+func TestBuildGenXtendDirStaysProjectLocal(t *testing.T) {
+	root := t.TempDir()
+	phone := &FileService{
+		Cwd:          filepath.Join(root, "Hkv"),
+		AIXFYHomeDir: filepath.Join(root, "files"),
+	}
+	t.Setenv("AIXFY_BUILD_SCRATCH", "1")
+	if phone.buildScratchDir() == "" {
+		t.Fatal("expected scratch redirect when forced")
+	}
+	got := phone.BuildGenXtendDir()
+	want := filepath.Join(phone.Cwd, ".AIXFY", "build", "gen", "xtend")
+	if got != want {
+		t.Errorf("BuildGenXtendDir = %q, want project-local %q", got, want)
+	}
+}

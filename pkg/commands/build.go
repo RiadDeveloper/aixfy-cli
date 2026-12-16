@@ -1746,6 +1746,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	// The processor writes an empty components.json when no
+	// class carries @DesignerComponent — fail here with the
+	// real reason instead of after merge/dex at packaging.
+	if data, errR := os.ReadFile(componentsJson); errR == nil {
+		var comps []map[string]interface{}
+		if json.Unmarshal(data, &comps) == nil && len(comps) == 0 {
+			bc.lgr.Err("No components found — no class is annotated with @DesignerComponent")
+			bc.lgr.Log("Annotate your extension class with @DesignerComponent (or @Component), then build again", color.GreenString("help "))
+			bc.lgr.StopTask(false)
+			bc.logFinalLine(false)
+			return 1
+		}
+	}
 	if _, errB := os.Stat(buildInfosJson); os.IsNotExist(errB) {
 		bc.lgr.Err(fmt.Sprintf("Unable to find component_build_infos.json at %s", buildInfosJson))
 		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent (or @Component)", color.GreenString("help "))
@@ -3281,6 +3294,13 @@ func (bc *BuildCommand) processorEnv() []string {
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+		// Build intermediates may be redirected to internal
+		// scratch (project on Android shared storage — see
+		// FileService.buildScratchDir); the processor must
+		// write components.json where the build reads it, not
+		// into <project>/.AIXFY/build/raw.
+		"AIXFY_BUILD_RAW_DIR=" + bc.fs.BuildRawDir(),
+		"AIXFY_BUILD_CLASSES_DIR=" + bc.fs.BuildClassesDir(),
 	}, bc.fs)
 }
 
@@ -3305,6 +3325,8 @@ func (bc *BuildCommand) prepareJavacPrePass(cfg *config.Config, classpath []stri
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+		"AIXFY_BUILD_RAW_DIR=" + bc.fs.BuildRawDir(),
+		"AIXFY_BUILD_CLASSES_DIR=" + bc.fs.BuildClassesDir(),
 		// The jars the extension compiles against, so the processor's
 		// helper classloader can also load OptionList enums that come
 		// from a dependency instead of the project's own sources.

@@ -150,6 +150,8 @@ var javacEnvKeys = []string{
 	"AIXFY_HOME",
 	"AIXFY_ANNOTATIONS_JAR",
 	"AIXFY_DEPENDENCY_CLASSPATH",
+	"AIXFY_BUILD_RAW_DIR",
+	"AIXFY_BUILD_CLASSES_DIR",
 	"SOURCE_DATE_EPOCH",
 }
 
@@ -458,6 +460,8 @@ func javacDaemonWarmupProcessorArgs(c *compilerDaemonClient) (string, error) {
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + c.fs.AIXFYHomeDir,
+		"AIXFY_BUILD_RAW_DIR=" + filepath.Join(skeleton, ".AIXFY", "build", "raw"),
+		"AIXFY_BUILD_CLASSES_DIR=" + classesDir,
 	}, c.fs)
 	env = append(env, "AIXFY_DEPENDENCY_CLASSPATH="+strings.Join(shortPaths(runtimeCp), getCpSeparator()))
 	if err := writeJavacEnvSidecar(argsFile, env); err != nil {

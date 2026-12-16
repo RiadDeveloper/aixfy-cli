@@ -2069,6 +2069,8 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *confi
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + tc.fs.AIXFYHomeDir,
+		"AIXFY_BUILD_RAW_DIR=" + tc.fs.BuildRawDir(),
+		"AIXFY_BUILD_CLASSES_DIR=" + tc.fs.BuildClassesDir(),
 	}, tc.fs), jarsecurity.JarIDKotlinDriver)
 }
 

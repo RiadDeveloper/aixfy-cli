@@ -331,8 +331,17 @@ func (fs *FileService) BuildGenAidlDir() string {
 // class, under its package path, plus a .trace file per class).
 // Same deal as BuildGenAidlDir: build intermediates only, compiled
 // by javac from here, never copied into src/.
+//
+// Deliberately NOT redirected to build scratch: XtendBatchCompiler
+// requires every source folder and the output folder to share a
+// common non-top-level parent (the project folder). With the
+// project on Android shared storage and intermediates in internal
+// scratch, that contract breaks and every Xtend build fails
+// outright (2026-12-16 phone report). The generated Java is a
+// handful of small files; the FUSE cost of keeping them
+// project-local is negligible next to a failed build.
 func (fs *FileService) BuildGenXtendDir() string {
-	return fs.ensureDir(filepath.Join(fs.BuildDir(), "gen", "xtend"))
+	return fs.ensureDir(filepath.Join(fs.DotAIXFYDir(), "build", "gen", "xtend"))
 }
 
 func (fs *FileService) BuildAarsDir() string {
