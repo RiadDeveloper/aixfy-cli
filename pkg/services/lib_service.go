@@ -1438,17 +1438,39 @@ func (ls *LibService) AixfycClasspath() ([]string, error) {
 		return []string{driver}, nil // legacy fat jar
 	}
 	cp := []string{driver}
-	for _, name := range KotlinEngineJarNames() {
+	names := KotlinEngineJarNames()
+	paths := make([]string, len(names))
+	for i, name := range names {
 		path, err := ls.fs.ResolveFilePath("compilers", "kotlin-compiler", "engine", name)
 		if err != nil {
 			return nil, fmt.Errorf("Kotlin engine jar %s not found (expected at compilers/kotlin-compiler/engine/) — the Aixfy install is incomplete: reinstall Aixfy or restore compilers/kotlin-compiler/ from git", name)
 		}
-		if err := ls.verifyOwnJarStrict(path); err != nil {
+		paths[i] = path
+	}
+	// Verify the nine engine jars in parallel (2026-12-17
+	// speed round): on the first build after an install or
+	// upgrade none has a persisted verdict yet, and hashing
+	// 65 MB one jar at a time sat on the critical path before
+	// compiling. Later builds replay persisted verdicts
+	// (jarsecurity disk cache) and this is all stat calls.
+	// Errors are reported in jar order, exactly as the
+	// sequential loop reported them.
+	errs := make([]error, len(paths))
+	var wg sync.WaitGroup
+	for i, path := range paths {
+		wg.Add(1)
+		go func(i int, path string) {
+			defer wg.Done()
+			errs[i] = ls.verifyOwnJarStrict(path)
+		}(i, path)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
 			return nil, err
 		}
-		cp = append(cp, path)
 	}
-	return cp, nil
+	return append(cp, paths...), nil
 }
 
 // aixfycDriverJar resolves and verifies only the driver jar.

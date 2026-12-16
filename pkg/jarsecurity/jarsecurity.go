@@ -371,6 +371,16 @@ func VerifyJar(installRoot, jarPath string) error {
 		if hit {
 			return verdict.errorFor(jarPath, want)
 		}
+		// Persisted verdict from an earlier process (see
+		// verify_disk_cache.go): same identity rule, so an
+		// unchanged tool jar is never re-hashed build after
+		// build. Seed the in-process memo too.
+		if verdict, hit := verifyDiskLookup(absRoot, key, memoKey); hit {
+			verifyMemoMu.Lock()
+			verifyMemo[memoKey] = verdict
+			verifyMemoMu.Unlock()
+			return verdict.errorFor(jarPath, want)
+		}
 	}
 	got, err := hashFileSHA256(abs)
 	if err != nil {
@@ -389,6 +399,7 @@ func VerifyJar(installRoot, jarPath string) error {
 		verifyMemoMu.Lock()
 		verifyMemo[memoKey] = verdict
 		verifyMemoMu.Unlock()
+		verifyDiskStore(absRoot, key, memoKey, verdict)
 	}
 	return verdict.errorFor(jarPath, want)
 }
