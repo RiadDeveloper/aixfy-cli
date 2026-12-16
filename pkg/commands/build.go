@@ -6420,6 +6420,26 @@ func (bc *BuildCommand) libraryJarsTrio(cfg *config.Config, what, androidJar str
 	if r, ok := bc.libraryTrioMemo[key]; ok {
 		return append([]string(nil), r.jars...), r.err
 	}
+	// Cross-build result cache (result_cache.go): the trio is a
+	// pure function of the ordered library jars + android.jar,
+	// so an unchanged input list replays the stored answer —
+	// no 6.7 MB jarscan-cache parse, no three set-operation
+	// passes over ~26,500 class names. Trimmed jars live in
+	// this project's build dir, so they are stored by name +
+	// size and a hit requires each to still exist at that
+	// size (a cleaned build dir recomputes and rewrites them).
+	var rc *resultCache
+	rcKey := ""
+	if k, ok := jarListIdentityKey(append([]string{androidJar}, libraryJars...)); ok {
+		rcKey = k
+		rc = resultCacheFor(bc.fs.SharedCacheDir(), "library-trio-results.json")
+		if hit, ok := rc.get(rcKey); ok {
+			if jars, ok := bc.trioResultRestore(hit); ok {
+				bc.libraryTrioMemo[key] = libraryTrioResult{jars: jars}
+				return append([]string(nil), jars...), nil
+			}
+		}
+	}
 	trioT0 = time.Now()
 	jars := bc.deduplicateClasspathJars(libraryJars)
 	bc.profileNested("trio dedup", trioT0)
@@ -6430,7 +6450,61 @@ func (bc *BuildCommand) libraryJarsTrio(cfg *config.Config, what, androidJar str
 	jars, err = bc.trimOverlappingClasspathJars(jars, bc.fs.BuildFilesDir())
 	bc.profileNested("trio overlap trim", trioT0)
 	bc.libraryTrioMemo[key] = libraryTrioResult{jars: jars, err: err}
+	if err == nil && rc != nil && rcKey != "" {
+		if stored, ok := bc.trioResultStore(jars); ok {
+			rc.put(rcKey, stored)
+		}
+	}
 	return append([]string(nil), jars...), err
+}
+
+// trioResultStore encodes a trio answer for the cross-build
+// result cache: plain jar paths as-is, trimmed jars (under
+// the build files dir) as "@trimmed/<name>:<size>".
+func (bc *BuildCommand) trioResultStore(jars []string) ([]string, bool) {
+	filesDir := bc.fs.BuildFilesDir()
+	out := make([]string, len(jars))
+	for i, jar := range jars {
+		if rel, err := filepath.Rel(filesDir, jar); err == nil && !strings.HasPrefix(rel, "..") {
+			info, err := os.Stat(jar)
+			if err != nil {
+				return nil, false
+			}
+			out[i] = fmt.Sprintf("@trimmed/%s:%d", filepath.ToSlash(rel), info.Size())
+		} else {
+			out[i] = jar
+		}
+	}
+	return out, true
+}
+
+// trioResultRestore decodes a stored trio answer, verifying
+// every trimmed jar still exists at its recorded size.
+func (bc *BuildCommand) trioResultRestore(stored []string) ([]string, bool) {
+	filesDir := bc.fs.BuildFilesDir()
+	out := make([]string, len(stored))
+	for i, entry := range stored {
+		if strings.HasPrefix(entry, "@trimmed/") {
+			rest := strings.TrimPrefix(entry, "@trimmed/")
+			idx := strings.LastIndex(rest, ":")
+			if idx < 0 {
+				return nil, false
+			}
+			size, err := strconv.ParseInt(rest[idx+1:], 10, 64)
+			if err != nil {
+				return nil, false
+			}
+			path := filepath.Join(filesDir, filepath.FromSlash(rest[:idx]))
+			info, err := os.Stat(path)
+			if err != nil || info.Size() != size {
+				return nil, false
+			}
+			out[i] = path
+		} else {
+			out[i] = entry
+		}
+	}
+	return out, true
 }
 
 // kotlinRefResult is one memoized mergedJarsRefKotlin answer (S14).
@@ -9552,8 +9626,14 @@ func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 		scan.fresh = true
 		bc.jarClassCache[path] = scan
 		// S7: a fresh listing means the persistent cache has
-		// something new to save when Run exits.
-		bc.jarScanCacheDirty = true
+		// something new to save when Run exits — except a jar
+		// under the build dir (the merged artJar and friends):
+		// it changes every build, so persisting it never hits
+		// next time and only forces a full multi-MB cache
+		// rewrite on every build's exit path (2026-12-17).
+		if !bc.underBuildDir(path) {
+			bc.jarScanCacheDirty = true
+		}
 	}
 	return scan, nil
 }

@@ -264,10 +264,24 @@ func validStdlibJar(jar string) bool {
 // in the editor classpath, not something the user can act on. The
 // per-jar class lists come from the persistent classpath cache
 // (classpath_dedupe_cache.go): listing ~106 jars serially on every
-// build was most of the pre-compile classpath step, and the dedupe
-// decision itself — order-dependent, so never cached — stays
-// sequential over the lists. A nil lib lists uncached, in parallel.
+// build was most of the pre-compile classpath step. The dedupe
+// decision is order-dependent, so the cross-build result cache
+// (result_cache.go) keys on the ordered jar identities — a hit
+// skips both the 4 MB class-list cache parse and the set
+// operation; any input change recomputes exactly as before.
+// A nil lib lists uncached, in parallel.
 func dedupeClasspathJars(lib *services.LibService, jarPaths []string) []string {
+	var rc *resultCache
+	key := ""
+	if lib != nil {
+		if k, ok := jarListIdentityKey(jarPaths); ok {
+			key = k
+			rc = resultCacheFor(lib.SharedCacheDir(), "classpath-dedupe-results.json")
+			if hit, ok := rc.get(key); ok {
+				return hit
+			}
+		}
+	}
 	type jarInfo struct {
 		path    string
 		classes []string
@@ -305,6 +319,9 @@ func dedupeClasspathJars(lib *services.LibService, jarPaths []string) []string {
 		finalJars = append(finalJars, jar.path)
 	}
 
+	if rc != nil && key != "" {
+		rc.put(key, finalJars)
+	}
 	return finalJars
 }
 
