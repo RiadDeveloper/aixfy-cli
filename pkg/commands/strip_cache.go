@@ -258,6 +258,9 @@ func pruneStripCache(dir string) {
 // false (the merged jar is untouched, the tool runs as before),
 // never an error.
 func (bc *BuildCommand) tryStripCacheHit(key, jarPath string) bool {
+	// See tryStripEntryCache: a previous deferred store must
+	// land before the cache is read.
+	bc.flushStripStores()
 	if bc.forceRebuild {
 		return false // -f: rebuild from scratch, no cache reuse
 	}
@@ -283,7 +286,11 @@ func (bc *BuildCommand) tryStripCacheHit(key, jarPath string) bool {
 
 // storeStripCacheResult persists the stripped jar under key.
 // Best-effort: a failure is logged at debug level and the build
-// is unaffected.
+// is unaffected. The jar bytes are snapshotted here — the
+// shrinker rewrites jarPath next, so reading it later could
+// cache shrunk bytes under the strip key — and the write +
+// prune are deferred off the critical path (see
+// deferStripStore in strip_entry_cache.go).
 func (bc *BuildCommand) storeStripCacheResult(key, jarPath string, lines []string) {
 	dir := stripCacheDir(bc.fs)
 	if dir == "" {
@@ -294,8 +301,10 @@ func (bc *BuildCommand) storeStripCacheResult(key, jarPath string, lines []strin
 		bc.lgr.Dbg(fmt.Sprintf("Strip cache store skipped: cannot read %s: %v", jarPath, err))
 		return
 	}
-	meta := &stripCacheEntry{LogLines: lines}
-	if err := storeStripCacheEntry(dir, key, jarBytes, meta); err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("Strip cache store failed (%v) — the build is unaffected, the next build just re-runs the strip", err))
-	}
+	bc.deferStripStore(func() {
+		meta := &stripCacheEntry{LogLines: lines}
+		if err := storeStripCacheEntry(dir, key, jarBytes, meta); err != nil {
+			bc.lgr.Dbg(fmt.Sprintf("Strip cache store failed (%v) — the build is unaffected, the next build just re-runs the strip", err))
+		}
+	})
 }

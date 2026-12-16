@@ -226,6 +226,12 @@ type stripJarEntry struct {
 // stripped jar. On any failure it returns false with jarPath
 // untouched, and the caller runs the whole-jar strip tool.
 func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
+	// A previous strip's deferred store must land before this
+	// one reads the index, or its entries look like misses.
+	// In a build this is free (Run joins the stores before
+	// returning, and a build strips once); it only ever waits
+	// for a same-process caller that stripped twice.
+	bc.flushStripStores()
 	dir := stripEntryCacheDir(bc.fs)
 	if dir == "" {
 		return nil, false
@@ -471,9 +477,10 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: assemble+install %s", time.Since(stripT0).Round(time.Millisecond)))
 	stripT0 = time.Now()
 	// Persist the freshly stripped misses (best-effort: a
-	// failed store only costs the next build a subset strip).
+	// failed store only costs the next build a subset strip),
+	// deferred off the critical path — see deferStripStore.
 	if len(misses) > 0 {
-		bc.storeStripEntries(dir, idx, misses, usedKeys)
+		bc.deferStripStore(func() { bc.storeStripEntries(dir, idx, misses, usedKeys) })
 	}
 
 	if keepMetadata {
@@ -481,7 +488,7 @@ func (bc *BuildCommand) tryStripEntryCache(jarPath string) ([]string, bool) {
 	} else {
 		lines = append(lines, fmt.Sprintf("Dropped kotlin.Metadata from %d classes: %d -> %d bytes", dropped, beforeBytes, outSize))
 	}
-	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: store misses %s", time.Since(stripT0).Round(time.Millisecond)))
+	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache timing: store misses deferred in %s", time.Since(stripT0).Round(time.Millisecond)))
 	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache: %d class entries, %d reused, %d stripped", len(usedKeys), len(usedKeys)-len(misses), len(misses)))
 	return lines, true
 }
@@ -543,7 +550,7 @@ func (bc *BuildCommand) stripEntryWholeJar(dir string, idx *stripEntryIndex, jar
 		store = append(store, e)
 	}
 	if len(store) > 0 {
-		bc.storeStripEntries(dir, idx, store, usedKeys)
+		bc.deferStripStore(func() { bc.storeStripEntries(dir, idx, store, usedKeys) })
 	}
 	bc.lgr.Dbg(fmt.Sprintf("Strip entry cache: whole-jar strip populated %d class entries", len(store)))
 	return toolLines, true
@@ -648,9 +655,48 @@ func (bc *BuildCommand) stripEntrySubset(misses []*stripJarEntry, keepMetadata b
 	return true
 }
 
+// deferStripStore runs one strip-cache store (the per-entry
+// segment+index write below, or the whole-jar entry write in
+// strip_cache.go) on a goroutine overlapped with the rest of
+// the build instead of on the strip step's critical path
+// (2026-12-16: one changed class rewrote the whole ~1.3 MB
+// index plus a segment and a prune stat — 356ms of a 611ms
+// sandbox warm-edit strip, ~2.1s of strip on the phone —
+// while the shrinker and dexer that follow take seconds the
+// store can hide behind). The caller captures everything the
+// store reads before deferring (miss bytes and the index are
+// already in memory; the whole-jar store snapshots the jar
+// bytes first, because the shrinker rewrites that jar next),
+// so the goroutine touches no live build state — only the
+// mutex-guarded logger on a failure line. Run joins the
+// stores before returning (flushStripStores, deferred in
+// Run); a crash before the store lands is just a cache miss
+// next build, never wrong output: segment and index writes
+// are atomic per file, slices are hash-verified on load, and
+// an index saved without its segment (or the reverse) turns
+// those entries back into misses.
+func (bc *BuildCommand) deferStripStore(store func()) {
+	bc.stripStoreWG.Add(1)
+	go func() {
+		defer bc.stripStoreWG.Done()
+		t0 := time.Now()
+		store()
+		bc.lgr.Dbg(fmt.Sprintf("Strip cache store took %s (deferred, overlapped with the rest of the build)", time.Since(t0).Round(time.Millisecond)))
+	}()
+}
+
+// flushStripStores joins every deferred strip-cache store.
+// Idempotent; Run defers it, tests call it before asserting
+// on the cache contents.
+func (bc *BuildCommand) flushStripStores() {
+	bc.stripStoreWG.Wait()
+}
+
 // storeStripEntries appends the miss outputs as a new segment,
 // updates the index, prunes over-cap generations, and saves
-// the index. Best-effort throughout.
+// the index. Best-effort throughout. Callers defer it through
+// deferStripStore; it reads only its arguments and the
+// mutex-guarded logger.
 func (bc *BuildCommand) storeStripEntries(dir string, idx *stripEntryIndex, misses []*stripJarEntry, usedKeys map[string]bool) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return

@@ -44,6 +44,9 @@ func r8CacheTestTree(t *testing.T) (*BuildCommand, string, string, string, strin
 		t.Fatalf("NewFileService: %v", err)
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	// Deferred strip-cache stores must land before TempDir
+	// cleanup removes the tree under them.
+	t.Cleanup(bc.flushStripStores)
 	return bc, dir, merged, r8Jar, androidJar, libs
 }
 

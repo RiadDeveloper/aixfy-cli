@@ -162,6 +162,12 @@ type BuildCommand struct {
 	// wait on it; a build never does — waiting would defeat
 	// the background start).
 	daemonStartsWG sync.WaitGroup
+	// stripStoreWG tracks deferred strip-cache stores (see
+	// deferStripStore in strip_entry_cache.go): the store runs
+	// overlapped with the shrink/dex/package pipeline and Run
+	// joins it before returning, so it never outlives the build
+	// into a later one.
+	stripStoreWG sync.WaitGroup
 	// daemonWarmerSpawner spawns detached post-build warmers
 	// (nil means the real spawn; tests inject a fake). The
 	// serial in-process background start queue is
@@ -1170,6 +1176,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	bc.stopwatch = time.Now()
+	// Deferred strip-cache stores overlap the shrink/dex/package
+	// pipeline; join them before Run returns on every path so a
+	// store can never write into a later build (see
+	// deferStripStore). The store is best-effort cache
+	// bookkeeping — joining it here costs nothing when it
+	// already finished behind the shrinker.
+	defer bc.flushStripStores()
 	bc.lgr.StartTask("Initializing build")
 	// Per-Run caches (compile classpath, library jars) start
 	// empty: a reused BuildCommand must never serve a previous

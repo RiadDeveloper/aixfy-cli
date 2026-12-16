@@ -104,6 +104,7 @@ func TestStripCacheCorruptEntryIsMiss(t *testing.T) {
 	bc, _, merged, _, _, _ := r8CacheTestTree(t)
 	key := stripCacheTestKey(t, bc, merged)
 	bc.storeStripCacheResult(key, merged, nil)
+	bc.flushStripStores() // the store is deferred; land it before tampering
 
 	jarPath, _ := stripCacheFilePaths(stripCacheDir(bc.fs), key)
 	if err := os.WriteFile(jarPath, []byte("tampered"), 0644); err != nil {

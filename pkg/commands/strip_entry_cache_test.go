@@ -257,6 +257,7 @@ func TestStripEntryCacheCorruptSegmentRegenerates(t *testing.T) {
 	if _, ok := bc.tryStripEntryCache(jar); !ok {
 		t.Fatal("first strip failed")
 	}
+	bc.flushStripStores() // the store is deferred; land it before tampering
 	segs, err := filepath.Glob(filepath.Join(stripEntryCacheDir(bc.fs), "seg-*.bin"))
 	if err != nil || len(segs) != 1 {
 		t.Fatalf("segments = %v, err = %v", segs, err)
