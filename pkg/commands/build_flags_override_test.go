@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/services"
 )
 
 // --docs=false / --versioned-aix=false must override the yml
@@ -52,5 +53,43 @@ func TestRemoveStaleDocumentation(t *testing.T) {
 	}
 	if err := removeStaleDocumentation(dir); err != nil {
 		t.Fatalf("missing documentation.md must not error: %v", err)
+	}
+}
+
+// Deleted side outputs must defeat the fingerprint skip: the
+// repeat command asked for those files.
+func TestMissingRequestedBuildOutputs(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := &BuildCommand{fs: fs, docs: true}
+	cfg := &config.Config{}
+	aix := filepath.Join(dir, "out", "x.aix")
+	if got := bc.missingRequestedBuildOutputs(cfg, false, false, false, false, aix); got == "" {
+		t.Fatal("missing documentation.md not reported")
+	}
+	out := filepath.Join(dir, "out")
+	if err := os.MkdirAll(filepath.Join(out, "blocks"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "documentation.md"), []byte("d"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := bc.missingRequestedBuildOutputs(cfg, false, false, false, false, aix); got == "" {
+		t.Fatal("empty out/blocks not reported")
+	}
+	if err := os.WriteFile(filepath.Join(out, "blocks", "b.png"), []byte("p"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := bc.missingRequestedBuildOutputs(cfg, false, false, false, false, aix); got != "" {
+		t.Fatalf("all outputs present, got missing %q", got)
+	}
+	if got := bc.missingRequestedBuildOutputs(cfg, false, true, false, false, aix); got == "" {
+		t.Fatal("missing mapping not reported for an R8 build")
+	}
+	if got := bc.missingRequestedBuildOutputs(cfg, false, false, false, true, aix); got == "" {
+		t.Fatal("missing debug intermediates not reported")
 	}
 }

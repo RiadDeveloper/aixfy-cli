@@ -1066,6 +1066,49 @@ func shrinkersWillRun(cfg *config.Config, pgBuild, r8Build, keepKotlin bool) boo
 	return runR8 || runProguard
 }
 
+// missingRequestedBuildOutputs names a requested side output
+// (docs, block images, shrink mapping, debug intermediates)
+// that is missing from disk, or "" when everything this build
+// was asked for is present. The fingerprint skip verifies the
+// .aix itself; without this check a deleted documentation.md /
+// out/blocks / mapping.txt stayed deleted on a repeat build
+// that reported success — the command asked for those files.
+func (bc *BuildCommand) missingRequestedBuildOutputs(cfg *config.Config, pgBuild, r8Build, blocks, debugBuild bool, aixFile string) string {
+	outDir := filepath.Join(bc.fs.Cwd, "out")
+	hasBlockPNG := func() bool {
+		found := false
+		_ = filepath.Walk(filepath.Join(outDir, "blocks"), func(path string, info os.FileInfo, err error) error {
+			if err == nil && !info.IsDir() && strings.HasSuffix(strings.ToLower(info.Name()), ".png") {
+				found = true
+			}
+			return nil
+		})
+		return found
+	}
+	if bc.effectiveDocs(cfg) {
+		if _, err := os.Stat(filepath.Join(outDir, "documentation.md")); err != nil {
+			return "out/documentation.md"
+		}
+		if !hasBlockPNG() {
+			return "out/blocks"
+		}
+	} else if blocks && !hasBlockPNG() {
+		return "out/blocks"
+	}
+	if shrinkersWillRun(cfg, pgBuild, r8Build, bc.keepKotlin) {
+		mapping := strings.TrimSuffix(aixFile, ".aix") + ".mapping.txt"
+		if _, err := os.Stat(mapping); err != nil {
+			return filepath.Base(mapping)
+		}
+	}
+	if debugBuild {
+		if _, err := os.Stat(filepath.Join(bc.fs.BuildDir(), "debug", "sources.jar")); err != nil {
+			return "debug intermediates"
+		}
+	}
+	return ""
+}
+
 // effectiveDocs resolves --docs against gen_docs: an explicit
 // flag (either value) wins; otherwise gen_docs decides, and a
 // direct caller setting bc.docs still forces docs on.
@@ -1387,7 +1430,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			// would "succeed" without compiling anything and
 			// report another project's file as its output. A
 			// record pointing outside this project is stale.
-			if ok, why := buildstate.VerifyLastBuildAixForProject(st, bc.fs.Cwd); ok {
+			if ok, why := buildstate.VerifyLastBuildAixForProject(st, bc.fs.Cwd); ok && bc.missingRequestedBuildOutputs(cfg, pgBuild, r8Build, blocks, debugBuild, st.AixFile) == "" {
 				bc.emitSkipPathWarnings(cfg)
 				// And re-check the size on the file as it is
 				// now, to WARN (not rebuild): an oversize
@@ -1401,6 +1444,28 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 				// full-build warning carries.
 				if w := aixSizeWarning(st.AixFile, nativeLibsFromAix(st.AixFile), false); w != "" {
 					bc.lgr.Warn(w)
+				}
+				// An explicit --against comparison must run
+				// even when the build itself is skipped: the
+				// user asked for that comparison, and the
+				// recorded .aix is exactly the new build's
+				// block surface.
+				if bc.againstAix != "" {
+					prevComps, prevPath, prevErr := bc.snapshotPreviousComponents()
+					if prevErr != nil {
+						bc.lgr.Err(fmt.Sprintf("version-bump guard failed: %v — fix the --against path and rebuild", prevErr))
+						bc.logFinalLine(false)
+						return 1
+					}
+					if newComps, err := readGuardComponentsFromAix(st.AixFile); err == nil {
+						warn, note := versionGuardOutput(prevComps, newComps, prevPath)
+						if warn != "" {
+							bc.lgr.Warn(warn)
+						}
+						if note != "" {
+							bc.lgr.Info(note)
+						}
+					}
 				}
 				bc.outputAix = st.AixFile
 				// One self-contained line: the old form passed
