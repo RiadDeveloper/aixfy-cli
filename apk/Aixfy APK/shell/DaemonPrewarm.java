@@ -130,7 +130,10 @@ final class DaemonPrewarm {
     /**
      * How long a completed warm-up counts as fresh. A trigger
      * inside this window spawns nothing for that daemon; past
-     * it, start runs again. Deliberately short (90s, was 5m):
+     * it, start runs again. Deliberately short (15s; 90s and
+     * 5m before): a warm no-op start costs ~0.1s, so a daemon
+     * the system killed is caught almost at once instead of
+     * being trusted for a minute and a half.
      * the window is only burst dedupe, not a liveness claim —
      * a daemon warmed 4 minutes ago may since have been
      * killed by the system (LMK/phantom) or idle-exited, and
@@ -138,7 +141,7 @@ final class DaemonPrewarm {
      * have made the next build warm. Re-asking is cheap: the
      * CLI start on a warm daemon is a ~0.1s no-op.
      */
-    private static final long REWARM_WINDOW_MS = 90 * 1000L;
+    private static final long REWARM_WINDOW_MS = 15 * 1000L;
 
     /**
      * Hard cap on one {@code <tool>-daemon start} CLI run. The
@@ -175,6 +178,20 @@ final class DaemonPrewarm {
      * far longer on the phone).
      */
     private static final long STAGGER_MS = 1200L;
+
+    /**
+     * How long the first daemon in a batch (the language
+     * daemon, by PrewarmPlan order) warms ALONE before the
+     * rest join. Parallel warmups starve each other: measured
+     * Kotlin warmup 16s alone vs 44s with javac/R8/D8
+     * competing, and the language daemon is the one the first
+     * build phase waits on, so it finished last and a 1-file
+     * Kotlin build sat at "Still working (30s elapsed)" on
+     * the phone (2026-12-16). R8/D8 are needed late in build
+     * order and javac overlaps the build itself; delaying
+     * them costs nothing.
+     */
+    private static final long LANGUAGE_HEAD_START_MS = 20 * 1000L;
 
     /**
      * A project planned this recently is not re-scanned (editor
@@ -447,6 +464,38 @@ final class DaemonPrewarm {
     }
 
     /**
+     * The user picked a language in the create dialog: start
+     * that language daemon warming NOW, while they still type
+     * the name/package/author — the dialog time is the only
+     * head start a brand-new project gets, and without it the
+     * first build always paid the full cold compile
+     * (2026-12-16). Java needs no language daemon (javac
+     * warms with the project). Picking a language and then
+     * cancelling leaves one idle JVM, which idle-exits.
+     */
+    static void warmForLanguage(Context context, String language) {
+        if (language == null) {
+            return;
+        }
+        String command = null;
+        if (language.equalsIgnoreCase("kotlin")) {
+            command = PrewarmPlan.KOTLIN;
+        } else if (language.equalsIgnoreCase("xtend")) {
+            command = PrewarmPlan.XTEND;
+        }
+        if (command == null) {
+            return;
+        }
+        synchronized (LOCK) {
+            rememberContextLocked(context);
+            if (queueStartsLocked(
+                    java.util.Collections.singletonList(command), null)) {
+                Log.i(TAG, "Create-dialog prewarm: " + command);
+            }
+        }
+    }
+
+    /**
      * A typed terminal build/check started or ended. Typed
      * builds never start the foreground build service (only the
      * editor Build button does), so the terminal reports them
@@ -495,8 +544,10 @@ final class DaemonPrewarm {
                 continue;
             }
             File workDir = command.equals(PrewarmPlan.JAVAC) ? projectDir : null;
+            long delayMs = slot == 0 ? 0
+                    : LANGUAGE_HEAD_START_MS + (slot - 1) * STAGGER_MS;
             Task task = new Task(Kind.START, daemon, workDir, epoch,
-                    now + slot * STAGGER_MS);
+                    now + delayMs);
             if (pendingStarts.contains(task.startKey())) {
                 continue;
             }

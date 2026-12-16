@@ -81,7 +81,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,6 +137,12 @@ const daemonStartDelayEnv = "AIXFY_DAEMON_START_DELAY_MS"
 // a fast human; it is short enough that a human who opens the
 // project first still gets warm daemons.
 const createDaemonPrewarmDelayMs = 2000
+
+// createDaemonLanguageHeadStartMs is how long the language
+// daemon warms alone before the javac/R8/D8 warmers join.
+// Kotlin warmup alone is ~16s sandbox / far longer on a
+// phone; 15s of sole access is most of its class loading.
+const createDaemonLanguageHeadStartMs = 15000
 
 // daemonWarmerEpoch reads the warmer child's epoch snapshot
 // from its environment (see daemonStartEpochEnv).
@@ -711,22 +716,29 @@ func spawnCreateDaemonWarmers(fs *services.FileService, lgr *services.Logger, pr
 		return
 	}
 	lockPath := filepath.Join(projectDir, ".AIXFY", buildLockFileName)
-	// Stagger the warmers behind the language daemon on
-	// low-core machines: four warmup JVMs at once on 1.5-4
-	// cores starve each other and the expensive language
-	// warmup (Kotlin ~19s sandbox alone) finishes last
-	// instead of first. On 6+ cores they all start together.
-	staggerMs := 0
-	if runtime.NumCPU() < 6 {
-		staggerMs = 3000
-	}
+	// The language daemon warms ALONE first; the rest follow
+	// after a real head start on every machine, phones
+	// included (2026-12-16: parallel warmups measured Kotlin
+	// 16s alone -> 44s with javac/R8/D8 competing, and the
+	// language daemon is the one the first build phase waits
+	// on — it finished last). R8/D8 are needed minutes later
+	// in build order and javac overlaps the build itself, so
+	// delaying them costs nothing and the expensive warmup
+	// gets every core. Core count does not save a phone here:
+	// its cores are slow and the JVMs are memory-bandwidth
+	// bound, which is exactly how a 1-file Kotlin build sat
+	// at "Still working (30s elapsed)" on device.
 	for i, tool := range tools {
 		epoch := ""
 		if toolStruct, ok := daemonToolStruct(tool); ok {
 			epoch = newCompilerDaemonClient(toolStruct, fs, nil, nil, false, "", 0, "").readStopEpoch()
 		}
 		cmd := detachedWarmerCommand(tool, exe, lockPath, epoch, projectDir, os.Environ())
-		cmd.Env = append(cmd.Env, daemonStartDelayEnv+"="+strconv.Itoa(createDaemonPrewarmDelayMs+i*staggerMs))
+		delayMs := createDaemonPrewarmDelayMs
+		if i > 0 {
+			delayMs += createDaemonLanguageHeadStartMs + (i-1)*3000
+		}
+		cmd.Env = append(cmd.Env, daemonStartDelayEnv+"="+strconv.Itoa(delayMs))
 		if err := cmd.Start(); err != nil {
 			lgr.Dbg(fmt.Sprintf("%s daemon create-time warmer did not spawn (%v) — the first build compiles cold and retries", tool, err))
 			continue

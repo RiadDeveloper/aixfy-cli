@@ -526,6 +526,10 @@ public class MainActivity extends Activity {
             langButtons[i].setOnClickListener(v -> {
                 selectedLang[0] = languages[index];
                 refreshLangButtons.run();
+                // Warm the language daemon while the rest of
+                // the dialog is filled in — a new project's
+                // first build must not pay the cold compile.
+                DaemonPrewarm.warmForLanguage(this, languages[index]);
             });
         }
         refreshLangButtons.run();
@@ -614,6 +618,12 @@ public class MainActivity extends Activity {
                                 Toast.makeText(MainActivity.this,
                                         R.string.create_done, Toast.LENGTH_SHORT).show();
                                 loadProjects();
+                                // Warm the new project's daemon set
+                                // right away (also records the
+                                // language for launch prewarm).
+                                DaemonPrewarm.warmForProject(
+                                        MainActivity.this,
+                                        new File(projectsDir, name));
                             } else {
                                 Toast.makeText(MainActivity.this,
                                         getString(R.string.create_failed, code),

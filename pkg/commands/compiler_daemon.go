@@ -1613,6 +1613,13 @@ func (c *compilerDaemonClient) warmup(classpath []string, kaptClasspath string) 
 	} else {
 		conn.Close()
 	}
+	// A real build compile may have served (and marked the
+	// daemon warm) while this start waited — queueing a
+	// duplicate warmup compile behind it only steals CPU
+	// from the build's later phases (2026-12-16).
+	if c.isWarm(st) {
+		return nil
+	}
 	argsFile, err := c.tool.WarmupArgs(c, classpath, kaptClasspath)
 	if err != nil {
 		return fmt.Errorf("cannot warm up the %s daemon: %w", c.tool.Name, err)
