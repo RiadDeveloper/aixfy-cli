@@ -9744,7 +9744,7 @@ func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
 		// it changes every build, so persisting it never hits
 		// next time and only forces a full multi-MB cache
 		// rewrite on every build's exit path (2026-12-17).
-		if !bc.underBuildDir(path) {
+		if bc.fs == nil || !bc.underBuildDir(path) {
 			bc.jarScanCacheDirty = true
 		}
 	}
