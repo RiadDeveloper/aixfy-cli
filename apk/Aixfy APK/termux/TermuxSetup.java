@@ -4,7 +4,10 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.system.ErrnoException;
+import android.system.Os;
 
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
@@ -13,15 +16,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 /**
  * Sets up and describes the Termux-like Linux prefix that the Aixfy app
@@ -310,21 +310,7 @@ public final class TermuxSetup {
 
     /** Total uncompressed size of a staged bundle zip's entries. */
     private static long zipUncompressedBytes(File zipFile) throws IOException {
-        long total = 0;
-        java.util.zip.ZipFile zf = new java.util.zip.ZipFile(zipFile);
-        try {
-            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries =
-                    zf.entries();
-            while (entries.hasMoreElements()) {
-                long size = entries.nextElement().getSize();
-                if (size > 0) {
-                    total += size;
-                }
-            }
-        } finally {
-            zf.close();
-        }
-        return total;
+        return BundleExtract.totalUncompressedBytes(zipFile);
     }
 
     /** Total size of files under the given top-level entries, or 0 when absent. */
@@ -529,7 +515,7 @@ public final class TermuxSetup {
                     + " MB. Free some storage and reopen the app to retry.");
         }
         File bundleZip = new File(filesDir, "aixfy-android-bundle.zip");
-        copyAsset(ctx, BUNDLE_ASSET, bundleZip);
+        copyAsset(ctx, BUNDLE_ASSET, bundleZip, listener, "Preparing CLI bundle");
         try {
             long extractedBytes = zipUncompressedBytes(bundleZip);
             // The old tree is deleted below, freeing its size; count
@@ -569,13 +555,9 @@ public final class TermuxSetup {
             for (String entry : BUNDLE_TOOL_ENTRIES) {
                 deleteRecursively(new File(filesDir, entry));
             }
-            Map<String, Integer> modes = readZipModes(bundleZip);
-            InputStream in = new FileInputStream(bundleZip);
-            try {
-                extractZip(in, filesDir, modes);
-            } finally {
-                in.close();
-            }
+            BundleExtract.extractZip(bundleZip, filesDir, null,
+                    BundleExtract.manifestLastEntries(),
+                    "Extracting CLI bundle", progressAdapter(listener));
         } finally {
             bundleZip.delete();
         }
@@ -840,14 +822,10 @@ public final class TermuxSetup {
             // in the zip central directory, which is read separately from the
             // entries — so stage the zip as a file first.
             File bootstrapZip = new File(filesDir, "bootstrap-aarch64.zip");
-            copyAsset(ctx, BOOTSTRAP_ASSET, bootstrapZip);
-            Map<String, Integer> modes = readZipModes(bootstrapZip);
-            InputStream in = new FileInputStream(bootstrapZip);
-            try {
-                extractZip(in, staging, modes);
-            } finally {
-                in.close();
-            }
+            copyAsset(ctx, BOOTSTRAP_ASSET, bootstrapZip, listener,
+                    "Preparing Termux bootstrap");
+            BundleExtract.extractZip(bootstrapZip, staging, null, null,
+                    "Extracting Termux bootstrap", progressAdapter(listener));
             bootstrapZip.delete();
             applySymlinks(staging, listener);
 
@@ -1115,212 +1093,127 @@ public final class TermuxSetup {
     // Internals
     // ------------------------------------------------------------------
 
-    private static void extractZip(InputStream in, File dest,
-            Map<String, Integer> modes) throws IOException {
-        ZipInputStream zip = new ZipInputStream(in);
-        byte[] buf = new byte[64 * 1024];
-        ZipEntry entry;
-        while ((entry = zip.getNextEntry()) != null) {
-            File out = new File(dest, entry.getName());
-            // Never let a crafted zip escape the staging directory.
-            if (!out.getCanonicalPath().startsWith(
-                    dest.getCanonicalPath() + File.separator)) {
-                throw new IOException("Zip entry escapes staging dir: " + entry.getName());
+    /** Adapts the setup listener to the extraction core's progress. */
+    private static BundleExtract.Progress progressAdapter(
+            final ProgressListener listener) {
+        if (listener == null) {
+            return null;
+        }
+        return new BundleExtract.Progress() {
+            @Override
+            public void onProgress(String line) {
+                listener.onProgress(line);
             }
-            if (entry.isDirectory()) {
-                out.mkdirs();
-            } else {
-                File parent = out.getParentFile();
-                if (parent != null) {
-                    parent.mkdirs();
-                }
-                OutputStream os = new FileOutputStream(out);
-                try {
-                    int n;
-                    while ((n = zip.read(buf)) != -1) {
-                        os.write(buf, 0, n);
-                    }
-                } finally {
-                    os.close();
-                }
-                applyMode(out, entry.getName(), modes);
-            }
-            zip.closeEntry();
-        }
-    }
-
-    /** Restores the Unix mode for one extracted file from the zip's central directory. */
-    private static void applyMode(File out, String entryName,
-            Map<String, Integer> modes) {
-        Integer boxed = modes.get(entryName);
-        int mode = boxed != null ? boxed.intValue() : -1;
-        if (mode < 0) {
-            // No mode recorded: Termux keeps its executables under bin/
-            // and lib/apt/methods/, so that is the fallback rule.
-            if (entryName.startsWith("bin/")
-                    || entryName.startsWith("lib/apt/methods/")) {
-                out.setExecutable(true, false);
-            }
-            return;
-        }
-        if ((mode & 0100) != 0) {
-            out.setExecutable(true, false);
-        }
-        if ((mode & 0400) != 0) {
-            out.setReadable(true, false);
-        }
-        if ((mode & 0200) != 0) {
-            out.setWritable(true, false);
-        }
+        };
     }
 
     /**
-     * Reads the Unix modes (external attributes, high 16 bits) of every
-     * entry from the zip central directory. java.util.zip exposes no
-     * getter for them, so the central directory is parsed by hand:
-     * EOCD record (PK\x05\x06), then one PK\x01\x02 header per entry
-     * with the attributes at offset 38. Returns an empty map (never
-     * null) when the file is not a parseable zip, so extraction can
-     * still proceed with the fallback rule in {@link #applyMode}.
-     */
-    private static Map<String, Integer> readZipModes(File zipFile) {
-        Map<String, Integer> modes = new HashMap<>();
-        RandomAccessFile raf = null;
-        try {
-            raf = new RandomAccessFile(zipFile, "r");
-            long len = raf.length();
-            if (len < 22) {
-                return modes;
-            }
-            // Find the End Of Central Directory record in the tail.
-            long scanStart = Math.max(0, len - 65557);
-            raf.seek(scanStart);
-            byte[] tail = new byte[(int) (len - scanStart)];
-            raf.readFully(tail);
-            int eocd = -1;
-            for (int i = tail.length - 22; i >= 0; i--) {
-                if (tail[i] == 0x50 && tail[i + 1] == 0x4B
-                        && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
-                    eocd = i;
-                    break;
-                }
-            }
-            if (eocd < 0) {
-                return modes;
-            }
-            int totalEntries = u16(tail, eocd + 10);
-            long cdOffset = u32(tail, eocd + 16);
-            raf.seek(cdOffset);
-            for (int i = 0; i < totalEntries; i++) {
-                byte[] h = new byte[46];
-                raf.readFully(h);
-                if (!(h[0] == 0x50 && h[1] == 0x4B && h[2] == 0x01 && h[3] == 0x02)) {
-                    break;
-                }
-                int nameLen = u16(h, 28);
-                int extraLen = u16(h, 30);
-                int commentLen = u16(h, 32);
-                int extAttrs = (int) u32(h, 38);
-                byte[] nameBytes = new byte[nameLen];
-                raf.readFully(nameBytes);
-                raf.skipBytes(extraLen + commentLen);
-                modes.put(new String(nameBytes, StandardCharsets.UTF_8),
-                        (extAttrs >> 16) & 0xFFFF);
-            }
-        } catch (IOException ignored) {
-            // Fall through with whatever was collected (possibly empty).
-        } finally {
-            if (raf != null) {
-                try {
-                    raf.close();
-                } catch (IOException ignored) {
-                }
-            }
-        }
-        return modes;
-    }
-
-    private static int u16(byte[] b, int off) {
-        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
-    }
-
-    private static long u32(byte[] b, int off) {
-        return (b[off] & 0xFFL) | ((b[off + 1] & 0xFFL) << 8)
-                | ((b[off + 2] & 0xFFL) << 16) | ((b[off + 3] & 0xFFL) << 24);
-    }
-
-    /**
-     * Applies the bootstrap's SYMLINKS.txt. Each line is
-     * {@code <target><-<link>} (U+2190), both paths relative to the
-     * directory holding the link, e.g.
-     * {@code ../../LICENSES/GPL-2.0.txt<-./share/doc/net-tools/LICENSE}.
-     * Created with {@code ln -sfn} via /system/bin/ln so re-running
-     * overwrites instead of failing on existing links.
+     * Applies the bootstrap's SYMLINKS.txt (see BundleExtract for
+     * the format). Links are created with Os.symlink directly --
+     * the old loop spawned /system/bin/ln once per link, 1146
+     * process spawns on first run -- and only a link Os.symlink
+     * refuses falls back to ln -sfn.
      */
     private static void applySymlinks(File prefix, ProgressListener listener)
             throws IOException {
-        File symlinks = new File(prefix, "SYMLINKS.txt");
-        if (!symlinks.isFile()) {
-            return; // Older/alternate bootstrap without the file.
-        }
-        BufferedReader reader = new BufferedReader(new InputStreamReader(
-                new FileInputStream(symlinks), StandardCharsets.UTF_8));
-        int created = 0;
-        try {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.isEmpty()) {
-                    continue;
+        BundleExtract.applySymlinks(prefix, new BundleExtract.LinkCreator() {
+            @Override
+            public boolean create(String target, File link)
+                    throws IOException {
+                // ln -sfn overwrote whatever was there; Os.symlink
+                // refuses an existing path, so unlink first. Never
+                // delete a real directory tree to make room for a
+                // link: that shape means the bootstrap changed
+                // under us, and ln would fail on it too.
+                if (FileIo.isSymlink(link) || link.isFile()) {
+                    link.delete();
                 }
-                int arrow = line.indexOf('\u2190');
-                if (arrow < 0) {
-                    continue;
-                }
-                String target = line.substring(0, arrow);
-                String linkPath = line.substring(arrow + 1);
-                // Links are written "./..." -- strip the leading "./".
-                if (linkPath.startsWith("./")) {
-                    linkPath = linkPath.substring(2);
-                }
-                File link = new File(prefix, linkPath);
-                File parent = link.getParentFile();
-                if (parent != null) {
-                    parent.mkdirs();
-                }
-                List<String> cmd = new ArrayList<>();
-                cmd.add("/system/bin/ln");
-                cmd.add("-sfn");
-                cmd.add(target);
-                cmd.add(link.getAbsolutePath());
-                Process p = new ProcessBuilder(cmd).start();
                 try {
-                    int rc = p.waitFor();
-                    if (rc == 0) {
-                        created++;
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("Interrupted while creating symlinks", e);
+                    Os.symlink(target, link.getAbsolutePath());
+                    return true;
+                } catch (ErrnoException | RuntimeException e) {
+                    return createLinkWithLn(target, link);
                 }
             }
-        } finally {
-            reader.close();
-        }
-        if (listener != null) {
-            listener.onProgress("Created " + created + " symlinks from SYMLINKS.txt.");
+        }, progressAdapter(listener));
+    }
+
+    /** Fallback symlink creation via /system/bin/ln -sfn. */
+    private static boolean createLinkWithLn(String target, File link)
+            throws IOException {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("/system/bin/ln");
+        cmd.add("-sfn");
+        cmd.add(target);
+        cmd.add(link.getAbsolutePath());
+        Process p = new ProcessBuilder(cmd).start();
+        try {
+            return p.waitFor() == 0;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while creating symlinks", e);
         }
     }
 
     private static void copyAsset(Context ctx, String asset, File dest)
             throws IOException {
+        copyAsset(ctx, asset, dest, null, null);
+    }
+
+    /**
+     * Copies one asset to a file, buffered (256 KB): the bundle
+     * staging copy is ~400 MB and used to go through a 32 KB
+     * unbuffered stream. When a listener and label are given,
+     * percent/MB progress is reported as bytes land (the asset
+     * size comes from openFd, which works because package-apk
+     * stores assets uncompressed; a compressed asset simply
+     * reports MB copied without a percent).
+     */
+    private static void copyAsset(Context ctx, String asset, File dest,
+                                  ProgressListener listener, String label)
+            throws IOException {
+        long total = -1;
+        if (listener != null) {
+            try {
+                android.content.res.AssetFileDescriptor fd =
+                        ctx.getAssets().openFd(asset);
+                try {
+                    total = fd.getLength();
+                } finally {
+                    fd.close();
+                }
+            } catch (IOException | RuntimeException ignored) {
+                total = -1; // compressed asset: MB-only progress
+            }
+        }
         InputStream in = ctx.getAssets().open(asset);
         try {
-            OutputStream os = new FileOutputStream(dest);
+            OutputStream os = new BufferedOutputStream(
+                    new FileOutputStream(dest), BundleExtract.BUFFER_BYTES);
             try {
-                byte[] buf = new byte[32 * 1024];
+                byte[] buf = new byte[BundleExtract.BUFFER_BYTES];
+                long done = 0;
+                int lastPercent = -1;
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     os.write(buf, 0, n);
+                    done += n;
+                    if (listener != null && label != null) {
+                        if (total > 0) {
+                            int percent = (int) Math.min(100,
+                                    done * 100 / total);
+                            if (percent != lastPercent) {
+                                lastPercent = percent;
+                                listener.onProgress(label + ": " + percent
+                                        + "% (" + BundleExtract.mb(done)
+                                        + " / " + BundleExtract.mb(total)
+                                        + " MB)");
+                            }
+                        } else if (done % (16L * 1024 * 1024) < n) {
+                            listener.onProgress(label + ": "
+                                    + BundleExtract.mb(done) + " MB copied");
+                        }
+                    }
                 }
             } finally {
                 os.close();

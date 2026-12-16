@@ -1118,3 +1118,173 @@ public class PrewarmPlanHarness {
 		}
 	}
 }
+
+// jdkForShellHarness finds javac/java for the plain-JVM shell
+// harnesses, or skips the test when no JDK is available.
+func jdkForShellHarness(t *testing.T) (javacExe, javaExe string) {
+	t.Helper()
+	if jh := strings.TrimSpace(os.Getenv("JAVA_HOME")); jh != "" {
+		if cand := filepath.Join(jh, "bin", exeNameFor("javac")); fileExistsInTest(cand) {
+			return cand, filepath.Join(jh, "bin", exeNameFor("java"))
+		}
+	}
+	if p, err := exec.LookPath("javac"); err == nil {
+		java, _ := exec.LookPath("java")
+		if java != "" {
+			return p, java
+		}
+	}
+	t.Skip("no JDK available to compile the shell harness")
+	return "", ""
+}
+
+// writeHarnessZip writes a zip with Unix modes, for the
+// BundleExtract harnesses. entries maps name to content; modes
+// maps name to its Unix mode (default 0644, dirs end in /).
+func writeHarnessZip(t *testing.T, path string, entries map[string]string, modes map[string]os.FileMode) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zw := zip.NewWriter(f)
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	// Deterministic entry order.
+	for i := 0; i < len(names); i++ {
+		for j := i + 1; j < len(names); j++ {
+			if names[j] < names[i] {
+				names[i], names[j] = names[j], names[i]
+			}
+		}
+	}
+	for _, name := range names {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		mode := modes[name]
+		if mode == 0 {
+			mode = 0644
+		}
+		hdr.SetMode(mode)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(entries[name])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestBundleExtractFreshAndSymlinks compiles the pure-Java
+// extraction core (BundleExtract + FileIo) on a plain JVM and
+// runs it: a fresh parallel extraction lands every file with its
+// mode, empty dirs survive, progress reaches 100%, SYMLINKS.txt
+// links are created, and a zip-slip entry is refused.
+func TestBundleExtractFreshAndSymlinks(t *testing.T) {
+	javacExe, javaExe := jdkForShellHarness(t)
+	root := packageApkRepoRoot(t)
+	dir := t.TempDir()
+	bundleZip := filepath.Join(dir, "bundle.zip")
+	writeHarnessZip(t, bundleZip, map[string]string{
+		"aixfy":                              "binary-bytes",
+		"bin/tool":                           "tool-bytes",
+		"jdk/lib/server/libjvm.so":           "jvm-bytes",
+		"dir/small.txt":                      "hello",
+		"dependencies/":                      "",
+		"SYMLINKS.txt":                       "aixfy\u2190./link-aixfy\n../aixfy\u2190./dir/link2\n",
+		"aixfy-android-bundle.manifest.json": "{\"files\":{}}",
+	}, map[string]os.FileMode{"aixfy": 0755, "bin/tool": 0755})
+	slipZip := filepath.Join(dir, "slip.zip")
+	writeHarnessZip(t, slipZip, map[string]string{"../evil.txt": "x"}, nil)
+
+	harness := `package com.riaddeveloper.aixfy;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+public class BundleExtractHarness {
+    static void check(String name, boolean ok) {
+        System.out.println((ok ? "OK " : "FAIL ") + name);
+        if (!ok) System.exit(1);
+    }
+    static String read(File f) throws Exception {
+        return new String(Files.readAllBytes(f.toPath()), "UTF-8");
+    }
+    public static void main(String[] args) throws Exception {
+        File zip = new File(args[0]);
+        File dest = new File(args[1]);
+        final List<String> lines = Collections.synchronizedList(new ArrayList<String>());
+        BundleExtract.Progress progress = new BundleExtract.Progress() {
+            public void onProgress(String line) { lines.add(line); }
+        };
+        BundleExtract.extractZip(zip, dest, null,
+            BundleExtract.manifestLastEntries(), "Extracting CLI bundle", progress);
+        check("aixfy-content", "binary-bytes".equals(read(new File(dest, "aixfy"))));
+        check("aixfy-exec", new File(dest, "aixfy").canExecute());
+        check("tool-exec", new File(dest, "bin/tool").canExecute());
+        check("jvm-content", "jvm-bytes".equals(read(new File(dest, "jdk/lib/server/libjvm.so"))));
+        check("small-content", "hello".equals(read(new File(dest, "dir/small.txt"))));
+        check("empty-dir", new File(dest, "dependencies").isDirectory());
+        boolean saw100 = false;
+        for (String line : lines) { if (line.contains("100%")) saw100 = true; }
+        check("progress-100", saw100);
+        check("progress-lines", lines.size() >= 2);
+        int created = BundleExtract.applySymlinks(dest,
+            new BundleExtract.LinkCreator() {
+                public boolean create(String target, File link) throws IOException {
+                    try {
+                        Files.createSymbolicLink(link.toPath(), Paths.get(target));
+                        return true;
+                    } catch (IOException e) { return false; }
+                }
+            }, progress);
+        check("symlinks-created", created == 2);
+        check("symlink-target", "aixfy".equals(
+            Files.readSymbolicLink(new File(dest, "link-aixfy").toPath()).toString()));
+        check("symlink-resolves", "binary-bytes".equals(read(new File(dest, "dir/link2"))));
+        boolean refused = false;
+        try {
+            BundleExtract.extractZip(new File(args[2]), new File(args[1] + "-slip"),
+                null, null, "Slip", progress);
+        } catch (IOException e) {
+            refused = e.getMessage().contains("escapes");
+        }
+        check("zip-slip-refused", refused);
+        check("zip-slip-no-file", !new File(args[1] + "-evil.txt").exists()
+            && !new File(new File(args[1]).getParentFile(), "evil.txt").exists());
+    }
+}
+`
+	harnessPath := filepath.Join(dir, "BundleExtractHarness.java")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0644); err != nil {
+		t.Fatal(err)
+	}
+	classes := filepath.Join(dir, "classes")
+	if out, err := exec.Command(javacExe, "-encoding", "UTF-8", "-d", classes,
+		filepath.Join(root, "apk", "Aixfy APK", "termux", "BundleExtract.java"),
+		filepath.Join(root, "apk", "Aixfy APK", "shell", "FileIo.java"),
+		harnessPath).CombinedOutput(); err != nil {
+		t.Fatalf("javac BundleExtract: %v\n%s", err, out)
+	}
+	out, err := exec.Command(javaExe, "-cp", classes,
+		"com.riaddeveloper.aixfy.BundleExtractHarness",
+		bundleZip, filepath.Join(dir, "dest"), slipZip).CombinedOutput()
+	if err != nil {
+		t.Fatalf("BundleExtract harness: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"OK aixfy-content", "OK aixfy-exec", "OK tool-exec",
+		"OK jvm-content", "OK small-content", "OK empty-dir",
+		"OK progress-100", "OK symlinks-created", "OK symlink-target",
+		"OK symlink-resolves", "OK zip-slip-refused",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("harness output missing %q:\n%s", want, out)
+		}
+	}
+}
