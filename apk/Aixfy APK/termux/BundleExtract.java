@@ -530,6 +530,229 @@ final class BundleExtract {
                 | ((b[off + 2] & 0xFFL) << 16) | ((b[off + 3] & 0xFFL) << 24);
     }
 
+
+    // ------------------------------------------------------------------
+    // Delta bundle update
+    // ------------------------------------------------------------------
+
+    /**
+     * Parses the {@code "files"} map of a bundle manifest
+     * (aixfy-android-bundle.manifest.json: every bundle file with
+     * its SHA-256, written by scripts/release.sh). Returns an
+     * empty map for null/unparseable input -- a manifest we cannot
+     * read must degrade to a full extraction, never to a delta
+     * that trusts it.
+     */
+    static Map<String, String> parseManifestFiles(String json) {
+        Map<String, String> files = new HashMap<>();
+        if (json == null) {
+            return files;
+        }
+        int at = json.indexOf("\"files\"");
+        if (at < 0) {
+            return files;
+        }
+        int i = json.indexOf('{', at);
+        if (i < 0) {
+            return files;
+        }
+        i++;
+        while (i < json.length()) {
+            i = skipJsonSpace(json, i);
+            if (i >= json.length() || json.charAt(i) == '}') {
+                break;
+            }
+            StringBuilder key = new StringBuilder();
+            i = parseJsonString(json, i, key);
+            if (i < 0) {
+                return new HashMap<>();
+            }
+            i = skipJsonSpace(json, i);
+            if (i >= json.length() || json.charAt(i) != ':') {
+                return new HashMap<>();
+            }
+            i = skipJsonSpace(json, i + 1);
+            StringBuilder value = new StringBuilder();
+            i = parseJsonString(json, i, value);
+            if (i < 0) {
+                return new HashMap<>();
+            }
+            files.put(key.toString(), value.toString());
+            i = skipJsonSpace(json, i);
+            if (i < json.length() && json.charAt(i) == ',') {
+                i++;
+            }
+        }
+        return files;
+    }
+
+    private static int skipJsonSpace(String json, int i) {
+        while (i < json.length()) {
+            char c = json.charAt(i);
+            if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    /** Parses one JSON string at {@code i}; returns the index past it, or -1. */
+    private static int parseJsonString(String json, int i, StringBuilder out) {
+        if (i >= json.length() || json.charAt(i) != '"') {
+            return -1;
+        }
+        i++;
+        while (i < json.length()) {
+            char c = json.charAt(i++);
+            if (c == '"') {
+                return i;
+            }
+            if (c == '\\' && i < json.length()) {
+                char e = json.charAt(i++);
+                switch (e) {
+                    case 'n': out.append('\n'); break;
+                    case 'r': out.append('\r'); break;
+                    case 't': out.append('\t'); break;
+                    case 'b': out.append('\b'); break;
+                    case 'f': out.append('\f'); break;
+                    case 'u':
+                        if (i + 4 > json.length()) {
+                            return -1;
+                        }
+                        try {
+                            out.append((char) Integer.parseInt(
+                                    json.substring(i, i + 4), 16));
+                        } catch (NumberFormatException ex) {
+                            return -1;
+                        }
+                        i += 4;
+                        break;
+                    default: out.append(e); break; // \" \\ \/
+                }
+            } else {
+                out.append(c);
+            }
+        }
+        return -1;
+    }
+
+    /** What a delta update will do, computed before anything is touched. */
+    static final class DeltaPlan {
+        /** Entry names to extract (new, changed, missing, manifest). */
+        final Set<String> extract = new HashSet<>();
+        /** Installed paths the new bundle no longer carries. */
+        final List<String> delete = new ArrayList<>();
+        /** Files already on disk with the right hash and size. */
+        int unchanged;
+        /** Uncompressed bytes the delta will write. */
+        long extractBytes;
+    }
+
+    /**
+     * Compares the installed bundle manifest against the new
+     * bundle's: a file is kept only when both manifests hash it
+     * identically AND it is actually on disk at the zip entry's
+     * size (a missing or truncated file re-extracts -- the
+     * manifest is a claim, the disk is the truth). Entries the
+     * manifest does not list (the manifest itself, its .sig)
+     * always extract, manifest last. Removed files are listed
+     * for deletion, except anything under a protected top-level
+     * entry (user data: dependencies/, cache/, temp/, ...),
+     * which a delta must never touch whatever a manifest says.
+     */
+    static DeltaPlan planDelta(Map<String, String> installed,
+                               Map<String, String> next,
+                               Map<String, Long> entrySizes,
+                               File dest, Set<String> protectedTop) {
+        DeltaPlan plan = new DeltaPlan();
+        for (Map.Entry<String, Long> entry : entrySizes.entrySet()) {
+            String name = entry.getKey();
+            String nextHash = next.get(name);
+            String installedHash = installed.get(name);
+            boolean keep = nextHash != null
+                    && nextHash.equals(installedHash);
+            if (keep) {
+                File onDisk = new File(dest, name);
+                keep = onDisk.isFile()
+                        && onDisk.length() == entry.getValue().longValue();
+            }
+            if (keep) {
+                plan.unchanged++;
+            } else {
+                plan.extract.add(name);
+                plan.extractBytes += entry.getValue().longValue();
+            }
+        }
+        for (String name : installed.keySet()) {
+            if (next.containsKey(name)) {
+                continue;
+            }
+            String top = name;
+            int slash = name.indexOf('/');
+            if (slash >= 0) {
+                top = name.substring(0, slash);
+            }
+            if (protectedTop != null && protectedTop.contains(top)) {
+                continue;
+            }
+            if (name.startsWith("../") || name.contains("/../")
+                    || name.startsWith("/")) {
+                continue; // never delete outside the tree
+            }
+            plan.delete.add(name);
+        }
+        Collections.sort(plan.delete);
+        return plan;
+    }
+
+    /**
+     * Applies a delta update: deletes removed files, extracts
+     * only new/changed/missing ones, manifest last. The caller
+     * deletes the readiness marker BEFORE calling and writes it
+     * only after this returns, so a failure or kill mid-delta
+     * leaves the tree unmarked and the next launch redoes the
+     * delta against the still-installed old manifest (which this
+     * method replaces only at the very end).
+     */
+    static DeltaPlan applyDelta(File zip, File dest,
+                                Map<String, String> installed,
+                                Map<String, String> next,
+                                Set<String> protectedTop,
+                                String label, Progress progress)
+            throws IOException {
+        DeltaPlan plan = planDelta(installed, next, entrySizes(zip),
+                dest, protectedTop);
+        String destCanonical = dest.getCanonicalPath();
+        for (String name : plan.delete) {
+            checkEntryInside(destCanonical, name);
+            File gone = new File(dest, name);
+            if (FileIo.isSymlink(gone) || gone.isFile()) {
+                gone.delete();
+            }
+            pruneEmptyParents(dest, gone.getParentFile());
+        }
+        extractZip(zip, dest, plan.extract, manifestLastEntries(),
+                label, progress);
+        return plan;
+    }
+
+    /** Removes now-empty parent dirs up to (not including) dest. */
+    private static void pruneEmptyParents(File dest, File dir) {
+        String destPath = dest.getAbsolutePath();
+        while (dir != null && !dir.getAbsolutePath().equals(destPath)
+                && dir.getAbsolutePath().startsWith(destPath)) {
+            String[] children = dir.list();
+            if (children == null || children.length > 0) {
+                return;
+            }
+            if (!dir.delete()) {
+                return;
+            }
+            dir = dir.getParentFile();
+        }
+    }
+
     /** Entry names that must land last in a bundle extraction. */
     static Set<String> manifestLastEntries() {
         Set<String> last = new HashSet<>();

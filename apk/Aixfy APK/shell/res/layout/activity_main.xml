@@ -404,4 +404,19 @@
         android:tint="@color/aixfy_on_primary"
         android:visibility="gone" />
 
+
+    <!-- Setup progress banner: visible only while first-run/update
+         setup extracts, so the home screen never sits silent
+         behind a "please waiting" the user cannot see into. -->
+    <TextView
+        android:id="@+id/txt_setup_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_margin="@dimen/space_4"
+        android:background="@drawable/bg_card"
+        android:padding="@dimen/space_4"
+        android:textColor="@color/aixfy_on_surface"
+        android:visibility="gone" />
+
 </FrameLayout>

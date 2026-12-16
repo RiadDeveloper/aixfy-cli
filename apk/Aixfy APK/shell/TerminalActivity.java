@@ -416,9 +416,11 @@ public class TerminalActivity extends Activity {
         // (No line when setup finished -- or while MainActivity's
         // background setup is still running, when there is no failure
         // recorded yet and the marker is simply not there yet.)
-        // isReady, not isSetupComplete: the marker alone can lie --
-        // a current marker with a missing bundle must warn too.
-        if (!TermuxSetup.isReady(this)) {
+        // isBundleReady, not isSetupComplete: the marker alone can
+        // lie -- a current marker with a missing bundle must warn
+        // too. Bundle tier is what builds need; template/aapt2
+        // setup still running behind it is not a warning.
+        if (!TermuxSetup.isBundleReady(this)) {
             String reason = TermuxSetup.setupFailureReason(this);
             if (reason != null) {
                 terminalView.appendLine("Setup not finished: " + reason
@@ -700,16 +702,24 @@ public class TerminalActivity extends Activity {
     }
 
     private void runCliStreaming(String[] args, boolean isCopy, String[] shownArgs) {
-        // The CLI bridge ensures setup (and waits for it) before
-        // starting; say so, or a first-run build looks stuck in
-        // silence while a ~400 MB bundle extracts.
-        if (!TermuxSetup.isReady(TerminalActivity.this)) {
-            postLine("Aixfy setup is not finished yet — extracting the tools, please wait...");
+        // The CLI bridge ensures this command's setup tier (and
+        // waits for it) before starting; setup progress lines
+        // stream here, so a first-run build shows percent/MB
+        // instead of looking stuck in silence.
+        if (!TermuxSetup.isBundleReady(TerminalActivity.this)) {
+            postLine("Aixfy setup is still running — progress below, "
+                    + "the command starts as soon as the tools are ready.");
         }
         Process proc;
         try {
             proc = CliBridge.runCli(TerminalActivity.this, args, workDir,
-                    (java.util.Map<String, String>) null);
+                    (java.util.Map<String, String>) null,
+                    new TermuxSetup.ProgressListener() {
+                        @Override
+                        public void onProgress(String line) {
+                            postLine(line);
+                        }
+                    });
         } catch (IOException e) {
             postLine("Error: could not start the Aixfy CLI — " + e.getMessage());
             finishRun();

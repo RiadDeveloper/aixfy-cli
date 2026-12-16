@@ -51,7 +51,7 @@ import java.util.Set;
  *       together the five daemons hold about 1.09 GB, each
  *       idle-exits after 1800s, and TRIM_MEMORY_COMPLETE stops
  *       them all as the safety valve. Only once the install
- *       tree is ready ({@link TermuxSetup#isReady}); on a first
+ *       tree is ready ({@link TermuxSetup#isBundleReady}); on a first
  *       install MainActivity calls {@link #onSetupReady} when
  *       setup finishes instead.</li>
  *   <li>Project open (editor, a terminal opened for it, or a
@@ -931,7 +931,7 @@ final class DaemonPrewarm {
             // re-warm window still applies.
             return true;
         }
-        if (!TermuxSetup.isReady(ctx)) {
+        if (!TermuxSetup.isBundleReady(ctx)) {
             // Install tree not ready yet (first install still
             // extracting, or setup failed). MainActivity re-triggers
             // on setup success; a build before that self-heals the
@@ -960,7 +960,7 @@ final class DaemonPrewarm {
         if (ctx == null) {
             return;
         }
-        if (!TermuxSetup.isReady(ctx)) {
+        if (!TermuxSetup.isBundleReady(ctx)) {
             // No ready install tree means no daemon was ever
             // started from it — and running the CLI now would make
             // CliBridge extract the whole bundle on the trim path
@@ -1010,10 +1010,10 @@ final class DaemonPrewarm {
      * from the new tree will ever use it, and it idle-exits.
      *
      * <p>Deliberately NOT the queued stop path: that path checks
-     * {@link TermuxSetup#isReady} (false exactly when the bundle
+     * {@link TermuxSetup#isBundleReady} (false exactly when the bundle
      * is stale) and runs the CLI through CliBridge, whose
-     * ensureBundleReady would wait on the setup lock this call
-     * already holds. The CLI binary itself lives in
+     * ensureBundleReady would wait for the bundle tier this very
+     * setup run is replacing (or try to run setup itself). The CLI binary itself lives in
      * nativeLibraryDir (always the new one); only the tool tree
      * is old, and {@code <tool>-daemon stop} needs just the
      * daemon state file under temp/.</p>

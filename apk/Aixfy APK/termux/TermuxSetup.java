@@ -21,7 +21,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Sets up and describes the Termux-like Linux prefix that the Aixfy app
@@ -124,6 +126,17 @@ public final class TermuxSetup {
     /** Native-library name of the aapt2 binary shipped in the APK. */
     private static final String AAPT2_LIB_NAME = "libaapt2.so";
     private static final String BUNDLE_VERSION_FILE = ".bundle-version";
+    /** Per-file SHA-256 manifest inside the bundle zip (delta updates). */
+    private static final String BUNDLE_MANIFEST_FILE =
+            "aixfy-android-bundle.manifest.json";
+    /**
+     * Top-level entries a delta update must never delete, whatever
+     * a manifest says: user data plus the other setup payloads.
+     */
+    private static final Set<String> PROTECTED_TOP_ENTRIES =
+            new HashSet<>(java.util.Arrays.asList(
+                    "dependencies", "cache", "temp", "usr",
+                    "apk-template", "termux-setup"));
 
     /**
      * Setup completion marker, under {@code <filesDir>/termux-setup/}:
@@ -210,6 +223,36 @@ public final class TermuxSetup {
     public static boolean isReady(Context ctx) {
         return isSetupComplete(ctx) && isBundleCurrent(ctx)
                 && isBundleComplete(ctx.getFilesDir());
+    }
+
+    /**
+     * Tiered readiness, bundle tier: the CLI bundle is current and
+     * complete AND the prefix libraries the bundled JDK links
+     * against are present. Create/build/check/sync need only this
+     * tier -- they must not wait for the template or aapt2 libs
+     * (only the apk command needs those, see ensureFullReady).
+     * On an update the prefix is already installed, so this tier
+     * is ready the moment the bundle delta lands.
+     */
+    public static boolean isBundleReady(Context ctx) {
+        return isBundleCurrent(ctx)
+                && isBundleComplete(ctx.getFilesDir())
+                && isPrefixLibsPresent(ctx);
+    }
+
+    /** The prefix libs the JDK needs at load time (see env()). */
+    private static boolean isPrefixLibsPresent(Context ctx) {
+        File lib = new File(prefixDir(ctx), "lib");
+        return new File(lib, "libc++_shared.so").isFile()
+                && new File(lib, "libz.so.1").exists();
+    }
+
+    /** True when the installed bootstrap matches this APK. */
+    private static boolean isBootstrapCurrent(Context ctx) {
+        String expected = expectedMarker(ctx, BundleIdentity.KEY_BOOTSTRAP);
+        File marker = new File(setupDir(ctx), BOOTSTRAP_MARKER_FILE);
+        String saved = marker.isFile() ? readSmallFile(marker) : null;
+        return !BundleIdentity.needsExtract(saved, expected, isInstalled(ctx));
     }
 
     /** True when the extracted bundle's marker matches this APK. */
@@ -351,6 +394,57 @@ public final class TermuxSetup {
         void onProgress(String line);
     }
 
+    /**
+     * Listeners registered by whoever is currently WAITING for
+     * setup (a create dialog, the terminal, the home banner) so
+     * progress reaches them even when another thread is the one
+     * running setup. Without this, a command that blocks on the
+     * setup lock waits in silence -- the blank "please waiting"
+     * the user kept hitting.
+     */
+    private static final List<ProgressListener> progressListeners =
+            new ArrayList<>();
+
+    public static void addProgressListener(ProgressListener listener) {
+        if (listener == null) {
+            return;
+        }
+        synchronized (progressListeners) {
+            progressListeners.add(listener);
+        }
+    }
+
+    public static void removeProgressListener(ProgressListener listener) {
+        synchronized (progressListeners) {
+            progressListeners.remove(listener);
+        }
+    }
+
+    /** Emits one progress line to the runner's listener and all waiters. */
+    private static void emitProgress(ProgressListener listener, String line) {
+        List<ProgressListener> targets;
+        synchronized (progressListeners) {
+            targets = new ArrayList<>(progressListeners);
+        }
+        boolean runnerIncluded = false;
+        for (ProgressListener target : targets) {
+            if (target == listener) {
+                runnerIncluded = true;
+            }
+            try {
+                target.onProgress(line);
+            } catch (RuntimeException ignored) {
+                // A broken listener must never break setup.
+            }
+        }
+        if (listener != null && !runnerIncluded) {
+            try {
+                listener.onProgress(line);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
     /** The Termux prefix: {@code <filesDir>/usr}. */
     public static File prefixDir(Context ctx) {
         return new File(ctx.getFilesDir(), "usr");
@@ -410,7 +504,7 @@ public final class TermuxSetup {
             return; // already the current template
         }
         if (listener != null) {
-            listener.onProgress("Extracting app template...");
+            emitProgress(listener, "Extracting app template...");
         }
         File staging = new File(ctx.getFilesDir(), "apk-template-staging");
         File old = new File(ctx.getFilesDir(), "apk-template-old");
@@ -448,9 +542,15 @@ public final class TermuxSetup {
      * with missing files re-extracts instead of trusting the
      * marker, and a bundle extracted from a previous replace
      * release (same versionCode, different content) re-extracts
-     * because its marker names the old hash. On an update the
-     * pure tool entries are deleted first and the bundle is
-     * re-extracted; {@code dependencies/}, {@code cache/} and
+     * because its marker names the old hash. On an update with a
+     * complete tree and readable manifests the update is a DELTA:
+     * the installed bundle manifest is compared with the new
+     * bundle's and only new/changed files extract (removed files
+     * delete, unchanged files are not touched -- see
+     * BundleExtract.applyDelta). A first install, missing files
+     * or an unreadable manifest extracts fully: the pure tool
+     * entries are deleted first and the bundle is re-extracted.
+     * {@code dependencies/}, {@code cache/} and
      * {@code temp/} are user data after first use and are NEVER
      * deleted here. The markers are deleted BEFORE the old tree
      * is touched and the new marker is written LAST, so a
@@ -463,11 +563,11 @@ public final class TermuxSetup {
      * before: the old tree was deleted first, so a disk-full or
      * interrupted run destroyed a working JDK and left nothing.
      * The zip is therefore staged first and the free space is
-     * checked against the staged zip plus the extracted tree
-     * (minus the old tree, which is about to be deleted) BEFORE
-     * anything is deleted -- a doomed extraction now fails with
-     * the old tree still intact and a message naming the
-     * megabytes needed.
+     * checked BEFORE anything is deleted: the staged zip's own
+     * size up front, then exactly what will land (delta bytes,
+     * or the extracted tree minus the refundable old tree) --
+     * a doomed extraction fails with the old tree still intact
+     * and a message naming the megabytes needed.
      */
     public static void installCliBundle(Context ctx, ProgressListener listener)
             throws IOException {
@@ -482,11 +582,11 @@ public final class TermuxSetup {
         if (saved != null && expected != null
                 && saved.trim().equals(expected) && !complete
                 && listener != null) {
-            listener.onProgress("Bundle marker is current but files "
+            emitProgress(listener, "Bundle marker is current but files "
                     + "are missing — re-extracting the CLI bundle...");
         }
         if (listener != null) {
-            listener.onProgress("Extracting CLI bundle...");
+            emitProgress(listener, "Extracting CLI bundle...");
         }
         // The asset stream can only be read once, but the Unix modes
         // live in the zip central directory, which is read separately
@@ -494,22 +594,25 @@ public final class TermuxSetup {
         // pattern as the bootstrap path in setupIfNeeded). Staging
         // happens BEFORE the old tree is touched, so a failure here
         // (or in the space check below) leaves a working tree alone.
-        // The bundle zip lives inside the APK, so the APK itself is
-        // an upper bound on its size: refuse early with a clear
-        // message instead of dying mid-copy with a bare I/O error.
-        long apkBytes = 0;
-        try {
-            String apkPath = ctx.getApplicationInfo().sourceDir;
-            if (apkPath != null) {
-                apkBytes = new File(apkPath).length();
+        // The pre-copy gate demands the staged zip's own size plus
+        // margin -- not the whole APK: on a delta update the staged
+        // zip is nearly all the space setup needs, and demanding
+        // apkBytes refused updates that would have fitted.
+        long stagingBytes = assetSize(ctx, BUNDLE_ASSET);
+        if (stagingBytes <= 0) {
+            try {
+                String apkPath = ctx.getApplicationInfo().sourceDir;
+                if (apkPath != null) {
+                    stagingBytes = new File(apkPath).length();
+                }
+            } catch (RuntimeException ignored) {
+                // Unknown size: the precise check after staging applies.
             }
-        } catch (RuntimeException ignored) {
-            // Unknown size: the precise check after staging still applies.
         }
-        if (apkBytes > 0 && filesDir.getUsableSpace()
-                < apkBytes + SETUP_FREE_SPACE_MARGIN_BYTES) {
+        if (stagingBytes > 0 && filesDir.getUsableSpace()
+                < stagingBytes + SETUP_FREE_SPACE_MARGIN_BYTES) {
             throw new IOException("Not enough free storage to extract "
-                    + "the CLI bundle: need about " + mb(apkBytes
+                    + "the CLI bundle: need about " + mb(stagingBytes
                     + SETUP_FREE_SPACE_MARGIN_BYTES)
                     + " MB free, have about " + mb(filesDir.getUsableSpace())
                     + " MB. Free some storage and reopen the app to retry.");
@@ -517,13 +620,54 @@ public final class TermuxSetup {
         File bundleZip = new File(filesDir, "aixfy-android-bundle.zip");
         copyAsset(ctx, BUNDLE_ASSET, bundleZip, listener, "Preparing CLI bundle");
         try {
-            long extractedBytes = zipUncompressedBytes(bundleZip);
-            // The old tree is deleted below, freeing its size; count
-            // it as space we will have, not space we need.
-            long refundable = sizeOfEntries(filesDir, BUNDLE_TOOL_ENTRIES);
-            long need = bundleZip.length() + extractedBytes
-                    + SETUP_FREE_SPACE_MARGIN_BYTES;
-            long have = filesDir.getUsableSpace() + refundable;
+            // Delta or full? When a complete tree and both manifests
+            // (installed + the new bundle's, read from the staged
+            // zip) are readable, only new/changed files extract and
+            // removed files delete -- the JDK/Gradle/compiler jars
+            // that dominate the bundle usually do not change between
+            // releases, so an update writes a fraction of the tree
+            // instead of all ~573 MB. Anything unreadable (first
+            // install, missing files, corrupt manifest) falls back
+            // to the full extraction below.
+            Map<String, String> installedManifest = null;
+            Map<String, String> nextManifest = null;
+            if (complete) {
+                File installedFile = new File(filesDir, BUNDLE_MANIFEST_FILE);
+                if (installedFile.isFile()) {
+                    installedManifest = BundleExtract.parseManifestFiles(
+                            readWholeFile(installedFile));
+                }
+                nextManifest = BundleExtract.parseManifestFiles(
+                        BundleExtract.readEntryText(bundleZip,
+                                BUNDLE_MANIFEST_FILE));
+                if (installedManifest == null || installedManifest.isEmpty()
+                        || nextManifest == null || nextManifest.isEmpty()) {
+                    installedManifest = null;
+                    nextManifest = null;
+                }
+            }
+            boolean delta = installedManifest != null;
+            BundleExtract.DeltaPlan plan = null;
+            long need;
+            long have = filesDir.getUsableSpace();
+            if (delta) {
+                plan = BundleExtract.planDelta(installedManifest,
+                        nextManifest, BundleExtract.entrySizes(bundleZip),
+                        filesDir, PROTECTED_TOP_ENTRIES);
+                // Only the changed bytes land; the staged zip is
+                // already written (counted in usable space) and the
+                // unchanged tree stays, so neither is demanded again.
+                need = plan.extractBytes + SETUP_FREE_SPACE_MARGIN_BYTES;
+            } else {
+                long extractedBytes = zipUncompressedBytes(bundleZip);
+                // The old tree is deleted below, freeing its size;
+                // count it as space we will have, not space we need.
+                // The staged zip is already on disk, so it is not
+                // demanded a second time either.
+                long refundable = sizeOfEntries(filesDir, BUNDLE_TOOL_ENTRIES);
+                need = extractedBytes + SETUP_FREE_SPACE_MARGIN_BYTES;
+                have += refundable;
+            }
             if (have < need) {
                 throw new IOException("Not enough free storage to extract "
                         + "the CLI bundle: need about " + mb(need)
@@ -544,20 +688,34 @@ public final class TermuxSetup {
             // new marker lands, nothing may read this tree as
             // ready, however the extraction ends (kill, power,
             // I/O error). The setup marker goes too -- setup as a
-            // whole is not complete for this content yet.
+            // whole is not complete for this content yet. A failed
+            // delta therefore retries next launch, against the old
+            // installed manifest (replaced only at the very end).
             marker.delete();
             new File(setupDir(ctx), SETUP_MARKER_FILE).delete();
-            // Re-extracting over an old tree would leave stale files behind
-            // (entries removed from a newer bundle), so the pure tool
-            // entries go first. User data -- dependencies/, cache/, temp/
-            // -- is never touched; on a first install these deletes are
-            // no-ops because the entries do not exist yet.
-            for (String entry : BUNDLE_TOOL_ENTRIES) {
-                deleteRecursively(new File(filesDir, entry));
+            if (delta) {
+                emitProgress(listener, "Updating CLI bundle: "
+                        + plan.extract.size() + " files changed, "
+                        + plan.unchanged + " unchanged ("
+                        + mb(plan.extractBytes) + " MB to write)...");
+                BundleExtract.applyDelta(bundleZip, filesDir,
+                        installedManifest, nextManifest,
+                        PROTECTED_TOP_ENTRIES,
+                        "Updating CLI bundle", progressAdapter(listener));
+            } else {
+                // Re-extracting over an old tree would leave stale
+                // files behind (entries removed from a newer
+                // bundle), so the pure tool entries go first. User
+                // data -- dependencies/, cache/, temp/ -- is never
+                // touched; on a first install these deletes are
+                // no-ops because the entries do not exist yet.
+                for (String entry : BUNDLE_TOOL_ENTRIES) {
+                    deleteRecursively(new File(filesDir, entry));
+                }
+                BundleExtract.extractZip(bundleZip, filesDir, null,
+                        BundleExtract.manifestLastEntries(),
+                        "Extracting CLI bundle", progressAdapter(listener));
             }
-            BundleExtract.extractZip(bundleZip, filesDir, null,
-                    BundleExtract.manifestLastEntries(),
-                    "Extracting CLI bundle", progressAdapter(listener));
         } finally {
             bundleZip.delete();
         }
@@ -609,6 +767,46 @@ public final class TermuxSetup {
             return info.versionCode;
         } catch (PackageManager.NameNotFoundException ignored) {
             return 0; // unknown: always re-extract
+        }
+    }
+
+    /**
+     * Size of an asset in bytes, or -1 when unknown. openFd works
+     * because package-apk stores assets uncompressed; a compressed
+     * asset throws and the caller falls back.
+     */
+    private static long assetSize(Context ctx, String asset) {
+        try {
+            android.content.res.AssetFileDescriptor fd =
+                    ctx.getAssets().openFd(asset);
+            try {
+                return fd.getLength();
+            } finally {
+                fd.close();
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return -1;
+        }
+    }
+
+    /** Whole file as UTF-8 text, or null when unreadable. */
+    private static String readWholeFile(File f) {
+        try {
+            InputStream in = new FileInputStream(f);
+            try {
+                java.io.ByteArrayOutputStream out =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[BundleExtract.BUFFER_BYTES];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            } finally {
+                in.close();
+            }
+        } catch (IOException ignored) {
+            return null;
         }
     }
 
@@ -732,26 +930,111 @@ public final class TermuxSetup {
         return new File(new File(prefixDir(ctx), "lib"), AAPT2_LIBS_DIR_NAME);
     }
 
+    // ------------------------------------------------------------------
+    // Tiered readiness: who waits for what
+    // ------------------------------------------------------------------
+
     /**
-     * Ensures the CLI bundle is usable before any CLI command runs.
-     * Returns immediately when setup already completed for this
-     * version AND the bundle files are on disk; otherwise runs the
-     * full setup now, on the caller's (background) thread. This is
-     * the self-heal for a missing JDK: a build used to fail with
-     * "no bundled OpenJDK found" while setup had silently failed
-     * or was still running, and the only cure was reopening the
-     * app. Now the next command fixes the bundle itself instead.
-     * Synchronized with {@link #setupIfNeeded}: when MainActivity's
-     * background setup is still extracting, a CLI call waits for
-     * it instead of racing it (and re-checks the markers after,
-     * so it returns fast when the other thread finished).
+     * Setup run state, guarded by STATE_LOCK. The setup runner
+     * holds the class lock (setupIfNeeded is synchronized) for the
+     * whole run; waiters must NOT queue on that lock -- a create
+     * or build only needs the bundle tier and unblocks the moment
+     * that tier is ready, while template/aapt2 setup continues
+     * behind it. Waiters sleep on STATE_LOCK and re-check their
+     * tier on every stage publish (plus a short poll backstop).
      */
-    public static synchronized void ensureBundleReady(Context ctx,
+    private static final Object STATE_LOCK = new Object();
+    /** Serialises setup runs; tier waiters never touch this lock. */
+    private static final Object SETUP_RUN_LOCK = new Object();
+    private static boolean setupRunning;
+    private static int setupGeneration;
+    private static String lastSetupFailure;
+
+    /** Wakes tier waiters so they can re-check readiness. */
+    private static void publishSetupState() {
+        synchronized (STATE_LOCK) {
+            STATE_LOCK.notifyAll();
+        }
+    }
+
+    /** True while a setup run is in flight on some thread. */
+    public static boolean isSetupRunning() {
+        synchronized (STATE_LOCK) {
+            return setupRunning;
+        }
+    }
+
+    /**
+     * Ensures the bundle tier (see isBundleReady) before a CLI
+     * command runs: create/build/check/sync and friends wait only
+     * for the bundle + prefix libs, never for the template or
+     * aapt2 libs. Returns immediately when the tier is ready;
+     * waits (with progress lines to {@code listener}) while
+     * another thread's setup is running; runs setup itself when
+     * nobody is -- the self-heal for a missing JDK, so the next
+     * command fixes the bundle instead of failing until reopen.
+     */
+    public static void ensureBundleReady(Context ctx,
             ProgressListener listener) throws IOException {
-        if (isReady(ctx)) {
+        ensureReady(ctx, listener, false);
+    }
+
+    /**
+     * Ensures FULL setup (bundle, bootstrap, template, aapt2 libs)
+     * before a command that needs it -- the apk command, which
+     * loads aapt2's library closure from the prefix.
+     */
+    public static void ensureFullReady(Context ctx,
+            ProgressListener listener) throws IOException {
+        ensureReady(ctx, listener, true);
+    }
+
+    private static void ensureReady(Context ctx, ProgressListener listener,
+                                    boolean full) throws IOException {
+        if (full ? isReady(ctx) : isBundleReady(ctx)) {
             return;
         }
-        setupIfNeeded(ctx, listener);
+        addProgressListener(listener);
+        try {
+            int seenGeneration;
+            synchronized (STATE_LOCK) {
+                seenGeneration = setupGeneration;
+            }
+            while (true) {
+                if (full ? isReady(ctx) : isBundleReady(ctx)) {
+                    return;
+                }
+                synchronized (STATE_LOCK) {
+                    if (setupGeneration != seenGeneration
+                            && lastSetupFailure != null) {
+                        // The run we waited on failed: report it
+                        // instead of immediately re-running the
+                        // whole extraction behind the same command.
+                        // The next command (or launch) retries.
+                        throw new IOException(lastSetupFailure);
+                    }
+                    if (!setupRunning) {
+                        break; // nobody is setting up: do it ourselves
+                    }
+                    try {
+                        STATE_LOCK.wait(500);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(
+                                "Interrupted while waiting for setup", e);
+                    }
+                }
+            }
+            setupIfNeeded(ctx, listener);
+            if (full ? isReady(ctx) : isBundleReady(ctx)) {
+                return;
+            }
+            String reason = setupFailureReason(ctx);
+            throw new IOException(reason != null ? reason
+                    : "setup did not finish");
+        } finally {
+            removeProgressListener(listener);
+        }
     }
 
     /**
@@ -766,16 +1049,16 @@ public final class TermuxSetup {
      * and the failure was never retried or shown), and it must
      * not be again.
      *
-     * <p>Install steps: extract the bootstrap zip to a staging directory
-     * next to the prefix, restore the Unix modes from the zip entries,
-     * apply SYMLINKS.txt, then move the staging directory into place
-     * (old prefix, if any, is moved aside first and deleted after the
-     * move succeeds). Then the no-exec steps, in plain Java: make
-     * the prefix tmp/home dirs, copy aapt2's library closure into
-     * {@code <filesDir>/usr/lib/aapt2}, and write the marker. The
-     * template and CLI bundle are in place first (they carry the
-     * bundled JDK the jvm-runner loads), and only once the prefix
-     * exists.
+     * <p>Install steps, in readiness order (setupStages): the CLI
+     * bundle first, then the bootstrap zip extracted to a staging
+     * directory next to the prefix (modes restored, SYMLINKS.txt
+     * applied, staging moved into place, old prefix moved aside
+     * first and deleted after the move succeeds), then the
+     * template, then the no-exec steps in plain Java: prefix
+     * tmp/home dirs, aapt2's library closure into
+     * {@code <filesDir>/usr/lib/aapt2}, and the marker. Commands
+     * wait only for their tier (ensureBundleReady /
+     * ensureFullReady), with progress lines while they wait.
      *
      * <p>What used to happen here -- running first-run.sh with the
      * prefix bash to apt-install clang/cmake/gradle/git/aapt2/
@@ -786,18 +1069,63 @@ public final class TermuxSetup {
      * copied here; the other tools cannot be installed on the phone
      * at all (known limitation, see the class doc).
      */
-    public static synchronized void setupIfNeeded(Context ctx, ProgressListener listener)
+    public static void setupIfNeeded(Context ctx, ProgressListener listener)
             throws IOException {
-        // The template is identity-marked, so this is a no-op
-        // unless the template content changed.
-        installTemplate(ctx, listener);
-        // The CLI bundle must be in place before setup finishes
-        // (it carries the bundled JDK the jvm-runner loads).
-        installCliBundle(ctx, listener);
-        if (isSetupComplete(ctx)) {
-            if (listener != null) {
-                listener.onProgress("Termux setup complete.");
+        synchronized (SETUP_RUN_LOCK) {
+            setupIfNeededLocked(ctx, listener);
+        }
+    }
+
+    private static void setupIfNeededLocked(Context ctx,
+            ProgressListener listener) throws IOException {
+        synchronized (STATE_LOCK) {
+            setupRunning = true;
+        }
+        publishSetupState();
+        try {
+            setupStages(ctx, listener);
+            synchronized (STATE_LOCK) {
+                lastSetupFailure = null;
             }
+        } catch (IOException e) {
+            recordSetupFailure(ctx, e.getMessage());
+            synchronized (STATE_LOCK) {
+                lastSetupFailure = e.getMessage();
+            }
+            throw e;
+        } finally {
+            synchronized (STATE_LOCK) {
+                setupRunning = false;
+                setupGeneration++;
+            }
+            publishSetupState();
+        }
+    }
+
+    /**
+     * The setup stages, in readiness order: CLI bundle first
+     * (create/build unblock here), then the bootstrap prefix
+     * (the JDK's libraries), then the template and aapt2 libs
+     * (only the apk command waits for those). Synchronized so
+     * exactly one thread ever extracts; tier waiters sleep on
+     * STATE_LOCK instead of queueing behind this lock.
+     */
+    private static synchronized void setupStages(Context ctx,
+            ProgressListener listener) throws IOException {
+        // The CLI bundle first: it carries the bundled JDK and the
+        // whole tool tree, and every command tier needs it.
+        installCliBundle(ctx, listener);
+        publishSetupState();
+        if (isBundleReady(ctx) && isBootstrapCurrent(ctx)) {
+            // Warm the compiler daemons the moment the bundle tier
+            // is ready, not after template/aapt2 setup finishes.
+            // Only when the prefix will not be swapped under them:
+            // a bootstrap replacement below re-triggers prewarm
+            // once the new prefix is in place.
+            DaemonPrewarm.onSetupReady(ctx);
+        }
+        if (isSetupComplete(ctx)) {
+            emitProgress(listener, "Termux setup complete.");
             return;
         }
 
@@ -816,7 +1144,7 @@ public final class TermuxSetup {
             deleteRecursively(oldPrefix);
 
             if (listener != null) {
-                listener.onProgress("Extracting Termux bootstrap " + BOOTSTRAP_VERSION + "...");
+                emitProgress(listener, "Extracting Termux bootstrap " + BOOTSTRAP_VERSION + "...");
             }
             // The asset stream can only be read once, but the Unix modes live
             // in the zip central directory, which is read separately from the
@@ -887,10 +1215,18 @@ public final class TermuxSetup {
             // Prefix is there but setup never finished (or the app
             // was updated since it did): retry it instead of
             // silently assuming the tools are installed.
-            listener.onProgress("Termux prefix installed but setup "
+            emitProgress(listener, "Termux prefix installed but setup "
                     + "never finished — retrying it...");
         }
 
+        publishSetupState();
+        if (isBundleReady(ctx)) {
+            DaemonPrewarm.onSetupReady(ctx);
+        }
+        // The template is identity-marked, so this is a no-op
+        // unless the template content changed. It runs late: only
+        // package-apk needs it, nothing else waits for it.
+        installTemplate(ctx, listener);
         runNoExecSetup(ctx, listener);
     }
 
@@ -930,7 +1266,7 @@ public final class TermuxSetup {
         }
         clearSetupFailure(ctx);
         if (listener != null) {
-            listener.onProgress("Termux setup complete.");
+            emitProgress(listener, "Termux setup complete.");
         }
     }
 
@@ -959,7 +1295,7 @@ public final class TermuxSetup {
             return; // already the current closure
         }
         if (listener != null) {
-            listener.onProgress("Installing aapt2 libraries...");
+            emitProgress(listener, "Installing aapt2 libraries...");
         }
         String[] names = ctx.getAssets().list(AAPT2_LIBS_ASSET_PREFIX);
         if (names == null || names.length == 0) {
@@ -1102,7 +1438,7 @@ public final class TermuxSetup {
         return new BundleExtract.Progress() {
             @Override
             public void onProgress(String line) {
-                listener.onProgress(line);
+                emitProgress(listener, line);
             }
         };
     }
@@ -1172,20 +1508,7 @@ public final class TermuxSetup {
     private static void copyAsset(Context ctx, String asset, File dest,
                                   ProgressListener listener, String label)
             throws IOException {
-        long total = -1;
-        if (listener != null) {
-            try {
-                android.content.res.AssetFileDescriptor fd =
-                        ctx.getAssets().openFd(asset);
-                try {
-                    total = fd.getLength();
-                } finally {
-                    fd.close();
-                }
-            } catch (IOException | RuntimeException ignored) {
-                total = -1; // compressed asset: MB-only progress
-            }
-        }
+        long total = listener != null ? assetSize(ctx, asset) : -1;
         InputStream in = ctx.getAssets().open(asset);
         try {
             OutputStream os = new BufferedOutputStream(
@@ -1204,13 +1527,13 @@ public final class TermuxSetup {
                                     done * 100 / total);
                             if (percent != lastPercent) {
                                 lastPercent = percent;
-                                listener.onProgress(label + ": " + percent
+                                emitProgress(listener, label + ": " + percent
                                         + "% (" + BundleExtract.mb(done)
                                         + " / " + BundleExtract.mb(total)
                                         + " MB)");
                             }
                         } else if (done % (16L * 1024 * 1024) < n) {
-                            listener.onProgress(label + ": "
+                            emitProgress(listener, label + ": "
                                     + BundleExtract.mb(done) + " MB copied");
                         }
                     }

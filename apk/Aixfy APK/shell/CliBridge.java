@@ -369,6 +369,31 @@ public final class CliBridge {
      */
     public static Process runCli(Context ctx, String[] args, File workDir,
                                  Map<String, String> extraEnv) throws IOException {
+        return runCli(ctx, args, workDir, extraEnv, null);
+    }
+
+    /**
+     * True when a command needs FULL setup (template + aapt2 libs
+     * on top of the bundle): the apk command loads aapt2's library
+     * closure from the prefix. Everything else -- create, build,
+     * check, sync, daemon starts -- runs on the bundle tier and
+     * must not wait for template/aapt2 setup.
+     */
+    static boolean needsFullSetup(String[] args) {
+        String command = commandWord(args);
+        return "apk".equals(command) || "package-apk".equals(command);
+    }
+
+    /**
+     * As {@link #runCli(Context, String[], File, Map)}, with setup
+     * progress reported to {@code setupProgress} while this call
+     * waits for its readiness tier -- a first-run create/build
+     * shows percent/MB lines instead of a blank wait.
+     */
+    public static Process runCli(Context ctx, String[] args, File workDir,
+                                 Map<String, String> extraEnv,
+                                 TermuxSetup.ProgressListener setupProgress)
+            throws IOException {
         File binary = cliBinary(ctx);
         if (binary == null || !binary.canExecute()) {
             throw new IOException("Aixfy CLI binary not found in the app "
@@ -377,14 +402,20 @@ public final class CliBridge {
 
         // Self-heal before starting: a missing or half-extracted CLI
         // bundle used to fail every build with "no bundled OpenJDK
-        // found" until the user reopened the app. Ensure the bundle
-        // is in place first; when MainActivity's background setup is
-        // still extracting, this waits for it (same lock) instead of
-        // racing it. Runs on the caller's background thread -- never
-        // the UI thread: the terminal uses an executor, and the
-        // listener form below spawns its own thread.
+        // found" until the user reopened the app. Ensure this
+        // command's readiness tier is in place first; when
+        // MainActivity's background setup is still extracting, this
+        // waits for that tier (progress lines to setupProgress)
+        // instead of racing it or waiting for all of setup. Runs on
+        // the caller's background thread -- never the UI thread:
+        // the terminal uses an executor, and the listener form
+        // below spawns its own thread.
         try {
-            TermuxSetup.ensureBundleReady(ctx, null);
+            if (needsFullSetup(args)) {
+                TermuxSetup.ensureFullReady(ctx, setupProgress);
+            } else {
+                TermuxSetup.ensureBundleReady(ctx, setupProgress);
+            }
         } catch (IOException e) {
             throw new IOException("Aixfy setup has not finished: " + e.getMessage()
                     + " Wait for setup to finish, or free some storage and reopen the app.", e);
@@ -491,7 +522,15 @@ public final class CliBridge {
             public void run() {
                 Process proc;
                 try {
-                    proc = runCli(ctx, args, workDir, (Map<String, String>) null);
+                    proc = runCli(ctx, args, workDir, (Map<String, String>) null,
+                            new TermuxSetup.ProgressListener() {
+                                @Override
+                                public void onProgress(String line) {
+                                    if (listener != null) {
+                                        listener.onOutput(line);
+                                    }
+                                }
+                            });
                 } catch (IOException e) {
                     if (listener != null) {
                         listener.onOutput("Error: could not start the Aixfy CLI — "

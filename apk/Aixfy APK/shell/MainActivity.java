@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
     private View emptyView;
     private TextView folderPathView;
     private TextView projectCountView;
+    private TextView setupStatusView;
     private EditText searchInput;
     private String themeAtCreate;
 
@@ -100,6 +101,7 @@ public class MainActivity extends Activity {
         folderPathView = findViewById(R.id.txt_folder_path);
 
         projectCountView = findViewById(R.id.txt_project_count);
+        setupStatusView = findViewById(R.id.txt_setup_status);
         searchInput = findViewById(R.id.edt_search);
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -161,8 +163,23 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             LoopbackProxy.startAndPublish(MainActivity.this);
             try {
-                TermuxSetup.setupIfNeeded(MainActivity.this,
-                        line -> Log.i("MainActivity", "termux: " + line));
+                TermuxSetup.setupIfNeeded(MainActivity.this, line -> {
+                    Log.i("MainActivity", "termux: " + line);
+                    // Home banner: real setup progress on screen,
+                    // not logcat only. Hidden again on completion
+                    // (and on failure, where the Toast takes over).
+                    runOnUiThread(() -> {
+                        if (setupStatusView == null) {
+                            return;
+                        }
+                        if ("Termux setup complete.".equals(line)) {
+                            setupStatusView.setVisibility(View.GONE);
+                        } else {
+                            setupStatusView.setText(line);
+                            setupStatusView.setVisibility(View.VISIBLE);
+                        }
+                    });
+                });
                 // Install tree ready: warm the compiler daemons in
                 // the background (first install / update path; on a
                 // normal launch the foreground trigger in
@@ -176,8 +193,14 @@ public class MainActivity extends Activity {
                 }
                 final String message = "Aixfy setup failed: " + reason
                         + " It will retry when you reopen the app.";
-                runOnUiThread(() -> Toast.makeText(MainActivity.this,
-                        message, Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (setupStatusView != null) {
+                        setupStatusView.setText(message);
+                        setupStatusView.setVisibility(View.VISIBLE);
+                    }
+                    Toast.makeText(MainActivity.this,
+                            message, Toast.LENGTH_LONG).show();
+                });
             }
         }, "aixfy-setup").start();
 
@@ -585,7 +608,12 @@ public class MainActivity extends Activity {
     private void runCreate(String name, String pkg, String author, String lang) {
         AlertDialog progress = new AlertDialog.Builder(this)
                 .setTitle(R.string.create_running)
-                .setMessage("")
+                // Never a blank wait: setup progress lines stream
+                // into this message (via CliBridge) while the
+                // bundle extracts, then the CLI output follows.
+                .setMessage(TermuxSetup.isBundleReady(this)
+                        ? "Creating project..."
+                        : "Preparing the tools first — progress below...")
                 .setCancelable(false)
                 .create();
         progress.show();

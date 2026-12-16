@@ -3,6 +3,8 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1282,6 +1284,196 @@ public class BundleExtractHarness {
 		"OK jvm-content", "OK small-content", "OK empty-dir",
 		"OK progress-100", "OK symlinks-created", "OK symlink-target",
 		"OK symlink-resolves", "OK zip-slip-refused",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("harness output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// bundleManifestJSON builds a bundle manifest (files map of
+// SHA-256) for the given contents, the release.sh shape.
+func bundleManifestJSON(entries map[string]string) string {
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	for i := 0; i < len(names); i++ {
+		for j := i + 1; j < len(names); j++ {
+			if names[j] < names[i] {
+				names[i], names[j] = names[j], names[i]
+			}
+		}
+	}
+	var b strings.Builder
+	b.WriteString("{\n  \"version\": \"1.0.0\",\n  \"files\": {\n")
+	for i, name := range names {
+		if i > 0 {
+			b.WriteString(",\n")
+		}
+		sum := sha256.Sum256([]byte(entries[name]))
+		fmt.Fprintf(&b, "    %q: %q", name, hex.EncodeToString(sum[:]))
+	}
+	b.WriteString("\n  }\n}\n")
+	return b.String()
+}
+
+// TestBundleDeltaUpdate compiles BundleExtract on a plain JVM
+// and simulates an update: v1 extracts fully, v2 differs in a
+// few files, and the delta must extract only changed/new files
+// (unchanged mtime untouched), delete removed files, keep user
+// data, land the new manifest last -- and a failure mid-delta
+// must leave the old manifest in place so a retry redoes the
+// delta correctly.
+func TestBundleDeltaUpdate(t *testing.T) {
+	javacExe, javaExe := jdkForShellHarness(t)
+	root := packageApkRepoRoot(t)
+	dir := t.TempDir()
+
+	v1 := map[string]string{
+		"aixfy":      "binary-v1",
+		"keep.jar":   "unchanged-jar-bytes",
+		"change.jar": "old-jar-bytes",
+		"remove.txt": "gone-in-v2",
+	}
+	v2 := map[string]string{
+		"aixfy":      "binary-v1",
+		"keep.jar":   "unchanged-jar-bytes",
+		"change.jar": "new-jar-bytes-longer",
+		"new.txt":    "added-in-v2",
+	}
+	v3 := map[string]string{
+		"aixfy":      "binary-v1",
+		"keep.jar":   "keep-changed-in-v3",
+		"change.jar": "v3-jar-bytes",
+		"new.txt":    "added-in-v2",
+	}
+	zips := map[string]string{}
+	for name, entries := range map[string]map[string]string{"v1": v1, "v2": v2, "v3": v3} {
+		full := map[string]string{}
+		for k, v := range entries {
+			full[k] = v
+		}
+		full["aixfy-android-bundle.manifest.json"] = bundleManifestJSON(entries)
+		full["aixfy-android-bundle.manifest.json.sig"] = "sig-" + name
+		path := filepath.Join(dir, name+".zip")
+		writeHarnessZip(t, path, full, map[string]os.FileMode{"aixfy": 0755})
+		zips[name] = path
+	}
+
+	harness := `package com.riaddeveloper.aixfy;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+public class BundleDeltaHarness {
+    static void check(String name, boolean ok) {
+        System.out.println((ok ? "OK " : "FAIL ") + name);
+        if (!ok) System.exit(1);
+    }
+    static String read(File f) throws Exception {
+        return new String(Files.readAllBytes(f.toPath()), "UTF-8");
+    }
+    static Map<String, String> manifestOf(File zip) throws Exception {
+        return BundleExtract.parseManifestFiles(BundleExtract.readEntryText(
+            zip, "aixfy-android-bundle.manifest.json"));
+    }
+    public static void main(String[] args) throws Exception {
+        File v1 = new File(args[0]), v2 = new File(args[1]), v3 = new File(args[2]);
+        File dest = new File(args[3]);
+        final List<String> lines = Collections.synchronizedList(new ArrayList<String>());
+        BundleExtract.Progress progress = new BundleExtract.Progress() {
+            public void onProgress(String line) { lines.add(line); }
+        };
+        Set<String> prot = new HashSet<String>(Arrays.asList(
+            "dependencies", "cache", "temp", "usr", "apk-template", "termux-setup"));
+
+        // Fresh install: full extract.
+        BundleExtract.extractZip(v1, dest, null,
+            BundleExtract.manifestLastEntries(), "Extracting", progress);
+        check("v1-change", "old-jar-bytes".equals(read(new File(dest, "change.jar"))));
+        // User data that no manifest lists.
+        File user = new File(dest, "dependencies/user.txt");
+        user.getParentFile().mkdirs();
+        Files.write(user.toPath(), "user-data".getBytes("UTF-8"));
+        long oldMtime = 123456789000L;
+        check("mtime-set", new File(dest, "keep.jar").setLastModified(oldMtime));
+
+        // Update to v2: delta only.
+        Map<String, String> installed = BundleExtract.parseManifestFiles(
+            read(new File(dest, "aixfy-android-bundle.manifest.json")));
+        check("manifest-parsed", installed.size() == 4);
+        BundleExtract.DeltaPlan plan = BundleExtract.applyDelta(
+            v2, dest, installed, manifestOf(v2), prot, "Updating", progress);
+        check("delta-unchanged-count", plan.unchanged == 2);
+        check("delta-delete-count", plan.delete.size() == 1);
+        check("keep-mtime-untouched",
+            new File(dest, "keep.jar").lastModified() == oldMtime);
+        check("change-updated",
+            "new-jar-bytes-longer".equals(read(new File(dest, "change.jar"))));
+        check("removed-deleted", !new File(dest, "remove.txt").exists());
+        check("new-added", "added-in-v2".equals(read(new File(dest, "new.txt"))));
+        check("user-data-kept", "user-data".equals(read(user)));
+        check("manifest-is-v2", read(new File(dest,
+            "aixfy-android-bundle.manifest.json")).equals(
+            BundleExtract.readEntryText(v2, "aixfy-android-bundle.manifest.json")));
+        boolean sawProgress = false;
+        for (String line : lines) { if (line.contains("Updating:")) sawProgress = true; }
+        check("delta-progress", sawProgress);
+
+        // Failure mid-delta (a directory where the changed file
+        // belongs): old manifest must survive so the retry
+        // compares against v2, not v3.
+        File change = new File(dest, "change.jar");
+        change.delete();
+        new File(change, "inner").mkdirs();
+        boolean failed = false;
+        try {
+            BundleExtract.applyDelta(v3, dest, manifestOf(v2), manifestOf(v3),
+                prot, "Updating", progress);
+        } catch (IOException e) {
+            failed = true;
+        }
+        check("mid-delta-fails", failed);
+        check("manifest-still-v2", read(new File(dest,
+            "aixfy-android-bundle.manifest.json")).equals(
+            BundleExtract.readEntryText(v2, "aixfy-android-bundle.manifest.json")));
+        new File(change, "inner").delete();
+        change.delete();
+        BundleExtract.applyDelta(v3, dest, manifestOf(v2), manifestOf(v3),
+            prot, "Updating", progress);
+        check("retry-change", "v3-jar-bytes".equals(read(change)));
+        check("retry-keep", "keep-changed-in-v3".equals(
+            read(new File(dest, "keep.jar"))));
+        check("retry-manifest-v3", read(new File(dest,
+            "aixfy-android-bundle.manifest.json")).equals(
+            BundleExtract.readEntryText(v3, "aixfy-android-bundle.manifest.json")));
+        check("retry-user-kept", "user-data".equals(read(user)));
+    }
+}
+`
+	harnessPath := filepath.Join(dir, "BundleDeltaHarness.java")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0644); err != nil {
+		t.Fatal(err)
+	}
+	classes := filepath.Join(dir, "classes")
+	if out, err := exec.Command(javacExe, "-encoding", "UTF-8", "-d", classes,
+		filepath.Join(root, "apk", "Aixfy APK", "termux", "BundleExtract.java"),
+		filepath.Join(root, "apk", "Aixfy APK", "shell", "FileIo.java"),
+		harnessPath).CombinedOutput(); err != nil {
+		t.Fatalf("javac BundleExtract delta: %v\n%s", err, out)
+	}
+	out, err := exec.Command(javaExe, "-cp", classes,
+		"com.riaddeveloper.aixfy.BundleDeltaHarness",
+		zips["v1"], zips["v2"], zips["v3"], filepath.Join(dir, "dest")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("BundleDelta harness: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"OK delta-unchanged-count", "OK keep-mtime-untouched",
+		"OK change-updated", "OK removed-deleted", "OK new-added",
+		"OK user-data-kept", "OK manifest-is-v2", "OK delta-progress",
+		"OK mid-delta-fails", "OK manifest-still-v2",
+		"OK retry-change", "OK retry-keep", "OK retry-manifest-v3",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("harness output missing %q:\n%s", want, out)
