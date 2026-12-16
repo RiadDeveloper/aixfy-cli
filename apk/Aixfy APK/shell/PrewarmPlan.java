@@ -5,10 +5,8 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 
 /**
  * Which compiler daemons a project (or a bare app launch) should
@@ -40,10 +38,11 @@ import java.util.Set;
  *       language daemon the user is about to write in.</li>
  * </ul>
  *
- * <p>Order is start order for the staggered parallel launch:
- * language daemon(s) first (slowest to warm, needed first in a
- * build; Kotlin before Xtend when mixed), then javac, R8, D8
- * (build order, slowest first).</p>
+ * <p>Order is start order: language daemon(s) first (slowest
+ * to warm, needed first in a build; Kotlin before Xtend when
+ * both), then javac, R8, D8 (build order, slowest first).
+ * {@link DaemonPrewarm} runs each language warmup alone —
+ * parallel warmups starve each other — and staggers the rest.</p>
  *
  * <p>The config scan is deliberately shallow — top-level keys
  * only, no YAML parser. A misread hint only costs readiness
@@ -165,10 +164,11 @@ final class PrewarmPlan {
 
     /**
      * Ordered daemon commands to warm for a project open. The
-     * non-needed language daemon is absent on purpose: it must
-     * not block or contend with the needed ones, and it warms
-     * when its own project opens (or at launch, when it was the
-     * last-used language).
+     * set stays project-targeted so this project's javac is
+     * never queued behind a language warmup it does not need;
+     * the other language daemon is kept warm by the launch set
+     * ({@link #launchDaemons}) and by its own project opens,
+     * and a queued start for it is never dropped here.
      */
     static List<String> neededDaemons(Inputs in) {
         List<String> out = new ArrayList<>();
@@ -187,41 +187,38 @@ final class PrewarmPlan {
     }
 
     /**
-     * The project's languages for the last-used record:
-     * "kotlin" and/or "xtend" when a language daemon is needed,
-     * else "java". A mixed project records both.
+     * Ordered daemon commands to warm at app launch and on
+     * every return to the foreground, before any project is
+     * open: BOTH language daemons, then javac, R8 and D8 —
+     * everything stays set up, so whichever project the user
+     * opens first (Java, Kotlin or Xtend) builds warm with no
+     * "Still working" cold-compile wait. Warming only the
+     * last-used language left the other one cold: a 1-file
+     * Kotlin build took 48.8s on the phone (37.6s of it the
+     * cold Kotlin compile) while warm Java took ~3s
+     * (2026-12-16). Kotlin goes first and alone, then Xtend
+     * alone, then the rest staggered ({@link DaemonPrewarm}
+     * enforces the alone part; parallel warmups starve each
+     * other).
+     *
+     * <p>javac warms here safely without a project: the daemon
+     * is project-independent — each compile request carries
+     * its project env in a sidecar file, the fingerprint is
+     * jars + Java only, and the explicit-start deep warmup
+     * runs the processor against a skeleton project under the
+     * daemon's warmup dir (pkg/commands/javac_daemon.go).</p>
+     *
+     * <p>RAM: both language JVMs resident is deliberate (the
+     * user's explicit demand — everything stays set up). All
+     * five daemons together hold about 1.09 GB while running;
+     * each idle-exits after 1800s, and TRIM_MEMORY_COMPLETE
+     * stops them all as the safety valve.</p>
      */
-    static Set<String> languagesOf(Inputs in) {
-        Set<String> out = new LinkedHashSet<>();
-        if (kotlinDaemonNeeded(in)) {
-            out.add("kotlin");
-        }
-        if (xtendDaemonNeeded(in)) {
-            out.add("xtend");
-        }
-        if (out.isEmpty()) {
-            out.add("java");
-        }
-        return out;
-    }
-
-    /**
-     * Ordered daemon commands to warm at app launch, before any
-     * project is open: the last-used language daemon(s), R8 and
-     * D8. javac cannot warm here (its fingerprint carries the
-     * project env) and the other language daemon stays cold
-     * until its project opens — one language JVM resident, not
-     * both. With no last-used record (first install) only R8+D8
-     * warm; the first project open warms its needed set anyway.
-     */
-    static List<String> launchDaemons(Set<String> lastLanguages) {
+    static List<String> launchDaemons() {
         List<String> out = new ArrayList<>();
-        if (lastLanguages != null && lastLanguages.contains("kotlin")) {
-            out.add(KOTLIN);
-        }
-        if (lastLanguages != null && lastLanguages.contains("xtend")) {
-            out.add(XTEND);
-        }
+        out.add(KOTLIN);
+        out.add(XTEND);
+        out.add(JAVAC);
         out.add(R8);
         out.add(D8);
         return out;

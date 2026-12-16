@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1030,6 +1031,90 @@ func TestVerifyShellMinSdkApis(t *testing.T) {
 			t.Errorf("%s: gate passed, want minSdk-24 violation", name)
 		} else if !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: error %q does not name the file", name, err)
+		}
+	}
+}
+
+// TestPrewarmPlanLaunchSetBothLanguages compiles the shell's
+// pure-Java PrewarmPlan (with ProjectMeta, its only dependency)
+// on a plain JVM and runs it: the launch set must warm BOTH
+// language daemons first (Kotlin, then Xtend), then javac, R8
+// and D8 — everything stays set up, whichever project opens
+// first. Project sets stay targeted (a Java project queues no
+// language daemon ahead of its javac). Skipped without a JDK.
+func TestPrewarmPlanLaunchSetBothLanguages(t *testing.T) {
+	javacExe, javaExe := "", ""
+	if jh := strings.TrimSpace(os.Getenv("JAVA_HOME")); jh != "" {
+		if cand := filepath.Join(jh, "bin", exeNameFor("javac")); fileExistsInTest(cand) {
+			javacExe = cand
+			javaExe = filepath.Join(jh, "bin", exeNameFor("java"))
+		}
+	}
+	if javacExe == "" {
+		if p, err := exec.LookPath("javac"); err == nil {
+			javacExe = p
+			javaExe, _ = exec.LookPath("java")
+		}
+	}
+	if javacExe == "" || javaExe == "" {
+		t.Skip("no JDK available to compile PrewarmPlan")
+	}
+	root := packageApkRepoRoot(t)
+	shellDir := filepath.Join(root, "apk", "Aixfy APK", "shell")
+	dir := t.TempDir()
+	harness := `package com.riaddeveloper.aixfy;
+public class PrewarmPlanHarness {
+    private static void check(String name, Object got, String want) {
+        String g = String.valueOf(got).replaceAll("[\\[\\] ]", "");
+        if (!g.equals(want)) {
+            System.out.println("FAIL " + name + " got=" + g + " want=" + want);
+            System.exit(1);
+        }
+        System.out.println("OK " + name + "=" + g);
+    }
+    public static void main(String[] args) {
+        check("launch", PrewarmPlan.launchDaemons(),
+            "kotlin-daemon,xtend-daemon,javac-daemon,r8-daemon,d8-daemon");
+        PrewarmPlan.Inputs java = new PrewarmPlan.Inputs();
+        java.hasJavaSrc = true;
+        check("javaProject", PrewarmPlan.neededDaemons(java),
+            "javac-daemon,d8-daemon");
+        PrewarmPlan.Inputs kotlin = new PrewarmPlan.Inputs();
+        kotlin.hasKotlinSrc = true;
+        check("kotlinProject", PrewarmPlan.neededDaemons(kotlin),
+            "kotlin-daemon,javac-daemon,r8-daemon,d8-daemon");
+        PrewarmPlan.Inputs xtend = new PrewarmPlan.Inputs();
+        xtend.hasXtendSrc = true;
+        xtend.cfgXtend = Boolean.TRUE;
+        check("xtendProject", PrewarmPlan.neededDaemons(xtend),
+            "xtend-daemon,javac-daemon,r8-daemon,d8-daemon");
+    }
+}
+`
+	harnessPath := filepath.Join(dir, "PrewarmPlanHarness.java")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0644); err != nil {
+		t.Fatal(err)
+	}
+	classes := filepath.Join(dir, "classes")
+	if out, err := exec.Command(javacExe, "-encoding", "UTF-8", "-d", classes,
+		filepath.Join(shellDir, "PrewarmPlan.java"),
+		filepath.Join(shellDir, "ProjectMeta.java"),
+		harnessPath).CombinedOutput(); err != nil {
+		t.Fatalf("javac PrewarmPlan: %v\n%s", err, out)
+	}
+	out, err := exec.Command(javaExe, "-cp", classes,
+		"com.riaddeveloper.aixfy.PrewarmPlanHarness").CombinedOutput()
+	if err != nil {
+		t.Fatalf("PrewarmPlan harness: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"OK launch=kotlin-daemon,xtend-daemon,javac-daemon,r8-daemon,d8-daemon",
+		"OK javaProject=javac-daemon,d8-daemon",
+		"OK kotlinProject=kotlin-daemon,javac-daemon,r8-daemon,d8-daemon",
+		"OK xtendProject=xtend-daemon,javac-daemon,r8-daemon,d8-daemon",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("harness output missing %q:\n%s", want, out)
 		}
 	}
 }

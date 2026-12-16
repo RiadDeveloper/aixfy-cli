@@ -108,6 +108,7 @@ public class TerminalActivity extends Activity {
     private static final int REQUEST_COMMANDS = 1;
 
     private TerminalView terminalView;
+    private TextView titleText;
     private Button stopButton;
     /** Stitch Build Terminal chrome: progress, status line, output card. */
     private ProgressBar progressBar;
@@ -123,6 +124,8 @@ public class TerminalActivity extends Activity {
     private volatile File lastBuiltAix;
 
     private File workDir;
+    /** Directory before the last typed {@code cd} ({@code cd -}). */
+    private File previousWorkDir;
     private String themeAtCreate;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile Process currentProcess;
@@ -207,16 +210,16 @@ public class TerminalActivity extends Activity {
         backButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
         backButton.setOnClickListener(v -> finish());
         toolbar.addView(backButton);
-        TextView title = new TextView(this);
-        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+        titleText = new TextView(this);
+        titleText.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        title.setText(getString(R.string.terminal_title, workDir.getName()));
-        title.setTextSize(18);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
-        title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        toolbar.addView(title);
+        titleText.setText(getString(R.string.terminal_title, workDir.getName()));
+        titleText.setTextSize(18);
+        titleText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        titleText.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        titleText.setSingleLine(true);
+        titleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        toolbar.addView(titleText);
         ImageButton copyButton = new ImageButton(this);
         copyButton.setImageResource(R.drawable.ic_copy);
         copyButton.setBackgroundColor(Color.TRANSPARENT);
@@ -524,11 +527,75 @@ public class TerminalActivity extends Activity {
                 return;
             }
         }
+        // cd is local, like clear/exit: it moves this terminal's
+        // working directory (the CLI has no cd command; before
+        // this it fell through to the CLI and errored). Moving
+        // into a project warms its daemons at once, so a build
+        // typed right after cd compiles warm.
+        if (args.length > 0 && args[0].equals("cd")) {
+            handleCd(args);
+            return;
+        }
         if (CliBridge.isDisabledInApp(trimmed)) {
             terminalView.appendLine(CliBridge.disabledMessage(trimmed));
             return;
         }
         runArgs(args);
+    }
+
+    /**
+     * Typed {@code cd [dir]}: no argument or {@code ~} goes to
+     * the app files dir, {@code -} back to the previous
+     * directory, a relative path resolves against the current
+     * one. On success the prompt, title and command history
+     * follow (TerminalView.setWorkDir) and the new directory's
+     * needed daemons start warming (a no-op for a non-project
+     * folder — DaemonPrewarm plans only aixfy.yml folders).
+     */
+    private void handleCd(String[] args) {
+        if (args.length > 2) {
+            terminalView.appendLine("cd: too many arguments");
+            return;
+        }
+        if (running.get()) {
+            terminalView.appendLine(
+                    "cd: a command is running — wait for it or tap Stop first.");
+            return;
+        }
+        String target = args.length == 2 ? args[1] : "~";
+        File dir;
+        if (target.equals("~")) {
+            dir = getFilesDir();
+        } else if (target.startsWith("~/")) {
+            dir = new File(getFilesDir(), target.substring(2));
+        } else if (target.equals("-")) {
+            if (previousWorkDir == null) {
+                terminalView.appendLine("cd: no previous directory");
+                return;
+            }
+            dir = previousWorkDir;
+        } else if (new File(target).isAbsolute()) {
+            dir = new File(target);
+        } else {
+            dir = new File(workDir, target);
+        }
+        try {
+            dir = dir.getCanonicalFile();
+        } catch (java.io.IOException ignored) {
+            dir = dir.getAbsoluteFile();
+        }
+        if (!dir.isDirectory()) {
+            terminalView.appendLine("cd: no such directory: " + target);
+            return;
+        }
+        previousWorkDir = workDir;
+        workDir = dir;
+        terminalView.setWorkDir(workDir);
+        if (titleText != null) {
+            titleText.setText(getString(R.string.terminal_title,
+                    workDir.getName()));
+        }
+        DaemonPrewarm.warmForProject(this, workDir);
     }
 
     /** The Build button: runs {@code build} in the project directory. */
