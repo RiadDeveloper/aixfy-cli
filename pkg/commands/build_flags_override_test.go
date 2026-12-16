@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -122,5 +123,63 @@ func TestProguardOptimizerCrash(t *testing.T) {
 	}
 	if proguardOptimizerCrash([]string{"Error: missing class com.example.Foo"}) {
 		t.Fatal("ordinary ProGuard error misread as optimizer crash")
+	}
+}
+
+// -o strips Kotlin metadata files and module-info, but keeps
+// the metadata when kotlin-reflect ships.
+func TestStripOptimizeEntries(t *testing.T) {
+	makeJar := func(t *testing.T, names ...string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "in.jar")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		for _, n := range names {
+			w, err := zw.Create(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte("x")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return path
+	}
+	names := func(t *testing.T, path string) map[string]bool {
+		t.Helper()
+		zr, err := zip.OpenReader(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer zr.Close()
+		out := map[string]bool{}
+		for _, f := range zr.File {
+			out[f.Name] = true
+		}
+		return out
+	}
+	bc := &BuildCommand{lgr: services.NewLogger()}
+	jar := makeJar(t, "com/example/Foo.class", "kotlin/kotlin.kotlin_builtins", "META-INF/main.kotlin_module", "module-info.class", "META-INF/versions/9/module-info.class")
+	if err := bc.stripOptimizeEntries(jar); err != nil {
+		t.Fatal(err)
+	}
+	got := names(t, jar)
+	if len(got) != 1 || !got["com/example/Foo.class"] {
+		t.Fatalf("optimize strip left %v", got)
+	}
+	jar = makeJar(t, "com/example/Foo.class", "kotlin/reflect/jvm/internal/KClassImpl.class", "kotlin/kotlin.kotlin_builtins", "module-info.class")
+	if err := bc.stripOptimizeEntries(jar); err != nil {
+		t.Fatal(err)
+	}
+	got = names(t, jar)
+	if !got["kotlin/kotlin.kotlin_builtins"] || got["module-info.class"] {
+		t.Fatalf("reflect build must keep builtins, drop module-info; left %v", got)
 	}
 }

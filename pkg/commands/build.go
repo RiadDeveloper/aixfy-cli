@@ -230,6 +230,11 @@ type BuildCommand struct {
 	// AIXFY_MIN_SDK_OVERRIDE — without that the descriptor kept
 	// the yml value while the rest of the build used the flag.
 	minSdkOverride int
+	// zipOptimize is the -o/--optimize flag for this build:
+	// hardest zip compression everywhere, plus stripping the
+	// entries nothing at runtime reads (Kotlin builtins/module
+	// metadata without kotlin-reflect, JPMS module-info).
+	zipOptimize bool
 	// debugBuild keeps intermediate files (sources.jar, desugar
 	// output) and compiles Java with -g debug info. Set from --debug.
 	debugBuild bool
@@ -1148,6 +1153,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Warn("--keep-manifest is deprecated and no longer changes anything: manifest classes are always kept — drop the flag")
 	}
 	bc.blocks = blocks
+	bc.zipOptimize = zipOptimize
 	bc.versionedAix = versionedAix
 	bc.debugBuild = debugBuild
 
@@ -2256,6 +2262,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			return failBuild(err)
 		}
 		bc.lgr.StopTask(true)
+	}
+
+	if zipOptimize {
+		if err := bc.stripOptimizeEntries(artJarPath); err != nil {
+			return failBuild(err)
+		}
 	}
 
 	if runR8 {
@@ -5630,6 +5642,48 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	return nil
 }
 
+// stripOptimizeEntries is the -o size pass over the merged
+// jar, before shrinking/dexing: JPMS module-info descriptors
+// (meaningless on Android, leaked in from dependency jars) and
+// — only when kotlin-reflect does not ship — the Kotlin
+// .kotlin_builtins/.kotlin_module metadata files, which
+// nothing in the shipped stack reads at runtime (reflect is
+// their only reader; @Metadata annotations are already
+// stripped on the same gate). On a fresh Kotlin project those
+// files are ~16 KB of the ~23 KB .aix. Without -o nothing is
+// stripped, so every existing output stays byte-identical.
+func (bc *BuildCommand) stripOptimizeEntries(artJarPath string) error {
+	reflectPresent := bc.kotlinReflectPresent(artJarPath)
+	zr, err := zip.OpenReader(artJarPath)
+	if err != nil {
+		return err
+	}
+	strip := make(map[string]bool)
+	var stripBytes int64
+	for _, f := range zr.File {
+		name := f.Name
+		lower := strings.ToLower(name)
+		base := lower
+		if i := strings.LastIndex(lower, "/"); i >= 0 {
+			base = lower[i+1:]
+		}
+		if base == "module-info.class" ||
+			(!reflectPresent && (strings.HasSuffix(lower, ".kotlin_builtins") || strings.HasSuffix(lower, ".kotlin_module"))) {
+			strip[name] = true
+			stripBytes += int64(f.CompressedSize64)
+		}
+	}
+	zr.Close()
+	if len(strip) == 0 {
+		return nil
+	}
+	if err := stripClassesFromJar(artJarPath, strip); err != nil {
+		return err
+	}
+	bc.lgr.Info(fmt.Sprintf("Optimize: dropped %d entr%s nothing reads at runtime (%.1f KB in the merged jar)", len(strip), map[bool]string{true: "y", false: "ies"}[len(strip) == 1], float64(stripBytes)/1024))
+	return nil
+}
+
 // proguardOptimizerCrash reports whether ProGuard died inside
 // its optimizer (the SimpleEnumUseSimplifier NPE), the one
 // failure execProGuard retries with -dontoptimize.
@@ -7431,6 +7485,14 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	}()
 
 	zw, bw := newBufferedZipWriter(outFile)
+	if bc.zipOptimize {
+		// -o: hardest compression for the streaming fallback
+		// entries too (the pre-deflated ones pick the level
+		// below).
+		zw.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
+			return flate.NewWriter(w, flate.BestCompression)
+		})
+	}
 	var zwClosed bool
 	defer func() {
 		if !zwClosed {
@@ -7511,7 +7573,11 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 				return // Zip64 scale: streaming path
 			}
 			var buf bytes.Buffer
-			fw, ferr := flate.NewWriter(&buf, 5) // archive/zip's default Deflate level
+			level := 5 // archive/zip's default Deflate level
+			if bc.zipOptimize {
+				level = flate.BestCompression
+			}
+			fw, ferr := flate.NewWriter(&buf, level)
 			if ferr != nil {
 				e.preErr = ferr
 				return
