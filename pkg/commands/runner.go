@@ -357,7 +357,7 @@ var knownLongFlags = map[string]bool{
 	"verbose": true, "color": true, "version": true, "dir": true,
 	"format": true,
 	"debug":  true, "proguard": true, "r8": true, "optimize": true,
-	"r8-dex": true, "blocks": true, "dx": true, "gradle": true,
+	"r8-dex": true, "blocks": true, "docs": true, "dx": true, "gradle": true,
 	"maven": true, "minSdk": true, "kt": true, "keep-manifest": true,
 	"versioned-aix": true, "force": true, "no-daemon": true, "all": true,
 	"alphabetical": true, "against": true,
