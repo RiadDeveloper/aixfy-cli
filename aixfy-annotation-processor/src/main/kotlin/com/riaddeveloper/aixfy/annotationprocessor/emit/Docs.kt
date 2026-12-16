@@ -31,8 +31,13 @@ internal fun mrgAssets(ya: List<String>, an: List<String>): List<String> {
 // DesignerComponent's androidMinSdk default), so "not set"
 // arrives here as 14 — the threshold must be above 14, or the
 // default shadows the project's min_sdk from aixfy.yml.
-internal fun finSdk(annSdk: Int, yamlSdk: Int): Int =
-    if (annSdk > 14) annSdk else yamlSdk.coerceAtLeast(7)
+internal fun finSdk(annSdk: Int, yamlSdk: Int): Int {
+    if (annSdk > 14) return annSdk
+    // --minSdk overrides the yml for one build; the Go build
+    // passes it as AIXFY_MIN_SDK_OVERRIDE (empty = absent).
+    val override = aixfyEnv("AIXFY_MIN_SDK_OVERRIDE")?.toIntOrNull()
+    return (override ?: yamlSdk).coerceAtLeast(7)
+}
 
 internal class DocsGen(
     private val exts: List<Ext>,

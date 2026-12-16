@@ -225,6 +225,7 @@ public final class AixfyJavacDaemon {
         "AIXFY_DEPENDENCY_CLASSPATH",
         "AIXFY_BUILD_RAW_DIR",
         "AIXFY_BUILD_CLASSES_DIR",
+        "AIXFY_MIN_SDK_OVERRIDE",
         "SOURCE_DATE_EPOCH",
     };
 

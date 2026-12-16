@@ -224,6 +224,12 @@ type BuildCommand struct {
 	// the AAR. Membership here — not a ".repacked." substring test —
 	// decides that.
 	repackedAarPaths map[string]bool
+	// minSdkOverride is the explicit --minSdk value (0 = flag
+	// absent). The processor reads min_sdk from aixfy.yml
+	// itself, so the override travels to it as
+	// AIXFY_MIN_SDK_OVERRIDE — without that the descriptor kept
+	// the yml value while the rest of the build used the flag.
+	minSdkOverride int
 	// debugBuild keeps intermediate files (sources.jar, desugar
 	// output) and compiles Java with -g debug info. Set from --debug.
 	debugBuild bool
@@ -1301,6 +1307,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// for the yml min_sdk while the rest of the build used the
 	// flag. Every later reader (fingerprint, analyzer, manifest)
 	// sees the same overridden value either way.
+	bc.minSdkOverride = minSdk
 	if minSdk > 0 {
 		cfg.MinSDK = minSdk
 	}
@@ -3378,6 +3385,16 @@ func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, err
 	return cp, nil
 }
 
+// minSdkOverrideEnv renders --minSdk for the processor env:
+// empty when the flag was absent (explicitly unset, so a warm
+// daemon never leaks another build's override).
+func (bc *BuildCommand) minSdkOverrideEnv() string {
+	if bc.minSdkOverride <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d", bc.minSdkOverride)
+}
+
 // processorEnv is the environment for a child process that runs the
 // annotation processor: project root, version, and AIXFY_HOME, plus
 // the resolved annotations.jar path (AIXFY_ANNOTATIONS_JAR) so the
@@ -3397,6 +3414,7 @@ func (bc *BuildCommand) processorEnv() []string {
 		// into <project>/.AIXFY/build/raw.
 		"AIXFY_BUILD_RAW_DIR=" + bc.fs.BuildRawDir(),
 		"AIXFY_BUILD_CLASSES_DIR=" + bc.fs.BuildClassesDir(),
+		"AIXFY_MIN_SDK_OVERRIDE=" + bc.minSdkOverrideEnv(),
 	}, bc.fs)
 }
 
@@ -3423,6 +3441,7 @@ func (bc *BuildCommand) prepareJavacPrePass(cfg *config.Config, classpath []stri
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
 		"AIXFY_BUILD_RAW_DIR=" + bc.fs.BuildRawDir(),
 		"AIXFY_BUILD_CLASSES_DIR=" + bc.fs.BuildClassesDir(),
+		"AIXFY_MIN_SDK_OVERRIDE=" + bc.minSdkOverrideEnv(),
 		// The jars the extension compiles against, so the processor's
 		// helper classloader can also load OptionList enums that come
 		// from a dependency instead of the project's own sources.
