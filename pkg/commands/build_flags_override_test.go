@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
@@ -181,5 +183,38 @@ func TestStripOptimizeEntries(t *testing.T) {
 	got = names(t, jar)
 	if !got["kotlin/kotlin.kotlin_builtins"] || got["module-info.class"] {
 		t.Fatalf("reflect build must keep builtins, drop module-info; left %v", got)
+	}
+}
+
+// The gen_docs notice appears only when a plain build (no
+// --docs) generated docs because aixfy.yml says gen_docs:
+// true — never on a --docs build, a --docs=false build, or a
+// gen_docs: false project.
+func TestGenDocsNotice(t *testing.T) {
+	cfg := &config.Config{GenDocs: true}
+	bc := &BuildCommand{}
+	notice := bc.genDocsNotice(cfg, 500*time.Millisecond)
+	if !strings.Contains(notice, "500ms") || !strings.Contains(notice, "gen_docs: true") ||
+		!strings.Contains(notice, "gen_docs: false") || !strings.Contains(notice, "--docs") {
+		t.Fatalf("plain gen_docs:true notice = %q", notice)
+	}
+	bc.docsSet, bc.docs = true, true
+	if got := bc.genDocsNotice(cfg, time.Second); got != "" {
+		t.Fatalf("--docs build notice = %q, want empty", got)
+	}
+	bc.docs = false
+	if got := bc.genDocsNotice(cfg, time.Second); got != "" {
+		t.Fatalf("--docs=false build notice = %q, want empty", got)
+	}
+	bc.docsSet, bc.docs = false, true
+	if got := bc.genDocsNotice(cfg, time.Second); got != "" {
+		t.Fatalf("direct bc.docs notice = %q, want empty", got)
+	}
+	bc.docs = false
+	if got := bc.genDocsNotice(&config.Config{GenDocs: false}, time.Second); got != "" {
+		t.Fatalf("gen_docs:false notice = %q, want empty", got)
+	}
+	if got := bc.genDocsNotice(nil, time.Second); got != "" {
+		t.Fatalf("nil cfg notice = %q, want empty", got)
 	}
 }

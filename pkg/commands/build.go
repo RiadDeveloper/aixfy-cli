@@ -1136,6 +1136,23 @@ func (bc *BuildCommand) effectiveDocs(cfg *config.Config) bool {
 	return bc.docs || (cfg != nil && cfg.GenDocs)
 }
 
+// genDocsNotice is the one line a plain build prints when it
+// generated docs + block images only because aixfy.yml says
+// gen_docs: true (the pre-2026-12-16 template default): the
+// author may not know the plain build is paying for docs at
+// all (500ms on the phone), and the fix is theirs to make —
+// the config is never auto-edited. Empty when docs were asked
+// for (--docs, either explicit value, or a direct caller
+// setting bc.docs) or gen_docs is off. took is the docs job's
+// measured time; it overlaps packaging, so the line says what
+// the generation took, not what it added to the build.
+func (bc *BuildCommand) genDocsNotice(cfg *config.Config, took time.Duration) string {
+	if bc.docsSet || bc.docs || cfg == nil || !cfg.GenDocs {
+		return ""
+	}
+	return fmt.Sprintf("Docs + block images took %s because gen_docs: true is set in aixfy.yml — set gen_docs: false for a faster plain build, and use --docs when you want them.", took.Round(time.Millisecond))
+}
+
 // effectiveVersionedAix is effectiveDocs' twin for
 // --versioned-aix against versioned_aix.
 func (bc *BuildCommand) effectiveVersionedAix(cfg *config.Config) bool {
@@ -2368,6 +2385,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	bc.profileDur("docs+blocks (parallel)", docsJob.took)
+	if notice := bc.genDocsNotice(cfg, docsJob.took); notice != "" {
+		bc.lgr.Info(notice)
+	}
 
 	// Join the overlapped IDE refresh before packaging, the
 	// same point as docs/blocks: a writer failure fails the
