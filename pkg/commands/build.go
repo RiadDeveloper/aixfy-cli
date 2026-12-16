@@ -9059,7 +9059,7 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	cwd := bc.fs.Cwd
 	sharedDir := docsBlocksSharedDir(bc.fs)
 	blockPNGCacheDir := ""
-	if sharedDir != "" {
+	if sharedDir != "" && !bc.forceRebuild {
 		blockPNGCacheDir = filepath.Join(filepath.Dir(sharedDir), "block-png-cache")
 	}
 	genDocs := bc.effectiveDocs(cfg)
@@ -9069,7 +9069,7 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	job := &docsBlocksJob{done: make(chan docsBlocksResult, 1)}
 	go func() {
 		t0 := time.Now()
-		job.done <- docsBlocksResult{err: generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir, genDocs, blocks, targetPlatform, shadowBlocks), took: time.Since(t0)}
+		job.done <- docsBlocksResult{err: generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir, genDocs, blocks, targetPlatform, shadowBlocks, bc.forceRebuild), took: time.Since(t0)}
 	}()
 	return job
 }

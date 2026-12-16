@@ -165,7 +165,7 @@ func docsBlocksSharedPaths(dir, key string) (zipPath, metaPath string) {
 // shared per-install store (docsBlocksSharedDir); empty disables
 // that layer. Behaviour on a miss — including every error — is
 // exactly the uncached path.
-func generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
+func generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir string, genDocs, blocks bool, targetPlatform string, shadowBlocks, force bool) error {
 	if !genDocs && !blocks {
 		if err := removeStaleDocumentation(cwd); err != nil {
 			return err
@@ -174,6 +174,10 @@ func generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir string, genD
 	}
 	uncached := func() error {
 		return generateDocsAndBlocksUncached(rawDir, cwd, blockPNGCacheDir, genDocs, blocks, targetPlatform, shadowBlocks)
+	}
+	if force {
+		// -f: regenerate docs/blocks from scratch, no cache reuse.
+		return uncached()
 	}
 
 	componentsJSON, err := os.ReadFile(filepath.Join(rawDir, "components.json"))

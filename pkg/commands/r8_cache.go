@@ -465,6 +465,9 @@ func shortR8Key(key string) string {
 // diagnostic counts the end-of-build notes print, and reports
 // true. Any miss or failure reports false, never an error.
 func (bc *BuildCommand) tryR8CacheHit(key, artJarPath, mappingPath string) bool {
+	if bc.forceRebuild {
+		return false // -f: rebuild from scratch, no cache reuse
+	}
 	dir := r8CacheDir(bc.fs)
 	if dir == "" {
 		return false

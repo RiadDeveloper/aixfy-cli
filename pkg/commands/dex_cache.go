@@ -315,6 +315,9 @@ func pruneDexCache(dir string) {
 // (the output is untouched, D8 runs as before), never an
 // error.
 func (bc *BuildCommand) tryDexCacheHit(key, outputPath string) bool {
+	if bc.forceRebuild {
+		return false // -f: rebuild from scratch, no cache reuse
+	}
 	dir := dexCacheDir(bc.fs)
 	if dir == "" {
 		return false

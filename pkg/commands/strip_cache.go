@@ -258,6 +258,9 @@ func pruneStripCache(dir string) {
 // false (the merged jar is untouched, the tool runs as before),
 // never an error.
 func (bc *BuildCommand) tryStripCacheHit(key, jarPath string) bool {
+	if bc.forceRebuild {
+		return false // -f: rebuild from scratch, no cache reuse
+	}
 	dir := stripCacheDir(bc.fs)
 	if dir == "" {
 		return false

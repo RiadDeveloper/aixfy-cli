@@ -828,6 +828,9 @@ func touchCompileCacheEntry(dir, key string, meta *compileCacheEntry) {
 // a failed restore may have written some of them, so the
 // caller re-cleans before compiling for real. Never an error.
 func (bc *BuildCommand) tryCompileCacheHit(key string) bool {
+	if bc.forceRebuild {
+		return false // -f: rebuild from scratch, no cache reuse
+	}
 	dir := compileCacheDir(bc.fs)
 	if dir == "" {
 		return false
