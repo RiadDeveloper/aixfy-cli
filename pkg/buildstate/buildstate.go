@@ -1331,6 +1331,13 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 				break
 			}
 		}
+		// The unsigned Eclipse engine jar beside the driver
+		// (split layout): an engine-only update changes the
+		// generated Java exactly like a driver update. Absent on
+		// a legacy fat-jar install — skipped, like any missing tool.
+		if path, err := fs.ResolveFilePath("compilers", "xtend-compiler", services.XtendEngineJarName); err == nil {
+			toolJobs = append(toolJobs, toolHashJob{services.XtendEngineJarName, path})
+		}
 	}
 	// Flush the collected single-jar jobs: hashed in parallel,
 	// written in collection order (the old serial order), an

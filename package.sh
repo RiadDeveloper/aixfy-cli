@@ -210,8 +210,14 @@ done
 # (manual, needs the signing keys) — package.sh never rebuilds it, so
 # at minimum fail loudly when it is missing instead of shipping a
 # dist/ whose Xtend builds fail at runtime.
-if ! ls "$DIST_DIR/compilers/xtend-compiler/"*.jar >/dev/null 2>&1; then
-    echo "[ERROR] Missing in dist: compilers/xtend-compiler/*.jar (rebuild with scripts/rebuild-aixfyxtend-jar.sh)"
+if ! ls "$DIST_DIR/compilers/xtend-compiler/"aixfy-xtend-compiler-*.jar >/dev/null 2>&1; then
+    echo "[ERROR] Missing in dist: compilers/xtend-compiler/aixfy-xtend-compiler-*.jar (rebuild with scripts/rebuild-aixfyxtend-jar.sh)"
+    MISSING=1
+fi
+# Split layout: the unsigned merged Eclipse engine jar beside
+# the driver — a dist without it cannot compile Xtend at all.
+if [ ! -f "$DIST_DIR/compilers/xtend-compiler/xtend-engine-2.38.0.jar" ]; then
+    echo "[ERROR] Missing in dist: compilers/xtend-compiler/xtend-engine-2.38.0.jar (rebuild with scripts/rebuild-aixfyxtend-jar.sh)"
     MISSING=1
 fi
 # tools/rt.jar is the bootclasspath fallback on JDK 9+ (no rt.jar

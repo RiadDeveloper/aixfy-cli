@@ -11,9 +11,14 @@ installed tree exactly:
   `compile_sdk: 35` fails loudly naming 36 as the fix).
 - `runtime/` — the 82 MIT jars (`AndroidRuntime.jar`,
   `annotations.jar`, ...).
-- `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` (AixfyC),
+- `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` (AixfyC
+  driver only, signed) + `compilers/kotlin-compiler/engine/*.jar`
+  (the nine unsigned upstream JetBrains engine jars),
   `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar`
-  (AixfyXtend), `compilers/kotlinc/2.4.21/lib/kotlin-stdlib.jar`
+  (AixfyXtend driver only, signed) +
+  `compilers/xtend-compiler/xtend-engine-2.38.0.jar` (unsigned
+  merged Eclipse engine) — split 2026-12-16, see
+  docs/jar-security.md; `compilers/kotlinc/2.4.21/lib/kotlin-stdlib.jar`
   (the Kotlin runtime, bundled since item 8 of the 2026-12-10
   speed round so no build ever downloads the stdlib — the stock
   compiler jars themselves are still NOT in the repo; a
@@ -113,14 +118,16 @@ on a 1.5-CPU sandbox); that is not a defect either.
 ## AixfyXtend driver (Phase 1, 2026-11-23)
 
 Xtend no longer needs a sync fetch: the compiler ships bundled as
-`compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` — our own
+`compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` (signed
+driver only since the 2026-12-16 split; the unsigned merged engine
+is `xtend-engine-2.38.0.jar` beside it) — our own
 driver (`com.riaddeveloper.aixfy.xtendcompiler`, project
 `aixfy-xtend-compiler/`) whose main class subclasses Eclipse's
 `XtendBatchCompiler` and counts ERROR issues itself, exiting 1 on
 any ERROR even when `compile()` returns true (Eclipse's own Main
 does not do that). Honest line: the ENGINE is still Eclipse's
-2.38.0 code (EPL-2.0), redistributed unmodified inside the fat
-jar; only the driver is ours. A from-scratch Xtend compiler was
+2.38.0 code (EPL-2.0), redistributed unmodified inside the
+unsigned merged engine jar; only the driver is ours. A from-scratch Xtend compiler was
 researched first and judged not feasible (Xtext/Xbase/EMF/Guice
 stack, two-phase JVM model inference, active-annotation macros —
 multi-year work; design doc

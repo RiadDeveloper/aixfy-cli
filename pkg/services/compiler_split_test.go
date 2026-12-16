@@ -82,3 +82,48 @@ func TestAixfycClasspathSplitLayout(t *testing.T) {
 		t.Errorf("AixfycJar = %q, %v, want %q", jar, err, cp[0])
 	}
 }
+
+// Same split contract for Xtend: driver present + engine jar
+// missing is a loud error (not the absent sentinel, so no
+// sync-box fallback); absent driver is the sentinel; the full
+// layout returns [driver, engine].
+func TestAixfyXtendClasspathSplitLayout(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("AIXFY_HOME", tmpDir)
+	write := func(rel string) {
+		p := filepath.Join(tmpDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("platform/android-36/android.jar")
+	write("tools/aixfy-processor.jar")
+	fs, err := NewFileService(tmpDir, NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := NewLibService(fs, NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.AixfyXtendClasspath(); !errors.Is(err, ErrAixfyXtendAbsent) {
+		t.Fatalf("no driver: err = %v, want ErrAixfyXtendAbsent", err)
+	}
+	write("compilers/xtend-compiler/aixfy-xtend-compiler-" + XtendVersion + ".jar")
+	if _, err := lib.AixfyXtendClasspath(); err == nil || errors.Is(err, ErrAixfyXtendAbsent) {
+		t.Fatalf("driver without engine: err = %v, want a loud missing-engine error", err)
+	} else if !strings.Contains(err.Error(), XtendEngineJarName) {
+		t.Fatalf("driver without engine: err = %v, want it to name %s", err, XtendEngineJarName)
+	}
+	write("compilers/xtend-compiler/" + XtendEngineJarName)
+	cp, err := lib.AixfyXtendClasspath()
+	if err != nil {
+		t.Fatalf("full layout: %v", err)
+	}
+	if len(cp) != 2 || filepath.Base(cp[0]) != "aixfy-xtend-compiler-"+XtendVersion+".jar" || filepath.Base(cp[1]) != XtendEngineJarName {
+		t.Fatalf("classpath = %v, want [driver engine]", cp)
+	}
+}

@@ -626,11 +626,11 @@ func (bc *BuildCommand) spawnDaemonOnlyInBackground(tool string, client *compile
 func (bc *BuildCommand) prefetchDaemonClient(tool string, javaMajor int) (*compilerDaemonClient, bool) {
 	switch tool {
 	case daemonToolXtend:
-		jar, err := bc.lib.AixfyXtendJar()
+		cp, err := bc.lib.AixfyXtendClasspath()
 		if err != nil {
 			return nil, false
 		}
-		return bc.backgroundDaemonClient(xtendDaemonTool, javaMajor, []string{jar}), true
+		return bc.backgroundDaemonClient(xtendDaemonTool, javaMajor, cp), true
 	case daemonToolKotlin:
 		cp, err := bc.lib.AixfycClasspath()
 		if err != nil {

@@ -90,7 +90,7 @@ const (
 	XtendLibCoord  = "org.eclipse.xtend:org.eclipse.xtend.lib:2.38.0"
 	XbaseLibCoord  = "org.eclipse.xtext:org.eclipse.xtext.xbase.lib:2.38.0"
 	// AixfyXtendMainClass is the driver entry point inside the
-	// AixfyXtend fat jar (aixfy-xtend-compiler/).
+	// AixfyXtend driver jar (aixfy-xtend-compiler/).
 	AixfyXtendMainClass = "com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt"
 )
 
@@ -1490,13 +1490,55 @@ func (ls *LibService) AixfycJar() (string, error) {
 	return cp[0], nil
 }
 
-// AixfyXtendJar returns the path to our custom AixfyXtend compiler driver JAR (aixfy-xtend-compiler-<version>.jar).
-//
-// AixfyXtend is the Xtend compiler driver built and owned by the Aixfy project.
-// It is a fat JAR containing our driver plus the Eclipse Xtend 2.38.0 engine.
-// Source lives at:  aixfy-xtend-compiler/src/...
-// Output lives at:  compilers/xtend-compiler/aixfy-xtend-compiler-<version>.jar
-func (ls *LibService) AixfyXtendJar() (string, error) {
+// ErrAixfyXtendAbsent marks "no AixfyXtend driver jar on disk
+// at all" — the one case where callers may fall back to the
+// sync-box Eclipse jars. A driver that IS present but whose
+// engine jar is missing or fails verification is a broken/
+// tampered install and must fail loudly, never silently fall
+// back (docs/jar-security.md).
+var ErrAixfyXtendAbsent = errors.New("AixfyXtend driver jar not found")
+
+// XtendEngineJarName is the unsigned merged Eclipse engine jar
+// beside the driver. The 42 engine jars cannot ship as separate
+// upstream files without losing the merged META-INF/services
+// concatenation and the plugin.properties key union (+ the two
+// EMF package-path copies) the fat jar carried, so they stay
+// merged into ONE engine jar — unsigned, which is the point:
+// jarsigner-signing 14k engine classes made the JVM verify a
+// SHA-256 digest on every class load. Only our small driver jar
+// is signed and token-gated; the Go side hash-verifies the
+// engine jar against the signed tools manifest instead.
+const XtendEngineJarName = "xtend-engine-" + XtendVersion + ".jar"
+
+// AixfyXtendClasspath returns the full classpath the AixfyXtend
+// driver JVM runs on: the signed driver jar first, then the
+// unsigned Eclipse engine jar. Both are verified against the
+// signed tools manifest before this returns — the driver with
+// verifyOwnJar, the engine jar with the strict check (a
+// manifest that does not list it refuses it). A missing engine
+// jar is a loud error naming the file. The one exception is a
+// legacy fat driver jar (pre-split install, engine merged
+// inside the signed jar): a one-entry classpath, as before.
+func (ls *LibService) AixfyXtendClasspath() ([]string, error) {
+	driver, err := ls.aixfyXtendDriverJar()
+	if err != nil {
+		return nil, err
+	}
+	if jarHasEntry(driver, "org/eclipse/xtend/core/compiler/batch/XtendBatchCompiler.class") {
+		return []string{driver}, nil // legacy fat jar
+	}
+	engine, err := ls.fs.ResolveFilePath("compilers", "xtend-compiler", XtendEngineJarName)
+	if err != nil {
+		return nil, fmt.Errorf("Xtend engine jar %s not found (expected at compilers/xtend-compiler/) — the Aixfy install is incomplete: reinstall Aixfy or restore compilers/xtend-compiler/ from git", XtendEngineJarName)
+	}
+	if err := ls.verifyOwnJarStrict(engine); err != nil {
+		return nil, err
+	}
+	return []string{driver, engine}, nil
+}
+
+// aixfyXtendDriverJar resolves and verifies only the driver jar.
+func (ls *LibService) aixfyXtendDriverJar() (string, error) {
 	// Primary: versioned path compilers/xtend-compiler/aixfy-xtend-compiler-<version>.jar
 	if path, err := ls.fs.ResolveFilePath("compilers", "xtend-compiler", "aixfy-xtend-compiler-"+XtendVersion+".jar"); err == nil {
 		if err := ls.verifyOwnJar(path); err != nil {
@@ -1514,7 +1556,24 @@ func (ls *LibService) AixfyXtendJar() (string, error) {
 		}
 		return path, nil
 	}
-	return "", fmt.Errorf("aixfy-xtend-compiler-%s.jar not found (expected at compilers/xtend-compiler/)", XtendVersion)
+	return "", fmt.Errorf("%w: aixfy-xtend-compiler-%s.jar not found (expected at compilers/xtend-compiler/)", ErrAixfyXtendAbsent, XtendVersion)
+}
+
+// AixfyXtendJar returns the path to our custom AixfyXtend
+// compiler driver JAR (aixfy-xtend-compiler-<version>.jar) —
+// since the split a small signed driver-only jar; the Eclipse
+// engine ships unsigned beside it as XtendEngineJarName (see
+// AixfyXtendClasspath, which is what compile paths must put on
+// the JVM classpath). AixfyXtendJar still verifies the whole
+// set, so existence checks (doctor, sync self-heal) fail on a
+// missing/tampered engine jar exactly like a spawn would.
+// Source lives at aixfy-xtend-compiler/src/...
+func (ls *LibService) AixfyXtendJar() (string, error) {
+	cp, err := ls.AixfyXtendClasspath()
+	if err != nil {
+		return "", err
+	}
+	return cp[0], nil
 }
 
 // DaemonToolsJar resolves the javac/D8 daemon server jar

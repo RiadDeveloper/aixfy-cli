@@ -427,12 +427,16 @@ func (bc *BuildCommand) computeCompileCacheKey(cfg *config.Config, classpath []s
 		}
 	}
 	if len(srcs.xtend) > 0 {
-		if driverJar, err := bc.lib.AixfyXtendJar(); err == nil && driverJar != "" {
-			sha, err := hashCached("AixfyXtend jar", driverJar)
-			if err != nil {
-				return "", err
+		if driverCp, err := bc.lib.AixfyXtendClasspath(); err == nil && len(driverCp) > 0 {
+			// Driver + engine jar: an engine-only change must
+			// invalidate the cache exactly like a driver change.
+			for _, jar := range driverCp {
+				sha, err := hashCached("AixfyXtend jar", jar)
+				if err != nil {
+					return "", err
+				}
+				line("xtend-engine:driver:%s:%s", filepath.Base(jar), sha)
 			}
-			line("xtend-engine:driver:%s:%s", filepath.Base(driverJar), sha)
 		} else {
 			compilerJars, err := bc.lib.XtendCompilerJars()
 			if err != nil {

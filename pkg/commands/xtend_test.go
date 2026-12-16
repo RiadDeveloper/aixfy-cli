@@ -143,7 +143,7 @@ func TestRunXtendCompiler(t *testing.T) {
 }
 
 // TestRunAixfyXtendCompiler runs OUR driver (AixfyXtend, the bundled
-// fat jar) over a good .xtend file and a broken one — same shape as
+// driver+engine jars) over a good .xtend file and a broken one — same shape as
 // TestRunXtendCompiler, but through the driver entry point and the
 // args file. Skips when the bundled jar is not in the repo (it is
 // built by scripts/rebuild-aixfyxtend-jar.sh).
@@ -156,6 +156,14 @@ func TestRunAixfyXtendCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("abs driver jar: %v", err)
 	}
+	engineJar, err := filepath.Abs("../../compilers/xtend-compiler/xtend-engine-2.38.0.jar")
+	if err != nil {
+		t.Fatalf("abs engine jar: %v", err)
+	}
+	if _, err := os.Stat(engineJar); err != nil {
+		t.Skip("no bundled Xtend engine jar in the repo, skipping driver test")
+	}
+	driverCp := []string{absJar, engineJar}
 	javaExe := "/home/hatch/workspace/tools/jdk-17/bin/java"
 	if _, err := os.Stat(javaExe); err != nil {
 		t.Skip("no JDK 17 in the sandbox, skipping driver test")
@@ -189,7 +197,7 @@ func TestRunAixfyXtendCompiler(t *testing.T) {
 	}
 	genDir := filepath.Join(dir, "gen")
 	argsFile := filepath.Join(dir, "xtendc.args")
-	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "src")}, genDir, dir, javaExe, argsFile, nil); err != nil {
+	if _, err := runAixfyXtendCompiler(driverCp, projectCp, []string{filepath.Join(dir, "src")}, genDir, dir, javaExe, argsFile, nil); err != nil {
 		t.Fatalf("runAixfyXtendCompiler (good file): %v", err)
 	}
 	// The driver args file must pin the temp dir: without
@@ -227,7 +235,7 @@ func TestRunAixfyXtendCompiler(t *testing.T) {
 	}
 	brokenGen := filepath.Join(dir, "broken-gen")
 	brokenArgs := filepath.Join(dir, "xtendc-broken.args")
-	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, dir, javaExe, brokenArgs, nil); err == nil {
+	if _, err := runAixfyXtendCompiler(driverCp, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, dir, javaExe, brokenArgs, nil); err == nil {
 		t.Fatal("expected the driver to fail on a broken .xtend file, got nil error")
 	} else if !strings.Contains(err.Error(), "unknownVariable") {
 		t.Fatalf("driver error must name the problem, got: %v", err)

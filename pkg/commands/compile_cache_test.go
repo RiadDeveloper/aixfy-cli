@@ -36,6 +36,7 @@ func compileCacheTestTree(t *testing.T) (*BuildCommand, string, *config.Config, 
 		write(install, "compilers/kotlin-compiler/engine/"+name, "fake engine "+name)
 	}
 	write(install, "compilers/xtend-compiler/aixfy-xtend-compiler-"+services.XtendVersion+".jar", "fake aixfyxtend")
+	write(install, "compilers/xtend-compiler/"+services.XtendEngineJarName, "fake xtend engine")
 	write(project, "aixfy.yml", "version: 1.0\nmin_sdk: 21\n")
 	javaSrc := write(project, "src/com/example/Foo.java", "package com.example; class Foo {}")
 	write(project, "src/AndroidManifest.xml", "<manifest/>")

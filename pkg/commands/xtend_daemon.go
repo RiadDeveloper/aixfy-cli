@@ -21,14 +21,14 @@
 // later javac/D8).
 //
 // Why a SEPARATE daemon process, not one shared JVM with the
-// Kotlin daemon: the two fat jars bundle conflicting copies of
-// the same classes — both carry kotlin-stdlib 2.4.21, and the
-// Xtend jar adds its own Guava 33.4.0 / Guice 7.0.0 — so a
-// shared classpath would resolve same-named classes first-wins
-// across two jars. Unprovable, and a regression risk to the
-// proven Kotlin daemon. A separate process keeps the Xtend
-// daemon's classpath exactly as its cold spawn (the single
-// AixfyXtend fat jar), so warm-vs-cold can only differ by JVM
+// Kotlin daemon: the two compiler classpaths bundle conflicting
+// copies of the same classes — both carry kotlin-stdlib 2.4.21,
+// and the Xtend engine adds its own Guava 33.4.0 / Guice 7.0.0 —
+// so a shared classpath would resolve same-named classes
+// first-wins across the jars. Unprovable, and a regression risk
+// to the proven Kotlin daemon. A separate process keeps the
+// Xtend daemon's classpath exactly as its cold spawn (driver +
+// engine jar), so warm-vs-cold can only differ by JVM
 // reuse — which the pin checks prove. The daemon serves any
 // project: every compile input arrives in the args file, so the
 // daemon JVM needs no per-project environment.
@@ -80,8 +80,22 @@ var xtendDaemonTool = compilerDaemonTool{
 	WarmupExtraArgs: xtendDaemonWarmupExtraArgs,
 }
 
-func newXtendDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, driverJar string) *xtendDaemonClient {
-	return newCompilerDaemonClient(xtendDaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, driverJar)
+// newXtendDaemonClient takes the full AixfyXtend classpath
+// (signed driver first, unsigned engine jar after —
+// LibService.AixfyXtendClasspath): the driver is the daemon
+// jar, the engine jar rides extraClasspath so the spawn -cp
+// and the daemon fingerprint cover every jar the daemon runs.
+// An empty classpath builds the stop/status client.
+func newXtendDaemonClient(fs *services.FileService, logLine func(string), dbg func(string), debug bool, javaExe string, javaMajor int, classpath []string) *xtendDaemonClient {
+	jar := ""
+	if len(classpath) > 0 {
+		jar = classpath[0]
+	}
+	c := newCompilerDaemonClient(xtendDaemonTool, fs, logLine, dbg, debug, javaExe, javaMajor, jar)
+	if len(classpath) > 1 {
+		c.extraClasspath = append([]string(nil), classpath[1:]...)
+	}
+	return c
 }
 
 // xtendDaemonEnabled reports whether Xtend builds may use the

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,8 +30,9 @@ import (
 // The compiler is a build tool, like kotlinc, and it is ours:
 // AixfyXtend (`aixfy-xtend-compiler/`, package
 // com.riaddeveloper.aixfy.xtendcompiler) drives Eclipse's Xtend
-// 2.38.0 engine in-process from a single bundled fat jar
-// (compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar), so `xtend:
+// 2.38.0 engine in-process from the bundled driver+engine jars
+// (compilers/xtend-compiler/: signed driver, unsigned merged
+// engine — see AixfyXtendClasspath), so `xtend:
 // true` builds offline with no sync step — the same shape as
 // AixfyC for Kotlin. The driver also fixes the failure signal:
 // Eclipse's Main exits 0 while errors were reported in some cases,
@@ -286,7 +288,7 @@ func aixfyXtendDriverArgs(projectCp []string, srcDirs []string, genDir string, t
 // daemon (see xtend_daemon.go), under the
 // serve-through-daemon policy (see tryKotlinDaemonCompile
 // for the return contract, which is the same here).
-func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string) (bool, error) {
+func (bc *BuildCommand) tryXtendDaemonCompile(driverCp []string, argsFile string) (bool, error) {
 	if !xtendDaemonEnabled(bc.noDaemon) {
 		return false, nil
 	}
@@ -295,7 +297,7 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 		bc.lgr.Dbg(fmt.Sprintf("Xtend daemon unavailable: could not determine Java version: %v", err))
 		return false, nil
 	}
-	client := newXtendDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, driverJar)
+	client := newXtendDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, driverCp)
 	client.notice = bc.lgr.Info
 	served, err := client.compile(argsFile, bc.detachedDaemonStarter(daemonToolXtend))
 	if !served {
@@ -316,7 +318,8 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 
 // runAixfyXtendCompiler runs OUR Xtend compiler driver (AixfyXtend,
 // compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) over a project's
-// src/ directory: driverJar is the single fat jar (AixfyXtendJar),
+// src/ directory: driverCp is the driver+engine classpath
+// (AixfyXtendClasspath: signed driver, unsigned engine jar),
 // projectCp the classpath the generated code compiles against, srcDirs
 // the source roots, genDir where the generated Java goes, tempDir a
 // writable temp directory for the compiler's temp classes dir (see
@@ -325,7 +328,7 @@ func (bc *BuildCommand) tryXtendDaemonCompile(driverJar string, argsFile string)
 // issues were reported — even when the engine's compile() returns
 // true. The fallback path (runXtendCompiler over the sync-box jars)
 // stays for installs without the bundled jar.
-func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []string, genDir string, tempDir string, javaExe string, argsFile string, logFn func(string)) ([]string, error) {
+func runAixfyXtendCompiler(driverCp []string, projectCp []string, srcDirs []string, genDir string, tempDir string, javaExe string, argsFile string, logFn func(string)) ([]string, error) {
 	driverArgs := aixfyXtendDriverArgs(projectCp, srcDirs, genDir, tempDir)
 	if err := writeArgsFile(argsFile, driverArgs); err != nil {
 		return nil, fmt.Errorf("failed to write Xtend driver args file %s: %w", argsFile, err)
@@ -336,7 +339,7 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 	// to the driver.
 	args := append(fastJVMArgs(),
 		"-Djava.io.tmpdir="+getShortPath(tempDir),
-		"-cp", getShortPath(driverJar),
+		"-cp", strings.Join(shortPaths(driverCp), getCpSeparator()),
 		services.AixfyXtendMainClass,
 		"@"+getShortPath(argsFile),
 	)
@@ -447,7 +450,7 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 	}
 
 	var output []string
-	if driverJar, err := bc.lib.AixfyXtendJar(); err == nil && driverJar != "" {
+	if driverCp, err := bc.lib.AixfyXtendClasspath(); err == nil && len(driverCp) > 0 {
 		// Warm daemon first: a running daemon compiles in-process
 		// in ~1s; when it is unavailable this falls through to
 		// the cold spawn below, so a daemon failure never breaks a
@@ -459,16 +462,22 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 		if err := writeArgsFile(argsFile, aixfyXtendDriverArgs(compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir)); err != nil {
 			return nil, fmt.Errorf("failed to write Xtend driver args file %s: %w", argsFile, err)
 		}
-		if served, err := bc.tryXtendDaemonCompile(driverJar, argsFile); served {
+		if served, err := bc.tryXtendDaemonCompile(driverCp, argsFile); served {
 			if err != nil {
 				return nil, err
 			}
 		} else {
-			output, err = runAixfyXtendCompiler(driverJar, compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir, bc.javaExe(), argsFile, bc.logLine)
+			output, err = runAixfyXtendCompiler(driverCp, compileClasspath, bc.xtendSrcDirs(), genDir, tmpDir, bc.javaExe(), argsFile, bc.logLine)
 			if err != nil {
 				return nil, err
 			}
 		}
+	} else if err != nil && !errors.Is(err, services.ErrAixfyXtendAbsent) {
+		// The driver is present but the engine jar is missing or
+		// failed verification: a broken/tampered install. Fail
+		// loudly before any JVM runs — never silently fall back
+		// to the sync-box jars (docs/jar-security.md).
+		return nil, err
 	} else {
 		compilerJars, err := bc.lib.XtendCompilerJars()
 		if err != nil {

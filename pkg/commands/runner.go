@@ -1070,7 +1070,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
-			jar, err := lib.AixfyXtendJar()
+			cp, err := lib.AixfyXtendClasspath()
 			if err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
@@ -1081,7 +1081,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
-			client := newXtendDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+			client := newXtendDaemonClient(fs, nil, nil, false, bc.javaExe(), major, cp)
 			// A detached post-build warmer carries its spawn-time
 			// stop-epoch snapshot; a stop issued after it was
 			// queued cancels this start (no-op for explicit starts).
@@ -1125,7 +1125,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
-			client := newXtendDaemonClient(fs, nil, nil, false, "", 0, "")
+			client := newXtendDaemonClient(fs, nil, nil, false, "", 0, nil)
 			stepStart := daemonStepStart(lgr, "Stopping the Xtend daemon")
 			stopErr := client.stop()
 			daemonStepDone(lgr, stopErr)
@@ -1151,12 +1151,12 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// jar or java cannot be resolved, status still
 			// reports the daemon's liveness and says the
 			// fingerprint is unknown instead of failing.
-			client := newXtendDaemonClient(fs, nil, nil, false, "", 0, "")
+			client := newXtendDaemonClient(fs, nil, nil, false, "", 0, nil)
 			if lib, err := services.NewLibService(fs, lgr); err == nil {
-				if jar, err := lib.AixfyXtendJar(); err == nil {
+				if cp, err := lib.AixfyXtendClasspath(); err == nil {
 					bc := NewBuildCommand(fs, lgr, lib)
 					if major, err := bc.getJavaMajorVersionE(); err == nil {
-						client = newXtendDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+						client = newXtendDaemonClient(fs, nil, nil, false, bc.javaExe(), major, cp)
 					}
 				}
 			}

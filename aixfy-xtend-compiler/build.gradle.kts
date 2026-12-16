@@ -1,15 +1,20 @@
-import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
-
 // Jar security (docs/jar-security.md §3): driver-only obfuscation
 // needs the ProGuard Gradle plugin. The obfuscateDriverJar task
-// below is intentionally NOT wired into shadowJar yet: swapping the
-// obfuscated driver classes into the shadow output needs
-// exclude/merge-back wiring that cannot be verified in the sandbox
-// (Gradle cannot run there), and a wrong wiring would break the
-// canonical build. The tested path is
-// scripts/rebuild-aixfyxtend-jar.sh; wire this task into shadowJar
-// on a machine where Gradle runs, then verify the jar still works
-// end to end before relying on it.
+// below is intentionally NOT wired into the jar task yet: swapping
+// the obfuscated driver classes into the jar output cannot be
+// verified in the sandbox (Gradle cannot run there), and a wrong
+// wiring would break the canonical build. The tested path is
+// scripts/rebuild-aixfyxtend-jar.sh; wire this task into jar on a
+// machine where Gradle runs, then verify the jar still works end to
+// end before relying on it.
+//
+// SPLIT LAYOUT (2026-12-16): the jar task builds ONLY our driver
+// classes (aixfy-xtend-compiler-2.38.0.jar, signed +
+// token-gated). The Eclipse engine ships as ONE unsigned merged
+// jar (xtend-engine-2.38.0.jar) built by the rebuild script —
+// the services concatenation and plugin.properties key union it
+// performs are not reproduced here, so Gradle alone does not
+// produce a complete install; run the script for the engine.
 buildscript {
     repositories {
         mavenCentral()
@@ -21,7 +26,6 @@ buildscript {
 
 plugins {
     kotlin("jvm") version "2.4.21"
-    id("com.github.johnrengelman.shadow") version "8.1.1"
     application
 }
 
@@ -46,8 +50,8 @@ application {
     mainClass.set("com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt")
 }
 
-tasks.named<ShadowJar>("shadowJar") {
-    configurations = listOf(project.configurations.runtimeClasspath.get())
+// Driver-only jar: our classes, nothing of the engine.
+tasks.named<Jar>("jar") {
     archiveBaseName.set("aixfy-xtend-compiler")
     archiveClassifier.set("")
     archiveVersion.set("2.38.0")
@@ -56,17 +60,8 @@ tasks.named<ShadowJar>("shadowJar") {
         attributes["AixfyXtend-Version"] = "1.0.0"
         attributes["Xtend-Engine"] = "2.38.0"
     }
-
-    // Keep the engine's license/notice files: the Eclipse jars are
-    // EPL-2.0 code redistributed unmodified inside this jar, and
-    // their attribution travels with them. Only build metadata
-    // (Maven POMs) is dropped.
-    exclude("META-INF/maven/**")
 }
-
-// Disable default jar task in favour of shadowJar
-tasks.named("jar") { enabled = false }
-tasks.named("build") { dependsOn("shadowJar") }
+tasks.named("build") { dependsOn("jar") }
 
 kotlin {
     jvmToolchain(11)
@@ -88,7 +83,7 @@ tasks.named("compileKotlin") { dependsOn(generateTokenSecret) }
 // classes. The 42 Eclipse engine jars stay in -libraryjars, never
 // in -injars. Produces build/libs/aixfyxtend-driver-obfuscated.jar;
 // see the buildscript note above for why it is not yet merged into
-// shadowJar here.
+// the jar task here.
 val driverClassesJar by tasks.registering(Jar::class) {
     archiveBaseName.set("aixfyxtend-driver-classes")
     archiveClassifier.set("")

@@ -80,6 +80,9 @@ func TestDevDepsNeedSyncXtendBundledJar(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(jarDir, "aixfy-xtend-compiler-2.38.0.jar"), []byte("fake"), 0644); err != nil {
 		t.Fatalf("write fake driver jar: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(jarDir, services.XtendEngineJarName), []byte("fake engine"), 0644); err != nil {
+		t.Fatalf("write fake engine jar: %v", err)
+	}
 	fs, err := services.NewFileService(dir, services.NewLogger())
 	if err != nil {
 		t.Fatalf("NewFileService: %v", err)

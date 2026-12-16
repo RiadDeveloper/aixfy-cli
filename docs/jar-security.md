@@ -19,7 +19,7 @@ Own jars (scope — only these):
 | Relocator | `aixfy-relocator/` | `tools/aixfy-relocator.jar` |
 | Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.4.jar` |
 | Kotlin driver (AixfyC) | `aixfy-kotlin-compiler/` | `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` (driver only, ~17 classes; the JetBrains engine jars ship unsigned in `compilers/kotlin-compiler/engine/`) |
-| Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` |
+| Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` (driver only; the Eclipse engine ships unsigned as `compilers/xtend-compiler/xtend-engine-2.38.0.jar`) |
 | Category check (diagnostic-only, ungated — see §2) | `aixfy-category-check/` | `tools/aixfy-category-check.jar` |
 
 The six jars above (all but the category-check jar) are the token-gated subset (see §2). The manifest itself covers the whole tool tree: the native `tools/aixfy-jvm-runner` binary (the Android JVM bridge, hash-checked by `VerifyJvmRunner` before every use), the six third-party apk AARs under `tools/apk-aars/`, and the ten precompiled one-shot classes under `tools/deannotate/`, `tools/obfuscate-strings/` and `tools/strip-debug/`.
@@ -45,7 +45,15 @@ any JVM spawn — a missing or tampered engine jar fails loudly and never
 silently falls back to the stock compiler; only a wholly absent driver jar
 keeps the old KaptCli fallback. A legacy fat driver jar (pre-split install)
 is still recognised and run as-is. The daemon fingerprint and the compile
-cache key hash the driver plus every engine jar.
+cache key hash the driver plus every engine jar. The Xtend driver got the
+same split the same day: the driver jar holds only our classes (signed,
+obfuscated, token-gated), and the Eclipse engine ships as one unsigned
+merged jar (`xtend-engine-2.38.0.jar` — merged, not 42 upstream files,
+because the `META-INF/services` concatenation and the `plugin.properties`
+key union with its EMF package-path copies are load-bearing), hash-verified
+strictly against the signed manifest before any spawn, with the same
+missing/tampered-fails-loudly and legacy-fat-jar rules. Sandbox Xtend
+daemon cold start + warmup 6.4s → 3.2s after the split.
 
 ## Honest limits — read first
 

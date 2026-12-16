@@ -32,7 +32,7 @@ func testXtendDaemonClient(t *testing.T) (*xtendDaemonClient, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newXtendDaemonClient(fs, nil, nil, false, "java", 17, jar)
+	c := newXtendDaemonClient(fs, nil, nil, false, "java", 17, []string{jar})
 	c.dirOverride = filepath.Join(dir, "daemon")
 	return c, dir
 }

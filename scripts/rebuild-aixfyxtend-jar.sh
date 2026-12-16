@@ -1,21 +1,30 @@
 #!/bin/bash
-# Manual rebuild of the AixfyXtend driver jar
-# (compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) without Gradle
-# (Gradle daemon TCP is blocked by the sandbox runtime).
-# Mirrors aixfy-xtend-compiler/build.gradle.kts and
+# Manual rebuild of the AixfyXtend driver + engine jars
+# (compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar +
+# xtend-engine-2.38.0.jar) without Gradle (Gradle daemon TCP is
+# blocked by the sandbox runtime). Mirrors
+# aixfy-xtend-compiler/build.gradle.kts and
 # scripts/rebuild-aixfyc-jar.sh (kotlinc, jvmTarget 11 — the shipped
-# jar's classes are major version 55 — shadow merge of the Xtend
-# engine + the driver).
+# classes are major version 55).
 #
-# Method: full shadow rebuild from the component jars (NOT surgical
+# SPLIT LAYOUT (2026-12-16): the driver jar holds ONLY our classes,
+# obfuscated + jarsigner-signed + token-gated. The Eclipse engine
+# stays merged into ONE jar (the 42 engine jars + stdlib) because
+# the META-INF/services concatenation and the plugin.properties
+# key union (+ EMF package copies) below are load-bearing — but
+# that engine jar is UNSIGNED: signing 14k engine classes made the
+# JVM verify a SHA-256 digest on every class load. The Go side
+# hash-verifies the engine jar against the signed tools manifest
+# before spawning (LibService.AixfyXtendClasspath).
+#
+# Method: full engine rebuild from the component jars (NOT surgical
 # replacement). The 42 engine jars are the exact set the tool's own
 # resolver returns for XtendCoreCoord (verified: COUNT=42, ~26 MB);
 # they are resolved here from the on-disk Maven-layout stores by
 # coordinate, in store order (repo dependencies/ first, then the
 # user store, then the local Maven cache, then the Gradle cache).
 # Merge order is the coordinate list below, first wins on duplicates:
-# driver classes are merged last so they win over any same-named
-# entry (none expected). META-INF/services files are concatenated and
+# (The driver classes ship in their own jar — see split note.) META-INF/services files are concatenated and
 # de-duplicated (Guice/EMF lookups live there — dropping them breaks
 # the compiler). Signatures and root module-info.class are dropped,
 # like shadow does. License/notice/about files are KEPT (first wins):
@@ -25,8 +34,8 @@
 # its license, so attribution is complete even where duplicate
 # license files collapse to one. The driver's own classes are
 # obfuscated with ProGuard 7.4.2 (driver only — the engine jars stay
-# -libraryjars) and the final jar is signed with jarsigner
-# (docs/jar-security.md §3).
+# -libraryjars) and the DRIVER jar is signed with jarsigner
+# (docs/jar-security.md §3); the engine jar is never signed.
 #
 # The merge is done with Python's zipfile, NOT the `jar` tool:
 # `jar xf`/`jar cfm` mangle non-ASCII entry names and synthesize a
@@ -200,8 +209,8 @@ echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 echo "=== proguard (driver classes only) ==="
 # Obfuscate ONLY the driver classes (docs/jar-security.md §3): the
 # 42 engine jars stay -libraryjars, never -injars. The obfuscated
-# classes are merged into the shadow jar below, in place of the
-# plain ones.
+# classes are packaged into the driver jar below, in place of
+# the plain ones.
 python3 - "$WORK/classes" "$WORK/driver-classes.jar" <<'PYEOF'
 import os, sys, zipfile
 src, dst = sys.argv[1], sys.argv[2]
@@ -227,18 +236,16 @@ java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_
 echo "obfuscated driver classes: $(du -h "$WORK/driver-obfuscated.jar" | cut -f1)"
 
 OUT_JAR="$REPO_ROOT/compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar"
+ENGINE_JAR="$REPO_ROOT/compilers/xtend-compiler/xtend-engine-2.38.0.jar"
 mkdir -p "$(dirname "$OUT_JAR")"
 
-echo "=== building shadow jar ==="
-# The coordinate list is passed through for the generated NOTICE file.
-# The obfuscated driver classes are merged in place of the plain
-# ones (they win over any same-named entry, none expected); the
-# .kotlin_module is carried over from the plain classes dir when
-# ProGuard drops it, so the jar keeps it.
-python3 - "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" "${ENGINE_JARS[@]}" "$STDLIB" <<PYEOF
+echo "=== building unsigned merged engine jar ==="
+# The coordinate list is passed through for the generated NOTICE
+# file. Engine inputs ONLY — no driver classes in this jar.
+python3 - "$WORK/engine.jar" "${ENGINE_JARS[@]}" "$STDLIB" <<PYEOF
 import os, sys, zipfile
-out, classes_dir, obfuscated = sys.argv[1], sys.argv[2], sys.argv[3]
-inputs = sys.argv[4:]
+out = sys.argv[1]
+inputs = sys.argv[2:]
 coords = """$(printf '%s\n' "${ENGINE_COORDS[@]}")"""
 seen = {}          # name -> (data, source jar)
 services = {}      # service name -> [lines in first-seen order]
@@ -340,20 +347,8 @@ for src in inputs:
                 continue
             if name not in seen:
                 seen[name] = zin.read(name)
-# AixfyXtend's own classes win over any same-named entry (none expected).
-# These are the OBFUSCATED driver classes (ProGuard output); the
-# manifest ProGuard writes is dropped — the shadow jar has its own.
-with zipfile.ZipFile(obfuscated) as zob:
-    for info in zob.infolist():
-        if info.filename == "META-INF/MANIFEST.MF":
-            continue
-        seen[info.filename] = zob.read(info.filename)
-if "META-INF/aixfyxtend.kotlin_module" not in seen:
-    mod_path = os.path.join(classes_dir, "META-INF/aixfyxtend.kotlin_module")
-    if os.path.isfile(mod_path):
-        seen["META-INF/aixfyxtend.kotlin_module"] = open(mod_path, "rb").read()
 # The merged plugin.properties (key union above) wins over any
-# same-named entry, including a driver copy if one ever appears.
+# same-named entry.
 # The same union ALSO lands at the two EMF package paths (item D,
 # 2026-12-13): DelegatingResourceLocator.getBaseURL() first tries
 # a PACKAGE-relative Class.getResource("plugin.properties") on the
@@ -377,8 +372,6 @@ if plugin_order:
     seen["org/eclipse/emf/common/plugin.properties"] = body
     print(f"plugin.properties: {len(plugin_order)} keys merged from {len(plugin_files)} jars, copied to the two EMF package paths")
 manifest = ("Manifest-Version: 1.0\r\n"
-            "Main-Class: com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt\r\n"
-            "AixfyXtend-Version: 1.0.0\r\n"
             "Xtend-Engine: 2.38.0\r\n\r\n").encode()
 notice = ("AixfyXtend 1.0.0 — bundled components\r\n"
           "======================================\r\n"
@@ -410,26 +403,70 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
     zi.compress_type = zipfile.ZIP_DEFLATED
     zi.external_attr = 0o644 << 16
     zout.writestr(zi, notice)
-print(f"shadow jar: {len(seen)} entries + {len(service_order)} merged services")
+print(f"engine jar: {len(seen)} entries + {len(service_order)} merged services")
 PYEOF
-echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(wc -c < "$WORK/new.jar" | tr -d ' ')"
+echo "rebuilt engine jar: $(du -h "$WORK/engine.jar" | cut -f1) bytes: $(wc -c < "$WORK/engine.jar" | tr -d ' ')"
+cp "$WORK/engine.jar" "$ENGINE_JAR"
+ls -la "$ENGINE_JAR"
+
+echo "=== building driver jar (our classes only) ==="
+python3 - "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" <<'PYEOF'
+import os, sys, zipfile
+out, classes_dir, obfuscated = sys.argv[1], sys.argv[2], sys.argv[3]
+seen = {}
+with zipfile.ZipFile(obfuscated) as zob:
+    for info in zob.infolist():
+        if info.filename == "META-INF/MANIFEST.MF":
+            continue
+        seen[info.filename] = zob.read(info.filename)
+if "META-INF/aixfyxtend.kotlin_module" not in seen:
+    mod_path = os.path.join(classes_dir, "META-INF/aixfyxtend.kotlin_module")
+    if os.path.isfile(mod_path):
+        seen["META-INF/aixfyxtend.kotlin_module"] = open(mod_path, "rb").read()
+manifest = ("Manifest-Version: 1.0\r\n"
+            "Main-Class: com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt\r\n"
+            "AixfyXtend-Version: 1.0.0\r\n"
+            "Xtend-Engine: 2.38.0\r\n\r\n").encode()
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+    zi = zipfile.ZipInfo("META-INF/MANIFEST.MF", date_time=(1980, 1, 1, 0, 0, 0))
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zout.writestr(zi, manifest)
+    for name in sorted(seen):
+        zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = 0o644 << 16
+        zout.writestr(zi, seen[name])
+print(f"driver jar: {len(seen)} entries")
+PYEOF
+echo "rebuilt driver jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(wc -c < "$WORK/new.jar" | tr -d ' ')"
 cp "$WORK/new.jar" "$OUT_JAR"
 ls -la "$OUT_JAR"
 
-echo "=== signing ==="
-# Shade first, sign last (docs/jar-security.md: jarsigner is
-# provenance, not enforcement — the Go-side manifest check is).
-# Fails loudly when the TSA is unreachable: never ship unsigned.
+echo "=== signing (driver only — engine stays unsigned) ==="
+# Sign last (docs/jar-security.md: jarsigner is provenance, not
+# enforcement — the Go-side manifest check is). Fails loudly when
+# the TSA is unreachable: never ship the driver unsigned.
 jarsec_sign_jar "$OUT_JAR"
 
 echo "=== smoke check ==="
-"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt >/dev/null \
+"$JAVA_HOME/bin/javap" -cp "$OUT_JAR:$ENGINE_JAR" com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt >/dev/null \
   || { echo "SMOKE FAIL: AixfyXtendCompilerKt class not found in rebuilt jar"; exit 1; }
 echo "AixfyXtendCompilerKt class OK"
-# jarsigner provenance: the shipped jar must carry a valid signature.
+# jarsigner provenance: the driver jar must carry a valid signature.
 jarsec_verify_jar "$OUT_JAR"
+# The engine jar must be UNSIGNED (the point of the split) and the
+# driver jar must carry no engine classes.
+python3 - "$OUT_JAR" "$ENGINE_JAR" <<'PYEOF'
+import sys, zipfile
+driver = zipfile.ZipFile(sys.argv[1]).namelist()
+assert not any(n.startswith("org/eclipse/") for n in driver), "SMOKE FAIL: engine classes leaked into the driver jar"
+sig = [n for n in zipfile.ZipFile(sys.argv[2]).namelist()
+       if n.startswith("META-INF/") and n.rsplit(".", 1)[-1] in ("SF", "RSA", "DSA", "EC")]
+assert not sig, f"SMOKE FAIL: engine jar is signed ({sig}) — engine must stay unsigned"
+print("engine jar unsigned; driver jar engine-free")
+PYEOF
 # The Xtend compiler needs its runtime libraries on the PROJECT
-# classpath (--cp), not just inside the fat jar: without xbase.lib
+# classpath (--cp), not just inside the engine jar: without xbase.lib
 # + xtend.lib there it fails every file with "Couldn't find the
 # mandatory library 'org.eclipse.xtext.xbase.lib'". The old smoke
 # check passed only by accident — validation crashed on the missing
@@ -451,7 +488,7 @@ SMOKE_CP="$STDLIB:$XBASE_JAR:$XTEND_JAR"
 # the smoke runs and pass it on FD 3 (the Linux channel the Go tool
 # uses). The token is captured into a variable, never echoed.
 SMOKE_TOKEN="$(jarsec_mint_token xtend-driver)"
-java -jar "$OUT_JAR" --version 3<<<"$SMOKE_TOKEN" | grep -q "AixfyXtend 1.0.0" \
+java -cp "$OUT_JAR:$ENGINE_JAR" com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt --version 3<<<"$SMOKE_TOKEN" | grep -q "AixfyXtend 1.0.0" \
   || { echo "SMOKE FAIL: --version did not print AixfyXtend 1.0.0"; exit 1; }
 echo "--version OK"
 # A good file must compile and emit Java; a broken file must exit 1
@@ -467,7 +504,7 @@ class Smoke {
   }
 }
 XEOF
-java -jar "$OUT_JAR" --cp "$SMOKE_CP" --out "$SMOKE_DIR/out" "$SMOKE_DIR/src" 3<<<"$SMOKE_TOKEN" > "$SMOKE_DIR/good.log" 2>&1 \
+java -cp "$OUT_JAR:$ENGINE_JAR" com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt --cp "$SMOKE_CP" --out "$SMOKE_DIR/out" "$SMOKE_DIR/src" 3<<<"$SMOKE_TOKEN" > "$SMOKE_DIR/good.log" 2>&1 \
   || { echo "SMOKE FAIL: good file did not compile"; cat "$SMOKE_DIR/good.log"; exit 1; }
 # 4a regression gate: the merged plugin.properties must carry the
 # diagnostic text — a MissingResourceException here means the key
@@ -487,7 +524,7 @@ echo "diagnostic text present (no MissingResourceException) OK"
 # (see the merge above), byte-identical to the root copy and
 # carrying the diagnostic key — a missing copy means the phone
 # is back to depending on the jar-root URL trim.
-python3 - "$OUT_JAR" <<'PYEOF'
+python3 - "$ENGINE_JAR" <<'PYEOF'
 import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 root = z.read("plugin.properties")
@@ -520,7 +557,7 @@ class Bad {
   }
 }
 XEOF
-if java -jar "$OUT_JAR" --cp "$SMOKE_CP" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 3<<<"$SMOKE_TOKEN" > "$SMOKE_DIR/bad.log" 2>&1; then
+if java -cp "$OUT_JAR:$ENGINE_JAR" com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt --cp "$SMOKE_CP" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 3<<<"$SMOKE_TOKEN" > "$SMOKE_DIR/bad.log" 2>&1; then
   echo "SMOKE FAIL: broken file exited 0"
   exit 1
 fi
@@ -530,7 +567,7 @@ grep -q "undefinedMethodCall" "$SMOKE_DIR/bad.log" \
   || { echo "SMOKE FAIL: broken-file error did not name undefinedMethodCall"; cat "$SMOKE_DIR/bad.log"; exit 1; }
 echo "broken-file exit-1 OK"
 # No-token refusal: the --version run without a token must fail loudly.
-if java -jar "$OUT_JAR" --version > "$WORK/no-token.log" 2>&1; then
+if java -cp "$OUT_JAR:$ENGINE_JAR" com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt --version > "$WORK/no-token.log" 2>&1; then
   echo "SMOKE FAIL: xtend driver ran without a token (expected refusal)"
   exit 1
 fi
