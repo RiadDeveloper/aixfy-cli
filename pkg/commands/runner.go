@@ -803,6 +803,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.docs = docsFlag
+			builder.docsSet = cmd.Flags().Changed("docs")
+			builder.versionedSet = cmd.Flags().Changed("versioned-aix")
 			builder.forceRebuild = forceFlag
 			builder.noDaemon = noDaemonFlag
 			builder.againstAix = againstFlag
@@ -815,14 +817,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "Compress AndroidRuntime.jar harder to make the .aix smaller.")
 	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
-	buildCmd.Flags().BoolVar(&docsFlag, "docs", false, "Generate documentation (out/documentation.md) and block images for this build. Off by default so a plain build only builds the extension; set gen_docs: true in aixfy.yml to always generate them.")
+	buildCmd.Flags().BoolVar(&docsFlag, "docs", false, "Generate documentation (out/documentation.md) and block images for this build. Off by default so a plain build only builds the extension; set gen_docs: true in aixfy.yml to always generate them (--docs=false overrides that for one build).")
 	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "Resolve dependencies with Gradle.")
 	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "Resolve dependencies with Maven.")
 	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Override the minimum Android API level (1-37).")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Keep Kotlin module and metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
-	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
+	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml; --versioned-aix=false overrides that for one build).")
 	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
 	buildCmd.Flags().BoolVar(&noDaemonFlag, "no-daemon", false, "Disable every warm daemon for this build and run each tool in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
 	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
@@ -1871,6 +1873,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.docs = sbDocsFlag
+			builder.docsSet = cmd.Flags().Changed("docs")
+			builder.versionedSet = cmd.Flags().Changed("versioned-aix")
 			builder.forceRebuild = sbForceFlag
 			builder.noDaemon = sbNoDaemonFlag
 			builder.againstAix = sbAgainstFlag
@@ -1938,14 +1942,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "Compress AndroidRuntime.jar harder to make the .aix smaller.")
 	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVarP(&sbBlocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
-	syncBuildCmd.Flags().BoolVar(&sbDocsFlag, "docs", false, "Generate documentation (out/documentation.md) and block images for this build. Off by default so a plain build only builds the extension; set gen_docs: true in aixfy.yml to always generate them.")
+	syncBuildCmd.Flags().BoolVar(&sbDocsFlag, "docs", false, "Generate documentation (out/documentation.md) and block images for this build. Off by default so a plain build only builds the extension; set gen_docs: true in aixfy.yml to always generate them (--docs=false overrides that for one build).")
 	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "Resolve dependencies with Gradle, for both the sync and the build.")
 	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "Resolve dependencies with Maven, for both the sync and the build.")
 	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Override the minimum Android API level (1-37).")
 	syncBuildCmd.Flags().BoolVar(&sbKtFlag, "kt", false, "Keep Kotlin module and metadata while merging dependencies.")
 	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
-	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
+	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml; --versioned-aix=false overrides that for one build).")
 	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Re-sync every dependency and rebuild from scratch, ignoring both caches.")
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	// --against is a build flag like the rest (C-R2): `sync build`

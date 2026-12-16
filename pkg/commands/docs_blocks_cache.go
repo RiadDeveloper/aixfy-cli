@@ -167,6 +167,9 @@ func docsBlocksSharedPaths(dir, key string) (zipPath, metaPath string) {
 // exactly the uncached path.
 func generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
 	if !genDocs && !blocks {
+		if err := removeStaleDocumentation(cwd); err != nil {
+			return err
+		}
 		return removeStaleBlockImages(cwd)
 	}
 	uncached := func() error {

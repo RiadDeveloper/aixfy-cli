@@ -115,9 +115,16 @@ type BuildCommand struct {
 	// stay minimal: docs/blocks are extra outputs, generated
 	// only when asked (flag or gen_docs: true).
 	docs bool
+	// docsSet says --docs was passed explicitly (either value):
+	// --docs=false must override gen_docs: true for one build,
+	// which a plain bool cannot express.
+	docsSet bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
+	// versionedSet is docsSet's twin for --versioned-aix=false
+	// overriding versioned_aix: true.
+	versionedSet bool
 	// againstAix is the explicit previous .aix for the version-bump
 	// guard (see version_guard.go): compare the new build's blocks
 	// against this file instead of the last built .aix. Set from
@@ -1059,6 +1066,25 @@ func shrinkersWillRun(cfg *config.Config, pgBuild, r8Build, keepKotlin bool) boo
 	return runR8 || runProguard
 }
 
+// effectiveDocs resolves --docs against gen_docs: an explicit
+// flag (either value) wins; otherwise gen_docs decides, and a
+// direct caller setting bc.docs still forces docs on.
+func (bc *BuildCommand) effectiveDocs(cfg *config.Config) bool {
+	if bc.docsSet {
+		return bc.docs
+	}
+	return bc.docs || (cfg != nil && cfg.GenDocs)
+}
+
+// effectiveVersionedAix is effectiveDocs' twin for
+// --versioned-aix against versioned_aix.
+func (bc *BuildCommand) effectiveVersionedAix(cfg *config.Config) bool {
+	if bc.versionedSet {
+		return bc.versionedAix
+	}
+	return bc.versionedAix || (cfg != nil && cfg.VersionedAix)
+}
+
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
 	bc.keepKotlin = kt
 	// --keep-manifest is a deprecated compatibility-only alias:
@@ -1328,9 +1354,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	fpOpts := buildstate.FingerprintOptions{
 		GradleLauncherUnused: gradleLauncherUnused,
 		Debug:                debugBuild, Proguard: pgBuild, R8: r8Build,
-		ZipOptimize: zipOptimize, Blocks: blocks, Docs: bc.docs,
+		ZipOptimize: zipOptimize, Blocks: blocks, Docs: bc.effectiveDocs(cfg),
 		Kt:           kt,
-		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
+		VersionedAix: bc.effectiveVersionedAix(cfg), MinSdk: cfg.MinSDK,
 		Alphabetical: alphabetical,
 		NDKVersion:   ndkVersion,
 		CMakeVersion: cmakeVersion,
@@ -7257,7 +7283,7 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	bc.profileNested("assemble build-info checks", stageT0)
 
 	aixName := org + ".aix"
-	if bc.versionedAix || cfg.VersionedAix {
+	if bc.effectiveVersionedAix(cfg) {
 		version := strings.TrimSpace(cfg.Version)
 		if version == "" {
 			version = "1.0"
@@ -8808,6 +8834,18 @@ func removeStaleBlockImages(projectDir string) error {
 	return nil
 }
 
+// removeStaleDocumentation deletes the generated
+// out/documentation.md when a build does not generate docs.
+// Leaving it behind (the old behaviour) shipped stale docs
+// whose block images the same build had just removed.
+func removeStaleDocumentation(projectDir string) error {
+	docPath := filepath.Join(projectDir, "out", "documentation.md")
+	if err := os.Remove(docPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to clear stale documentation: %w", err)
+	}
+	return nil
+}
+
 // docsBlocksJob is the docs + block-images generation running
 // overlapped with the packaging pipeline (see Run). The goroutine
 // captures plain values only — paths and config scalars copied at
@@ -8843,7 +8881,7 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 	if sharedDir != "" {
 		blockPNGCacheDir = filepath.Join(filepath.Dir(sharedDir), "block-png-cache")
 	}
-	genDocs := cfg.GenDocs || bc.docs
+	genDocs := bc.effectiveDocs(cfg)
 	targetPlatform := cfg.TargetPlatform
 	shadowBlocks := cfg.ShadowBlocks
 	blocks := bc.blocks
@@ -8863,6 +8901,11 @@ func (bc *BuildCommand) startDocsBlocks(cfg *config.Config) *docsBlocksJob {
 func generateDocsAndBlocksUncached(rawDir, cwd, blockPNGCacheDir string, genDocs, blocks bool, targetPlatform string, shadowBlocks bool) error {
 	if genDocs {
 		if err := docs.Generate(rawDir, cwd, targetPlatform); err != nil {
+			return err
+		}
+	}
+	if !genDocs {
+		if err := removeStaleDocumentation(cwd); err != nil {
 			return err
 		}
 	}
