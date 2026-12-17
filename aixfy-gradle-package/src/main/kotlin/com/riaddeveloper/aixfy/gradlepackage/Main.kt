@@ -2,6 +2,7 @@ package com.riaddeveloper.aixfy.gradlepackage
 
 import org.gradle.tooling.GradleConnector
 import org.gradle.tooling.events.OperationType
+import org.gradle.tooling.internal.consumer.DefaultGradleConnector
 import org.gradle.tooling.events.ProgressListener
 import org.gradle.tooling.events.download.FileDownloadFinishEvent
 import org.gradle.tooling.events.download.FileDownloadStartEvent
@@ -22,6 +23,7 @@ fun main(args: Array<String>) {
     val tasks = mutableListOf<String>()
     var gradleVersion = "9.9.4"
     var verbose = false
+    var embedded = false
     var maxHeapFlag = ""
 
     var i = 0
@@ -48,6 +50,17 @@ fun main(args: Array<String>) {
             "--verbose" -> {
                 verbose = true
             }
+            "--embedded" -> {
+                // Run Gradle in THIS JVM (Tooling API embedded
+                // mode) instead of spawning a daemon process.
+                // Android forbids exec'ing a java binary from app
+                // data, so the daemon can never start on the
+                // phone; embedded mode needs no second process.
+                // The Go side passes this in the app environment
+                // (and sizes this JVM's heap itself, since there
+                // is no daemon JVM to size).
+                embedded = true
+            }
             "--max-heap" -> {
                 if (i + 1 < args.size) {
                     maxHeapFlag = args[i + 1]
@@ -65,7 +78,7 @@ fun main(args: Array<String>) {
                     // Fail loudly instead.
                     System.err.println(
                         "Error: unknown flag '${args[i]}' (known flags: -p/--project, " +
-                        "-g/--gradle-user-home, -v/--gradle-version, --max-heap, --verbose, --parallel, " +
+                        "-g/--gradle-user-home, -v/--gradle-version, --max-heap, --verbose, --embedded, --parallel, " +
                         "--no-problems-report, -q)."
                     )
                     exitProcess(1)
@@ -159,11 +172,36 @@ fun main(args: Array<String>) {
         connector.useInstallation(installationDir)
         connector.forProjectDirectory(projectDir)
         connector.useGradleUserHomeDir(homeDir)
+        if (embedded) {
+            // Embedded mode is not on the public GradleConnector
+            // API in 9.9.4 (verified with javap: no embedded()
+            // there) — it lives on the internal
+            // DefaultGradleConnector this jar already ships.
+            // The version is pinned (launcher jar and embedded
+            // distribution move together), so the internal call
+            // cannot drift under us; if a future Gradle removes
+            // it, this cast fails loudly at compile time in the
+            // rebuild, never silently on a phone.
+            (connector as DefaultGradleConnector).embedded(true)
+            // No native services in-process on Android: the
+            // distribution's native-platform .so files are glibc
+            // builds Android's bionic linker refuses, and the
+            // resolver needs none of them (no file watching, no
+            // terminal). Gradle falls back to plain Java file
+            // locking. The Go side also passes this as a JVM
+            // -D so it is set before any Gradle class loads.
+            System.setProperty("org.gradle.native", "false")
+        }
 
         // A cold daemon start is otherwise silent for a long time
         // (JVM start + daemon handshake), so say so before the
-        // connect that blocks on it.
-        println("Aixfy Gradle Launcher: Connecting to Gradle daemon...")
+        // connect that blocks on it. Embedded mode has the same
+        // silence while Gradle's jars load into this JVM.
+        if (embedded) {
+            println("Aixfy Gradle Launcher: Starting Gradle in-process (embedded, no daemon)...")
+        } else {
+            println("Aixfy Gradle Launcher: Connecting to Gradle daemon...")
+        }
         val connection = connector.connect()
         try {
             val build = connection.newBuild()
@@ -203,7 +241,17 @@ fun main(args: Array<String>) {
             // list (heap settings from gradle.properties / defaults
             // included), so the IPv4 flag alone dropped them: pass an
             // explicit heap flag alongside it.
-            build.setJvmArguments("-Djava.net.preferIPv4Stack=true", "-Xmx$maxHeap")
+            if (embedded) {
+                // No daemon JVM exists to receive JVM arguments —
+                // this JVM is the build JVM, and the Go side sized
+                // its heap on the launcher command line. File
+                // watching stays off: it needs the native services
+                // disabled above, and a one-shot resolution run
+                // has nothing to watch.
+                build.withArguments("-Dorg.gradle.vfs.watch=false")
+            } else {
+                build.setJvmArguments("-Djava.net.preferIPv4Stack=true", "-Xmx$maxHeap")
+            }
             
             // Redirect standard output and error back to the caller
             build.setStandardOutput(System.out)
@@ -215,6 +263,16 @@ fun main(args: Array<String>) {
             }
         } finally {
             connection.close()
+        }
+        if (embedded) {
+            // An embedded build leaves non-daemon threads behind
+            // (proven in the sandbox: the JVM sat alive after
+            // BUILD SUCCESSFUL until killed), so falling off
+            // main() would hang the sync forever. This launcher
+            // is a one-shot process — flush and exit explicitly.
+            System.out.flush()
+            System.err.flush()
+            exitProcess(0)
         }
     } catch (e: Exception) {
         System.err.println("Aixfy Gradle Launcher Error: ${e.message}")

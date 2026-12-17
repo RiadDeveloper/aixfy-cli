@@ -16,13 +16,75 @@ import (
 // seam (or the real JDK, for the keystore) — the suite runs on
 // desktop, where runtime.GOOS never says android.
 
-// N1: Gradle is refused on Android, Termux mode included — the
-// daemon spawns <java.home>/bin/java, a files-dir binary Android
-// refuses to exec, and no exec-able JDK home exists for it.
-func TestAndroidRefusesGradle(t *testing.T) {
-	for _, goos := range []string{"android", "linux", "darwin", "windows"} {
-		if got := androidRefusesGradle(goos); got != (goos == "android") {
-			t.Errorf("androidRefusesGradle(%q) = %v, want %v", goos, got, goos == "android")
+// N1 (superseded 2026-12-17): Gradle is no longer refused on
+// Android — it runs embedded in the launcher JVM, so no daemon
+// ever spawns <java.home>/bin/java for Android to refuse. The
+// routing decision: embedded on Android and in the app
+// environment (AIXFY_TERMUX_ENV=1, which also makes the phone
+// path exercisable on desktop), daemon everywhere else.
+func TestGradleEmbeddedMode(t *testing.T) {
+	cases := []struct {
+		goos   string
+		appEnv bool
+		want   bool
+	}{
+		{"android", false, true},
+		{"android", true, true},
+		{"linux", true, true},
+		{"darwin", true, true},
+		{"windows", true, true},
+		{"linux", false, false},
+		{"darwin", false, false},
+		{"windows", false, false},
+	}
+	for _, c := range cases {
+		if got := gradleEmbeddedMode(c.goos, c.appEnv); got != c.want {
+			t.Errorf("gradleEmbeddedMode(%q, %v) = %v, want %v", c.goos, c.appEnv, got, c.want)
+		}
+	}
+	// The app environment is exactly AIXFY_TERMUX_ENV=1.
+	t.Setenv("AIXFY_TERMUX_ENV", "1")
+	if !gradleEmbeddedMode("linux", isAppTermuxEnv()) {
+		t.Error("AIXFY_TERMUX_ENV=1 must route Gradle to embedded mode")
+	}
+	t.Setenv("AIXFY_TERMUX_ENV", "")
+	if gradleEmbeddedMode("linux", isAppTermuxEnv()) {
+		t.Error("desktop without AIXFY_TERMUX_ENV must keep the daemon path")
+	}
+}
+
+// Embedded mode never shares the daemon's Gradle user home: an
+// idle daemon holds the journal cache lock there and an embedded
+// run sharing it dies on LockTimeoutException.
+func TestGradleUserHomeDir(t *testing.T) {
+	if got, want := gradleUserHomeDir("/home/u", false), filepath.Join("/home/u", ".aixfy-gradle"); got != want {
+		t.Errorf("desktop gradle home = %q, want %q", got, want)
+	}
+	if got, want := gradleUserHomeDir("/home/u", true), filepath.Join("/home/u", ".aixfy-gradle-embedded"); got != want {
+		t.Errorf("embedded gradle home = %q, want %q", got, want)
+	}
+}
+
+// The embedded heap knob: same default and validation as the
+// daemon heap, so a typo cannot smuggle JVM flags in.
+func TestGradleEmbeddedHeap(t *testing.T) {
+	cases := []struct {
+		raw  string
+		heap string
+		ok   bool
+	}{
+		{"", "2g", true},
+		{"512m", "512m", true},
+		{"1G", "1G", true},
+		{" 768M ", "768M", true},
+		{"2g -XX:+UseG1GC", "2g", false},
+		{"huge", "2g", false},
+		{"-Xmx4g", "2g", false},
+	}
+	for _, c := range cases {
+		heap, ok := gradleEmbeddedHeap(c.raw)
+		if heap != c.heap || ok != c.ok {
+			t.Errorf("gradleEmbeddedHeap(%q) = (%q, %v), want (%q, %v)", c.raw, heap, ok, c.heap, c.ok)
 		}
 	}
 }

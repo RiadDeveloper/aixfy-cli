@@ -403,16 +403,54 @@ type SyncOptions struct {
 	DeferIDERefresh bool
 }
 
-// androidRefusesGradle reports whether the Gradle resolver must be
-// refused on this OS: on Android the Gradle daemon spawns
-// <java.home>/bin/java, a files-dir binary Android refuses to exec,
-// and no exec-able JDK home exists for it on the phone — so Gradle
-// is refused even in Termux mode (the old gate exempted Termux-like
-// envs, which assumed a real JDK on PATH that the app never has).
-// goos is a parameter so the decision is unit-testable on desktop;
-// the only OS that refuses is android.
-func androidRefusesGradle(goos string) bool {
-	return goos == "android"
+// gradleEmbeddedMode reports whether the Gradle resolver must run
+// Gradle in-process (Tooling API embedded mode, launcher
+// --embedded) instead of spawning a Gradle daemon: on Android the
+// daemon spawns <java.home>/bin/java, a files-dir binary Android
+// refuses to exec, and no exec-able JDK home exists for it on the
+// phone — so Gradle runs inside the launcher JVM the jvm-runner
+// already started, with no second java exec at all. The app
+// environment (AIXFY_TERMUX_ENV=1) selects it too, so the phone
+// path is exercisable on a desktop by setting that one variable.
+// Desktop outside the app keeps the daemon path unchanged.
+// goos/appEnv are parameters so the decision is unit-testable.
+func gradleEmbeddedMode(goos string, appEnv bool) bool {
+	return goos == "android" || appEnv
+}
+
+// gradleUserHomeDir is the Gradle user home for a resolution
+// run. Embedded mode gets its OWN home
+// (~/.aixfy-gradle-embedded), never the daemon's
+// ~/.aixfy-gradle: an idle desktop daemon holds the journal
+// cache lock in its home, and an embedded run sharing that home
+// timed out after 60s with LockTimeoutException (proven in the
+// sandbox 2026-12-17). On the phone only the embedded home ever
+// exists, so nothing is duplicated there; the distribution
+// extracts into it on first real-dependency sync.
+func gradleUserHomeDir(userHome string, embedded bool) string {
+	if embedded {
+		return filepath.Join(userHome, ".aixfy-gradle-embedded")
+	}
+	return filepath.Join(userHome, ".aixfy-gradle")
+}
+
+// gradleEmbeddedHeap is the heap for the launcher JVM in embedded
+// mode: there is no daemon JVM to size, so the Go side puts the
+// -Xmx on the launcher command line itself. Same knob and same
+// default as the daemon heap (AIXFY_GRADLE_MAX_HEAP, else 2g) and
+// the same plain-size validation, so a typo can never smuggle
+// extra JVM flags in; an invalid value reports ok=false and the
+// caller warns and uses 2g, exactly like the launcher does for
+// the daemon.
+func gradleEmbeddedHeap(raw string) (heap string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "2g", true
+	}
+	if !regexp.MustCompile(`^\d+[gGmM]$`).MatchString(raw) {
+		return "2g", false
+	}
+	return raw, true
 }
 
 func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven bool) int {
@@ -584,54 +622,16 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		defer unlock()
 	}
 
-	// Android: Gradle-on-device is not available — the Gradle
-	// daemon spawns <java.home>/bin/java, and on the phone that is
-	// the bundled JDK's files-dir binary, which Android refuses to
-	// exec (the same EACCES the JVM runner exists to avoid). There
-	// is no exec-able JDK home to point the daemon at instead:
-	// installing a second (Termux) JDK would cost ~300 MB and is
-	// impossible anyway (no apt on the phone: prefix exec is
-	// blocked), and pointing the daemon at the runner is unproven
-	// (Gradle reads the JDK layout from the home). So Maven is the
-	// only resolver on Android. An explicit --gradle is a loud
-	// refusal (the user asked for something that cannot work); a
-	// `resolver: gradle` in aixfy.yml falls back to Maven with a
-	// warning, so a project written on desktop still syncs on the
-	// phone.
-	//
-	// No Termux-mode exception: the old gate let Gradle through
-	// when termuxLikeEnv() was true, on the assumption that a
-	// Termux-like environment HAS a real JDK and a real Gradle
-	// daemon. The app never has one — the bundle java is never
-	// symlinked onto PATH (it cannot be exec'd there), openjdk is
-	// deliberately not apt-installed, and the bundled JDK is
-	// reachable only through the JVM runner, which the daemon
-	// cannot use. Desktop is untouched: the GOOS check
-	// short-circuits first, so this block never runs there.
-	//
-	// This gate runs BEFORE the cache-clearing flags below:
-	// --del-remote/--del-local are destructive, and the old
-	// order deleted the remote deps first and only then
-	// refused --gradle.
-	//
-	// The yml fallback is a local flag, NOT a cfg.Resolver
-	// mutation: cfg.Resolver is the yml/flag value and
-	// saveSyncMetadata records it — mutating it here used to
-	// save "maven" to last_sync.json, so a later desktop sync
-	// saw a resolver mismatch vs the yml and re-synced for no
-	// reason.
-	androidMavenFallback := false
-	if androidRefusesGradle(runtime.GOOS) {
-		if useGradle {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err("The Gradle resolver is not available on Android: the Gradle daemon spawns <java.home>/bin/java, which is a files-dir binary Android refuses to exec, and there is no exec-able JDK home for it on the phone. Use --maven, or remove `resolver: gradle` from aixfy.yml.")
-			return 1
-		}
-		if cfg != nil && cfg.Resolver == "gradle" {
-			dc.lgr.Warn("`resolver: gradle` in aixfy.yml is not available on Android — the Gradle daemon cannot run on the phone (it spawns the bundled JDK's java, which Android refuses to exec) — syncing with Maven instead.")
-			androidMavenFallback = true
-		}
-	}
+	// Android: Gradle runs in-process. The Gradle daemon spawns
+	// <java.home>/bin/java, and on the phone that is the bundled
+	// JDK's files-dir binary, which Android refuses to exec (the
+	// same EACCES the JVM runner exists to avoid), and there is no
+	// exec-able JDK home to point a daemon at. So in the app
+	// environment the launcher runs Gradle embedded in its own
+	// JVM (gradleEmbeddedMode) — no second java exec, no Maven
+	// fallback, the same resolution as desktop. An explicit
+	// --gradle and a `resolver: gradle` in aixfy.yml both take
+	// that path on the phone exactly as on desktop.
 
 	// The cache-clearing flags are terminal: deleting the cache and
 	// then syncing would immediately re-download everything that
@@ -1116,7 +1116,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			}
 		} else {
 			dc.lgr.StartTaskWhy("Project libraries", "downloading the libraries your extension uses")
-			if err := dc.syncProjectDeps(cfg, extProvidedCoords, extCoords, androidMavenFallback, opts.NoSources, force); err != nil {
+			if err := dc.syncProjectDeps(cfg, extProvidedCoords, extCoords, opts.NoSources, force); err != nil {
 				dc.lgr.StopTask(false)
 				dc.lgr.Err(err.Error())
 				return 1
@@ -3575,7 +3575,7 @@ func projectSyncCoords(cfg *config.Config) (compile, provided []string) {
 // reason about — plus silently switching resolvers changes which
 // versions resolve. So a resolution failure fails loudly with
 // Gradle's error; the user retries explicitly with --maven.
-func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compileCoords []string, androidMavenFallback, noSources, force bool) error {
+func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compileCoords []string, noSources, force bool) error {
 	// Zero-download fresh setup (2026-12-14, widened
 	// 2026-12-15): a project whose only roots are bundled
 	// coordinates — the Xtend runtime pair the sync injects, or
@@ -3597,8 +3597,8 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 	// (ExtensionDependencies sorts by coordinate), so the .aix
 	// stays byte-identical. This holds whatever resolver the
 	// project names — there is nothing for Gradle to resolve —
-	// and on Android it is the same Maven path the phone
-	// already used, now with the offline guarantee on top. A
+	// on Android too: the embedded Gradle path below is only
+	// for real user dependencies. A
 	// root that is not a bundled coordinate is a real user
 	// dependency: the configured resolver runs below and may
 	// download it.
@@ -3621,9 +3621,15 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 			return fmt.Errorf("the bundled runtime closure is incomplete: %v — the Aixfy install is incomplete (compilers/xtend-runtime or compilers/kotlin-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
 		}
 	}
-	if cfg.Resolver == "gradle" && !androidMavenFallback {
+	if cfg.Resolver == "gradle" {
 		if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, providedCoords, compileCoords, noSources, force); err != nil {
-			if errors.Is(err, errGradleJarUnavailable) {
+			// The jar-unavailable Maven fallback is a desktop
+			// fresh-clone rescue (un-pulled Git LFS pointer). In
+			// the app the launcher jar ships in the bundle, so
+			// an unusable jar there is a broken install — fail
+			// loudly instead of silently switching resolvers on
+			// the phone.
+			if errors.Is(err, errGradleJarUnavailable) && !gradleEmbeddedMode(runtime.GOOS, isAppTermuxEnv()) {
 				dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
 				if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, false); err != nil {
 					return fmt.Errorf("Failed to sync project dependencies using Maven fallback: %v", err)
@@ -4248,19 +4254,36 @@ task printDependencyGraph {
 // progress comes from streaming the launcher's stdout/stderr as
 // they arrive (see the LogCallback at the call site), not from a
 // console flag.
-func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string) []string {
+//
+// embedded=true (Android / app environment, gradleEmbeddedMode)
+// runs Gradle inside the launcher JVM: --embedded tells the
+// launcher, -Xmx sizes that JVM (there is no daemon JVM to size —
+// heap comes from gradleEmbeddedHeap), and
+// -Dorg.gradle.native=false keeps Gradle off its glibc
+// native-platform .so files, which Android's bionic linker
+// refuses; the resolver needs no native services. Desktop
+// (embedded=false) argv is byte-identical to before.
+func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string, embedded bool, heap string) []string {
 	args := []string{
 		// Force IPv4 for the launcher JVM: on hosts where localhost
 		// resolves to ::1 first, the Tooling API client cannot talk to
 		// its daemon ("Could not receive a message from the daemon").
 		// The launcher also passes the same flag to the daemon itself.
 		"-Djava.net.preferIPv4Stack=true",
+	}
+	if embedded {
+		args = append(args, "-Dorg.gradle.native=false", "-Xmx"+heap)
+	}
+	args = append(args,
 		"-jar", gradleJar,
 		"-p", resolverDir,
 		"printDependencyPaths",
 		"printDependencyGraph",
 		"--parallel",
 		"--no-problems-report",
+	)
+	if embedded {
+		args = append(args, "--embedded")
 	}
 	if gradleUserHome != "" {
 		args = append(args, "--gradle-user-home", gradleUserHome)
@@ -4401,17 +4424,25 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 		return err
 	}
 
-	// The launcher + Gradle daemon always run on the system JDK, even
-	// when the project pins its own `java_home`: the daemon needs JDK
-	// 17+, and resolving dependencies does not depend on the project's
-	// compile JDK. The project's JDK is used for javac/kotlinc instead.
+	// The launcher (and, on desktop, its Gradle daemon) always runs
+	// on the system JDK, even when the project pins its own
+	// `java_home`: Gradle needs JDK 17+, and resolving dependencies
+	// does not depend on the project's compile JDK. The project's
+	// JDK is used for javac/kotlinc instead. On Android the system
+	// java is the jvm-runner, and Gradle runs embedded in that
+	// JVM — no daemon process, no second java exec.
 	javaExe := dc.fs.SystemJavaExe()
 
+	embedded := gradleEmbeddedMode(runtime.GOOS, isAppTermuxEnv())
 	gradleUserHome := ""
 	if userHome, err := os.UserHomeDir(); err == nil {
-		gradleUserHome = filepath.Join(userHome, ".aixfy-gradle")
+		gradleUserHome = gradleUserHomeDir(userHome, embedded)
 	}
-	args := gradleResolverArgs(gradleJar, resolverDir, gradleUserHome)
+	heap, heapOK := gradleEmbeddedHeap(os.Getenv("AIXFY_GRADLE_MAX_HEAP"))
+	if embedded && !heapOK {
+		dc.lgr.Warn(fmt.Sprintf("ignoring invalid Gradle heap %q (from AIXFY_GRADLE_MAX_HEAP; expected a size like 512m or 2g) - using 2g.", os.Getenv("AIXFY_GRADLE_MAX_HEAP")))
+	}
+	args := gradleResolverArgs(gradleJar, resolverDir, gradleUserHome, embedded, heap)
 
 	// Token "gradle-package": the Gradle launcher jar validates it
 	// on startup. This site used to drive exec.Command directly

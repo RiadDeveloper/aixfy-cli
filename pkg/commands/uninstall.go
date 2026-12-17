@@ -691,11 +691,14 @@ func (u *UninstallCommand) collectTargets(exePath string) ([]uninstallTarget, st
 		}
 	}
 
-	// The Gradle module cache the installer creates next to home.
+	// The Gradle module cache the installer creates next to home,
+	// plus the embedded-mode home (Android/app resolution).
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if gradleHome := filepath.Join(home, ".aixfy-gradle"); isSafeToRemove(gradleHome) {
-			if _, err := os.Stat(gradleHome); err == nil {
-				targets = append(targets, uninstallTarget{path: gradleHome, what: "Gradle cache"})
+		for _, name := range []string{".aixfy-gradle", ".aixfy-gradle-embedded"} {
+			if gradleHome := filepath.Join(home, name); isSafeToRemove(gradleHome) {
+				if _, err := os.Stat(gradleHome); err == nil {
+					targets = append(targets, uninstallTarget{path: gradleHome, what: "Gradle cache"})
+				}
 			}
 		}
 	}

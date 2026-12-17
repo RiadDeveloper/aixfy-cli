@@ -56,14 +56,15 @@
 set -euo pipefail
 
 GRADLE_VERSION="9.9.4"
-# Bump: the base is the currently shipped jar
-# (tools/aixfy-gradle-9.9.3.jar). To bump the Gradle version again,
-# set PREV_VERSION to the currently shipped version and
+# Same-version rebuild (2026-12-17, embedded-mode launcher flag):
+# the base is the currently shipped jar
+# (tools/aixfy-gradle-9.9.4.jar) and PREV_VERSION == GRADLE_VERSION,
+# so the tooling-api and distribution swaps are no-ops and only
+# this module's own classes change. To bump the Gradle version
+# again, set PREV_VERSION to the currently shipped version and
 # GRADLE_VERSION to the new one, and the swap replaces the old
-# payload with the new one. (A same-version rebuild sets both to
-# the shipped version; then the tooling-api and distribution swaps
-# are no-ops and only this module's own classes change.)
-PREV_VERSION="9.9.3"
+# payload with the new one.
+PREV_VERSION="9.9.4"
 # SHA-1 of gradle-tooling-api-$GRADLE_VERSION.jar as published on
 # repo.gradle.org (Gradle's own repo; the artifact is NOT on Maven
 # Central). Verify with: sha1sum <jar> (the .sha1 file beside it on
@@ -73,7 +74,7 @@ TOOLING_API_SHA1="cc0b714c8dcaf70bb1558f896b073dc523f98a46"
 # drop set when the old jar is no longer in the Gradle cache (it is
 # the value this script carried for 9.9.3 before the bump; the
 # download below verifies it before trusting it).
-OLD_TOOLING_API_SHA1="71ddca1b69e6b80a014d0fef4ab09defb7dc6328"
+OLD_TOOLING_API_SHA1="cc0b714c8dcaf70bb1558f896b073dc523f98a46"
 # SHA-256 of gradle-$GRADLE_VERSION-bin.zip as published by
 # https://services.gradle.org/distributions/ (checksumUrl beside it).
 GRADLE_ZIP_SHA256="b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b"
@@ -424,4 +425,29 @@ fi
 grep -q "refusing to run" "$WORK/no-token.log" \
   || { echo "SMOKE FAIL: launcher failure did not name the token refusal"; cat "$WORK/no-token.log"; exit 1; }
 echo "no-token refusal OK"
+# Embedded mode (Android path): Gradle runs in the launcher JVM,
+# no daemon. A trivial task in a throwaway project with its own
+# Gradle user home (so the distribution extracts there, never into
+# the real ~/.aixfy-gradle). The run must EXIT — an embedded build
+# leaves non-daemon threads behind, and the launcher's explicit
+# exitProcess(0) is what ends it; timeout turns a hang into a
+# smoke failure instead of a stuck rebuild.
+mkdir -p "$WORK/embedded-proj"
+cat > "$WORK/embedded-proj/settings.gradle" <<'EOF'
+rootProject.name = 'embedded-smoke'
+EOF
+cat > "$WORK/embedded-proj/build.gradle" <<'EOF'
+task helloEmbedded { doLast { println 'HELLO-EMBEDDED-OK' } }
+EOF
+if ! timeout 600 java -Dorg.gradle.native=false -Xmx1g -jar "$OUT_JAR" -p "$WORK/embedded-proj" -g "$WORK/embedded-home" --embedded helloEmbedded > "$WORK/embedded.log" 2>&1 3<<<"$SMOKE_TOKEN"; then
+  echo "SMOKE FAIL: embedded run failed or hung"; cat "$WORK/embedded.log"; exit 1
+fi
+grep -q "HELLO-EMBEDDED-OK" "$WORK/embedded.log" \
+  || { echo "SMOKE FAIL: embedded run did not execute the task"; cat "$WORK/embedded.log"; exit 1; }
+grep -q "in-process (embedded, no daemon)" "$WORK/embedded.log" \
+  || { echo "SMOKE FAIL: embedded run did not announce in-process mode"; cat "$WORK/embedded.log"; exit 1; }
+if [ -d "$WORK/embedded-home/daemon" ]; then
+  echo "SMOKE FAIL: embedded run created a daemon dir"; ls "$WORK/embedded-home"; exit 1
+fi
+echo "embedded in-process run OK (no daemon, clean exit)"
 echo "smoke check passed"

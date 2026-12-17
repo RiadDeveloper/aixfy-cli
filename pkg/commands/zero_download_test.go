@@ -88,7 +88,7 @@ func TestSyncDefaultXtendOfflineNoGradle(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Xtend = true
 	cfg.Resolver = "gradle" // the desktop default: must not spawn Gradle
-	if err := dc.syncProjectDeps(cfg, nil, services.XtendRuntimeLibCoords(), false, false, false); err != nil {
+	if err := dc.syncProjectDeps(cfg, nil, services.XtendRuntimeLibCoords(), false, false); err != nil {
 		t.Fatalf("default Xtend sync (offline, dead proxy): %v", err)
 	}
 	keys := lib.ExtensionDepsBox.Keys()
@@ -147,7 +147,7 @@ func TestSyncDeclaredBundledStdlibOfflineNoGradle(t *testing.T) {
 			dc := NewDepsCommand(fs, services.NewLogger(), lib)
 			cfg := config.NewDefaultConfig()
 			cfg.Resolver = "gradle" // the desktop default: must not spawn Gradle
-			if err := dc.syncProjectDeps(cfg, tc.provided, tc.compile, false, false, false); err != nil {
+			if err := dc.syncProjectDeps(cfg, tc.provided, tc.compile, false, false); err != nil {
 				t.Fatalf("declared-stdlib sync (offline, dead proxy): %v", err)
 			}
 			foundStdlib := false
@@ -202,7 +202,7 @@ func TestSyncDefaultXtendBrokenBundleFailsLoudly(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Xtend = true
 	cfg.Resolver = "gradle"
-	err = dc.syncProjectDeps(cfg, nil, services.XtendRuntimeLibCoords(), false, false, false)
+	err = dc.syncProjectDeps(cfg, nil, services.XtendRuntimeLibCoords(), false, false)
 	if err == nil {
 		t.Fatal("broken bundled Xtend runtime must fail loudly, not download")
 	}

@@ -1516,13 +1516,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	ndkVersion, cmakeVersion, stripVersion, aidlVersion := bc.fingerprintToolchainVersions(cfg)
 	// The Gradle launcher jar is a fingerprint input only when
 	// the sync can actually reach Gradle: a non-Gradle resolver,
-	// Android (Gradle refused), no remote roots, or only
-	// bundled roots (offline resolution) never execute it, so
-	// hashing its 140 MB on a fresh install is pure cold-build
-	// cost. Adding a real dependency later changes aixfy.yml
-	// and flips this back, so the skip stays sound.
+	// no remote roots, or only bundled roots (offline
+	// resolution) never execute it, so hashing its 140 MB on a
+	// fresh install is pure cold-build cost. (Android reaches
+	// Gradle too now — embedded in the launcher JVM.) Adding a
+	// real dependency later changes aixfy.yml and flips this
+	// back, so the skip stays sound.
 	gradleLauncherUnused := true
-	if (cfg.Resolver == "gradle" || cfg.Resolver == "") && !androidRefusesGradle(runtime.GOOS) {
+	if cfg.Resolver == "gradle" || cfg.Resolver == "" {
 		compileRoots, providedRoots := projectSyncCoords(cfg)
 		if len(compileRoots)+len(providedRoots) > 0 && !onlyBundledRoots(compileRoots, providedRoots) {
 			gradleLauncherUnused = false

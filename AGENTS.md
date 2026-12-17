@@ -109,11 +109,52 @@ directly. Workaround in this sandbox: `aixfy sync --maven` /
 `aixfy build --maven` (the built-in Maven engine is unaffected), or
 keep every dependency pre-cached. A Gradle sync that needs a new
 artifact fails loudly; it does not fall back to Maven automatically
-(the fallback covers only a missing/unusable Gradle launcher jar —
-see the comment at the fallback in `pkg/commands/deps.go`, RunSync).
+(the fallback covers only a missing/unusable Gradle launcher jar
+on desktop — see `syncProjectDeps` in `pkg/commands/deps.go`).
 Gradle is also slow here (~60 s warm, ~150–240 s cold for a
 2-coordinate sync: every invocation cold-starts a JVM and a daemon
 on a 1.5-CPU sandbox); that is not a defect either.
+
+## Gradle on Android: embedded, no daemon (2026-12-17)
+
+Gradle resolution works in the Android app like desktop. The
+daemon path cannot (it spawns `<java.home>/bin/java`, which
+Android refuses to exec from app data), so in the app environment
+(`gradleEmbeddedMode`: GOOS android OR `AIXFY_TERMUX_ENV=1`) the
+launcher jar runs Gradle **embedded in its own JVM** — the
+jvm-runner JVM that already started it — via `--embedded`.
+Public `GradleConnector` has no `embedded()` in 9.9.4 (javap
+verified); it is on the internal `DefaultGradleConnector` the
+pinned tooling-api jar already ships, so a Gradle bump that
+removes it fails at launcher compile time, never on a phone.
+Desktop argv/behaviour is byte-identical (daemon). Default
+resolver is Gradle on every platform; bundled-only/empty syncs
+still never spawn Gradle. Embedded specifics, all proven in the
+sandbox with `AIXFY_TERMUX_ENV=1` + a throwaway HOME:
+
+- Own Gradle user home `~/.aixfy-gradle-embedded`, never the
+  daemon's `~/.aixfy-gradle`: an idle daemon holds the journal
+  cache lock there and a sharing embedded run died on
+  `LockTimeoutException` after 60 s. Distribution extracts there
+  on first real-dependency sync (~149 MB, accepted).
+- `-Dorg.gradle.native=false` (Go argv + launcher property) and
+  `-Dorg.gradle.vfs.watch=false`: the distribution's
+  native-platform `.so` files are glibc builds bionic refuses;
+  the resolver needs no native services. Heap is `-Xmx` on the
+  launcher JVM (`AIXFY_GRADLE_MAX_HEAP`, default 2g, same
+  validation as the daemon heap) — there is no daemon JVM.
+- The launcher `exitProcess(0)`s after an embedded build: the
+  JVM otherwise hangs on non-daemon threads after BUILD
+  SUCCESSFUL (proven; the rebuild script's embedded smoke pins
+  the clean exit and the absence of a daemon dir).
+- No Maven fallback in embedded mode, not even for an unusable
+  launcher jar (that rescue is desktop fresh-clone only); a
+  resolution failure fails loudly with Gradle's error.
+- Sandbox numbers: embedded sync gson+commons-lang3 cold
+  (fresh extraction) 43 s, warm 19 s; artifact set/scopes/edges
+  identical to Maven and to desktop-daemon Gradle. Only a phone
+  can prove: bionic/JVM-bridge classloading of the full Gradle
+  distribution, real-network downloads, and memory on device.
 
 ## AixfyXtend driver (Phase 1, 2026-11-23)
 

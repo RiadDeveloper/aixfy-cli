@@ -431,8 +431,8 @@ func termuxEnvJavaPath(goos, bridge string) (string, error) {
 // without it); missing native tools only warn (Java-only builds
 // still work). On Android the java probed is the JVM bridge, not
 // PATH java (see termuxEnvJavaPath): the app has no java on PATH,
-// and Gradle is refused on Android anyway — the probe only
-// confirms the bridge runs.
+// and Gradle runs embedded in the bridge JVM — the probe confirms
+// the bridge (and therefore embedded Gradle) can start.
 func (d *DoctorCommand) checkTermuxEnv() doctorCheck {
 	return d.checkTermuxEnvFor(runtime.GOOS)
 }

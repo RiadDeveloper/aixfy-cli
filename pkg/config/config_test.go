@@ -203,6 +203,15 @@ func TestLoadConfigResolverSet(t *testing.T) {
 	}
 }
 
+// The default resolver is Gradle on every platform (Android runs
+// it embedded in the launcher JVM; bundled-only projects never
+// spawn it). No GOOS branch may reintroduce a Maven default.
+func TestDefaultResolverIsGradle(t *testing.T) {
+	if got := NewDefaultConfig().Resolver; got != "gradle" {
+		t.Fatalf("NewDefaultConfig().Resolver = %q, want gradle", got)
+	}
+}
+
 // java_version: — 11, 17, 21 only; unset means the 1.8 default.
 // Non-integer YAML scalars (17.5, "17") are rejected at decode time,
 // like compile_sdk.

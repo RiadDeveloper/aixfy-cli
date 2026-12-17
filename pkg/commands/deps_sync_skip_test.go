@@ -69,7 +69,7 @@ func TestProjectSyncCoordsXtend(t *testing.T) {
 }
 
 func TestGradleResolverArgs(t *testing.T) {
-	args := gradleResolverArgs("/tools/gradle-launcher.jar", "/tmp/resolver", "/home/u/.aixfy-gradle")
+	args := gradleResolverArgs("/tools/gradle-launcher.jar", "/tmp/resolver", "/home/u/.aixfy-gradle", false, "2g")
 	if slices.Contains(args, "-q") {
 		t.Fatalf("args %v contain -q, which suppresses the download lines the live stream shows", args)
 	}
@@ -93,7 +93,46 @@ func TestGradleResolverArgs(t *testing.T) {
 		t.Fatalf("args %v contain --console=plain, which the Gradle launcher jar rejects", args)
 	}
 	// No Gradle user home configured: no flag at all, not an empty one.
-	if args := gradleResolverArgs("/tools/gradle-launcher.jar", "/tmp/resolver", ""); slices.Contains(args, "--gradle-user-home") {
+	if args := gradleResolverArgs("/tools/gradle-launcher.jar", "/tmp/resolver", "", false, "2g"); slices.Contains(args, "--gradle-user-home") {
 		t.Fatalf("args %v pass --gradle-user-home with no home configured", args)
+	}
+	// Desktop argv is exactly the pre-embedded argv: no
+	// --embedded, no heap, no native-off property leaks in.
+	wantDesktop := []string{
+		"-Djava.net.preferIPv4Stack=true",
+		"-jar", "/tools/gradle-launcher.jar",
+		"-p", "/tmp/resolver",
+		"printDependencyPaths",
+		"printDependencyGraph",
+		"--parallel",
+		"--no-problems-report",
+		"--gradle-user-home", "/home/u/.aixfy-gradle",
+	}
+	if !slices.Equal(args, wantDesktop) {
+		t.Fatalf("desktop args = %v, want exactly %v", args, wantDesktop)
+	}
+}
+
+// Embedded (Android/app) argv: Gradle runs in the launcher JVM,
+// so the launcher gets --embedded, its heap on its own command
+// line, and native services off (glibc .so files Android refuses).
+// The task names and streaming flags stay identical to desktop.
+func TestGradleResolverArgsEmbedded(t *testing.T) {
+	args := gradleResolverArgs("/tools/gradle-launcher.jar", "/tmp/resolver", "/home/u/.aixfy-gradle", true, "512m")
+	want := []string{
+		"-Djava.net.preferIPv4Stack=true",
+		"-Dorg.gradle.native=false",
+		"-Xmx512m",
+		"-jar", "/tools/gradle-launcher.jar",
+		"-p", "/tmp/resolver",
+		"printDependencyPaths",
+		"printDependencyGraph",
+		"--parallel",
+		"--no-problems-report",
+		"--embedded",
+		"--gradle-user-home", "/home/u/.aixfy-gradle",
+	}
+	if !slices.Equal(args, want) {
+		t.Fatalf("embedded args = %v, want exactly %v", args, want)
 	}
 }
