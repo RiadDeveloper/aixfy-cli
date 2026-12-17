@@ -802,6 +802,10 @@ NDK r30 (30.0.16248370, the current LTS) with SDK cmake 3.22.1 is the install ta
 
 `NativeCppTest` (`~/workspace/aixfy-test-projects/NativeCppTest/`, a real JNI extension — `computeValue(a, b)` returns `a * 1000 + b` from C++) builds to a 14,372 B `.aix` (SHA-256 `910b6cb0…b1ba09dc82b75`); its `.so` files are 5,304 / 7,064 / 6,464 B unstripped and 2,452 / 3,640 / 3,656 B after strip (native total 9,748 B, was 18,832 B); with `strip: false` the same build is 23,456 B.
 
+#### On the phone (Android app)
+
+The Aixfy Android app compiles C/C++ on-device: it bundles an arm64 clang/lld/llvm-strip (as native libraries, the only place Android lets an app exec from) plus a trimmed sysroot, and the CLI drives clang directly — no CMake, Ninja or NDK on the phone. Same flags as desktop (`-Oz -flto`, section GC, hidden visibility, `c++_static`, 16 KB page-size flags), same ABIs (arm64-v8a + armeabi-v7a by default, x86_64 opt-in), same staging/strip/size report. The CMakeLists subset it understands: `add_library` (SHARED/MODULE/STATIC/OBJECT), `target_sources` / `target_include_directories` / `target_compile_definitions` / `target_compile_options` / `target_link_libraries` / `target_link_options`, `include_directories`, `add_definitions`, `find_library`, `file(GLOB…)`, `set()` variables and `if(ANDROID)` blocks. Anything outside that subset (generator expressions, `add_subdirectory`, `find_package`, custom commands…) fails loudly naming the construct — build such a project on desktop, where full CMake runs. `native.platform` above 35 also needs desktop (the bundled sysroot tops out at API 35).
+
 ### AIDL sources (`.aidl` under `src/`)
 
 Put an Android Interface Definition Language file under `src/`, next to the Java sources, with its package matching its directory — `src/com/example/myext/IMyService.aidl` with `package com.example.myext;`.

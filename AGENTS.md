@@ -156,6 +156,64 @@ sandbox with `AIXFY_TERMUX_ENV=1` + a throwaway HOME:
   can prove: bionic/JVM-bridge classloading of the full Gradle
   distribution, real-network downloads, and memory on device.
 
+## C/C++ on Android: bundled clang, direct compile (2026-12-17)
+
+C/C++ compiles on the phone like desktop. No CMake/Ninja/NDK
+on-device: Termux arm64 clang/lld/llvm-strip 21.1.8-3 ship as
+APK native libraries (`libaixfy_clang.so` / `libaixfy_lld.so` /
+`libaixfy_llvm_strip.so`, from `tools/native-*`, exec'd from
+nativeLibraryDir — the aapt2 seam), and their DT_NEEDED closure
+(libclang-cpp, libLLVM, libc++_shared, libffi, libz.so.1,
+libzstd.so.1, libxml2.so.16, libiconv, libandroid-glob) +
+clang resource headers + a trimmed NDK r28c sysroot (all
+headers, debug-stripped libc++_static/libc++abi, API 21–35
+stubs/crt, arm64+v7a+x86_64, compiler-rt builtins) ship in
+`native-toolchain/toolchain.zip` (83,342,684 B; APK delta
+≈ +89.7 MB, accepted), extracted by setup into
+`<filesDir>/usr/lib/native-toolchain/` under the
+`nativetoolchain` content identity. Re-fetch/regenerate with
+`scripts/fetch-native-toolchain.sh <native-toolchain-dir> tools`
+(pinned .deb SHA-256s, closure + 16 KB alignment verified,
+deterministic zip; needs a local NDK r28c for the sysroot).
+Licenses inside the zip under `LICENSES/` (LLVM Apache-2.0 +
+exception, NDK NOTICEs, package copyrights).
+
+Go side (`pkg/commands/native_direct.go`): when the shell's
+`AIXFY_CLANG` + `AIXFY_NATIVE_TOOLCHAIN` pair is set (also
+`AIXFY_LLD`/`AIXFY_LLVM_STRIP`), `compileCppNative` drives
+clang directly — documented CMakeLists subset parser
+(add_library SHARED/MODULE/STATIC/OBJECT with static-merge,
+target_* commands, set/find_library/file(GLOB), if(ANDROID);
+generator expressions/add_subdirectory/find_package/custom
+commands fail loudly), flags identical to desktop CMake
+(-Oz -flto, section GC, hidden visibility, c++_static, 16 KB
+page flags every ABI), per-source parallel + depfile
+incremental under `.AIXFY/build/native/<abi>/direct/`, link
+by driving ld.lld directly. Load-bearing details, all proven
+in the sandbox: a renamed lld refuses its flavor from argv[0]
+(clang's own linker spawn therefore cannot work), so Go sets
+argv[0] (`clang`/`clang++`/`ld.lld`/`llvm-strip`, via
+`ProcessRunner.Argv0`) and passes `-flavor gnu`; `--rtlib=
+compiler-rt` is required (Termux clang defaults to libgcc);
+`-nostdlib++` + explicit libc++ archives pin c++_static.
+`native.platform` > 35 fails loudly on-device (sysroot tops
+at 35). Desktop without the env pair is the unchanged CMake
+path; setting the pair on desktop is the sandbox simulation
+route (host clang + packaged sysroot). Fingerprint records
+the toolchain identity in place of NDK/CMake/strip versions;
+strip uses the bundled llvm-strip. Doctor reports the bundled
+compiler. Sandbox proof: NativeCppTest via simulation builds
+14,372 B .aix, stripped .so sizes byte-equal to desktop
+(2,452/3,640/3,656), 16 KB LOADs, JNI exported; a
+libc++ (string/vector/exception) fixture builds all 3 ABIs
+(782.5 KB .aix vs 839.0 KB desktop CMake); pins KtBasic
+792631e7…/PropTest ab9a96fe… unchanged; a debug APK build
+verified (541,815,397 B with the then-current bundle,
+identity includes nativetoolchain=16f35024…). Only a phone
+can prove: bionic loading of libLLVM/libclang-cpp from the
+extracted tree, exec of the renamed binaries from
+nativeLibraryDir, and on-device compile time/memory.
+
 ## AixfyXtend driver (Phase 1, 2026-11-23)
 
 Xtend no longer needs a sync fetch: the compiler ships bundled as
