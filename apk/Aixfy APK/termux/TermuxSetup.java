@@ -1442,6 +1442,16 @@ public final class TermuxSetup {
                 + prefix.getAbsolutePath() + "/bin/applets:"
                 + "/system/bin:/system/xbin");
         env.put("HOME", new File(prefix, "home").getAbsolutePath());
+        // Create the tmp/home dirs env() names: setup's no-exec
+        // half makes them only in the full tier, and a child
+        // handed a TMPDIR that does not exist dies inside the
+        // JVM (java.io.tmpdir, 2026-12-17). mkdirs is idempotent
+        // and cheap; env() is the one place every child env is
+        // built, so the dirs exist before any process starts.
+        //noinspection ResultOfMethodCallIgnored
+        new File(prefix, "tmp").mkdirs();
+        //noinspection ResultOfMethodCallIgnored
+        new File(prefix, "home").mkdirs();
         env.put("TMPDIR", new File(prefix, "tmp").getAbsolutePath());
         env.put("TERM", "xterm-256color");
         env.put("TERMUX_VERSION", BOOTSTRAP_VERSION);

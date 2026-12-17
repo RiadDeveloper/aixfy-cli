@@ -464,6 +464,19 @@ public final class CliBridge {
         // to the files dir when env() did not provide one.
         File filesDir = ctx.getFilesDir();
         env.put("HOME", filesDir.getAbsolutePath());
+        // TMPDIR is a core path too, never overridable by extras:
+        // the bundled Termux JDK's compiled-in java.io.tmpdir
+        // default is /data/data/com.termux/files/usr/tmp, which
+        // does not exist in this app — embedded Gradle resolution
+        // died on it (2026-12-17). Point TMPDIR at the app-owned
+        // prefix tmp and CREATE it here, before any CLI/JVM
+        // starts: setup only creates it in the full-setup tier,
+        // so a bundle-tier build could inherit a TMPDIR whose
+        // directory was never made.
+        File tmpDir = new File(TermuxSetup.prefixDir(ctx), "tmp");
+        //noinspection ResultOfMethodCallIgnored
+        tmpDir.mkdirs();
+        env.put("TMPDIR", tmpDir.getAbsolutePath());
         if (!env.containsKey("AIXFY_HOME") || env.get("AIXFY_HOME") == null
                 || env.get("AIXFY_HOME").isEmpty()) {
             env.put("AIXFY_HOME", filesDir.getAbsolutePath());
