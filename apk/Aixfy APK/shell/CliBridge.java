@@ -1,9 +1,16 @@
 package com.riaddeveloper.aixfy;
 
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
+
+import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -41,16 +48,22 @@ public final class CliBridge {
     private static final String CLI_LIB_NAME = "libaixfy.so";
 
     /**
-     * Commands that exist in the CLI but must never run inside the app.
-     * Matched against the command word of the typed line (see
-     * {@link #commandWord(String[])}), so a global flag in front —
-     * {@code -v uninstall --force}, {@code --dir=x upgrade} — cannot
-     * slip past the way it slipped past a first-word check. The CLI
-     * enforces the same refusal itself when AIXFY_TERMUX_ENV=1; this
-     * is the friendly first line, not the only one.
+     * The one command that must never run inside the app:
+     * {@code package-apk} rebuilds the app itself, which cannot
+     * happen on-device. Everything else runs here — {@code ide}
+     * writes editor files, {@code upgrade} downloads the new APK
+     * for the Android installer, {@code uninstall} opens the
+     * Android uninstall screen (both via the app request seam,
+     * {@link #consumeAppRequests}). Matched against the command
+     * word of the typed line (see {@link #commandWord(String[])}),
+     * so a global flag in front — {@code -v package-apk} — cannot
+     * slip past the way it slipped past a first-word check. The
+     * CLI enforces the same refusal itself when
+     * AIXFY_TERMUX_ENV=1; this is the friendly first line, not
+     * the only one.
      */
     public static final String[] DISABLED_COMMANDS =
-            {"upgrade", "uninstall", "package-apk"};
+            {"package-apk"};
 
     private static final Set<String> DISABLED_SET =
             new HashSet<>(Arrays.asList(DISABLED_COMMANDS));
@@ -129,8 +142,7 @@ public final class CliBridge {
      * One plain-English line explaining why a command cannot run in the app.
      * Exact texts (do not change without updating the terminal help text):
      * <ul>
-     *   <li>upgrade — "upgrade is not available in the app — use the app updater instead"</li>
-     *   <li>uninstall — "uninstall is not available in the app — remove the app from your device settings instead"</li>
+     *   <li>package-apk — "package-apk is not available in the app — the app cannot rebuild itself on-device"</li>
      *   <li>anything else — "&lt;cmd&gt; is not available in the app"</li>
      * </ul>
      */
@@ -140,10 +152,6 @@ public final class CliBridge {
             return "That command is not available in the app";
         }
         switch (first) {
-            case "upgrade":
-                return "upgrade is not available in the app — use the app updater instead";
-            case "uninstall":
-                return "uninstall is not available in the app — remove the app from your device settings instead";
             case "package-apk":
                 return "package-apk is not available in the app — the app cannot rebuild itself on-device";
             default:
@@ -461,6 +469,17 @@ public final class CliBridge {
             env.put("AIXFY_HOME", filesDir.getAbsolutePath());
         }
         env.put("AIXFY_TERMUX_ENV", "1");
+        // The app request seam: `aixfy upgrade` / `aixfy
+        // uninstall` leave one JSON request here for the shell to
+        // act on after the CLI exits (consumeAppRequests). Clear
+        // any stale request first, so a request can only ever
+        // fire for the run that wrote it — a crashed run's
+        // leftover must not pop the installer after some later,
+        // unrelated command.
+        File requestDir = new File(filesDir, ".aixfy-app-requests");
+        env.put("AIXFY_APP_REQUEST_DIR", requestDir.getAbsolutePath());
+        //noinspection ResultOfMethodCallIgnored
+        new File(requestDir, "request.json").delete();
         // No sync-time upgrade check in the app: there is no
         // upgrade here the user could act on (the CLI also skips
         // it on AIXFY_TERMUX_ENV alone — belt and braces).
@@ -554,6 +573,9 @@ public final class CliBridge {
                     code = 1;
                 }
                 if (listener != null) {
+                    for (String line : consumeAppRequests(ctx)) {
+                        listener.onOutput(line);
+                    }
                     listener.onExit(code);
                 }
             }
@@ -584,6 +606,162 @@ public final class CliBridge {
         } catch (IOException e) {
             listener.onOutput("Error reading CLI output: " + e.getMessage());
         }
+    }
+
+
+    // ------------------------------------------------------------------
+    // App requests (upgrade installer / uninstall screen)
+    // ------------------------------------------------------------------
+
+    /**
+     * Acts on the request the just-finished CLI run left in
+     * {@code <filesDir>/.aixfy-app-requests/request.json}, if any,
+     * and returns the lines the terminal should print about it.
+     * The CLI writes the request because it is a child process
+     * with no Android APIs: {@code aixfy upgrade} downloads and
+     * verifies the new APK, then asks for the installer;
+     * {@code aixfy uninstall} asks for the system uninstall
+     * screen. The request file is deleted before acting, so it
+     * can never fire twice. Call this once per CLI run, after the
+     * process exits (and not when the user cancelled the run).
+     */
+    public static List<String> consumeAppRequests(Context ctx) {
+        List<String> lines = new ArrayList<>();
+        File requestFile = new File(
+                new File(ctx.getFilesDir(), ".aixfy-app-requests"),
+                "request.json");
+        if (!requestFile.isFile()) {
+            return lines;
+        }
+        String text;
+        try (java.io.FileInputStream in =
+                     new java.io.FileInputStream(requestFile)) {
+            // Manual read: java.nio.file.Files needs API 26,
+            // minSdk is 24.
+            java.io.ByteArrayOutputStream buf =
+                    new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            int n;
+            while ((n = in.read(chunk)) > 0) {
+                buf.write(chunk, 0, n);
+            }
+            text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            Log.w(TAG, "Could not read the app request", e);
+            return lines;
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            requestFile.delete();
+        }
+        try {
+            JSONObject req = new JSONObject(text);
+            String action = req.optString("action", "");
+            if ("install-apk".equals(action)) {
+                lines.addAll(openInstaller(ctx,
+                        req.optString("apk_path", ""),
+                        req.optString("version", "")));
+            } else if ("uninstall-app".equals(action)) {
+                lines.addAll(openUninstallScreen(ctx));
+            } else {
+                Log.w(TAG, "Unknown app request action: " + action);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Bad app request: " + text, e);
+            lines.add("Could not read the app request the CLI left — "
+                    + "run the command again.");
+        }
+        return lines;
+    }
+
+    /**
+     * Opens the Android installer for a downloaded update APK.
+     * When Android has not yet allowed installs from Aixfy
+     * (unknown sources, Android 8+), the allow screen opens
+     * instead and the user re-runs {@code aixfy upgrade} after
+     * granting it — the CLI keeps the verified APK, so the
+     * re-run downloads nothing.
+     */
+    private static List<String> openInstaller(Context ctx, String apkPath,
+                                              String version) {
+        List<String> lines = new ArrayList<>();
+        File apk = new File(apkPath);
+        File updatesDir = new File(ctx.getFilesDir(), "updates");
+        boolean insideUpdates;
+        try {
+            insideUpdates = updatesDir.getCanonicalFile().equals(
+                    apk.getCanonicalFile().getParentFile());
+        } catch (IOException e) {
+            insideUpdates = false;
+        }
+        if (!insideUpdates || !apk.isFile()) {
+            lines.add("The downloaded update was not found at " + apkPath
+                    + " — run `aixfy upgrade` again.");
+            return lines;
+        }
+        if (Build.VERSION.SDK_INT >= 26
+                && !ctx.getPackageManager().canRequestPackageInstalls()) {
+            try {
+                Intent allow = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + ctx.getPackageName()));
+                startFrom(ctx, allow);
+                lines.add("Android needs your permission to install "
+                        + "updates from Aixfy — allow it on the screen "
+                        + "that just opened, then run `aixfy upgrade` "
+                        + "again. The downloaded update is kept, so "
+                        + "nothing downloads twice.");
+            } catch (Exception e) {
+                Log.w(TAG, "Could not open the install-permission screen", e);
+                lines.add("Allow Aixfy to install apps in Android "
+                        + "Settings (Apps > Aixfy > Install unknown "
+                        + "apps), then run `aixfy upgrade` again. The "
+                        + "downloaded update is kept at " + apkPath + ".");
+            }
+            return lines;
+        }
+        try {
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(ApkFileProvider.uriFor(apk),
+                    ApkFileProvider.APK_MIME);
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startFrom(ctx, install);
+            lines.add("Android installer opened"
+                    + (version.isEmpty() ? "" : " for AIXFY " + version)
+                    + " — tap Install to finish.");
+        } catch (Exception e) {
+            Log.w(TAG, "Could not open the Android installer", e);
+            lines.add("Could not open the Android installer (" 
+                    + e.getMessage() + "). The downloaded update is "
+                    + "at " + apkPath + " — install it from your file "
+                    + "manager, or run `aixfy upgrade` again.");
+        }
+        return lines;
+    }
+
+    /** Opens the system uninstall screen for this app. */
+    private static List<String> openUninstallScreen(Context ctx) {
+        List<String> lines = new ArrayList<>();
+        try {
+            Intent uninstall = new Intent(Intent.ACTION_DELETE,
+                    Uri.parse("package:" + ctx.getPackageName()));
+            startFrom(ctx, uninstall);
+            lines.add("Android uninstall screen opened — confirm "
+                    + "there to remove Aixfy.");
+        } catch (Exception e) {
+            Log.w(TAG, "Could not open the uninstall screen", e);
+            lines.add("Could not open the Android uninstall screen ("
+                    + e.getMessage() + ") — remove Aixfy from "
+                    + "Android Settings > Apps instead.");
+        }
+        return lines;
+    }
+
+    /** Starts an intent, adding NEW_TASK outside an Activity. */
+    private static void startFrom(Context ctx, Intent intent) {
+        if (!(ctx instanceof Activity)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        ctx.startActivity(intent);
     }
 
     // ------------------------------------------------------------------

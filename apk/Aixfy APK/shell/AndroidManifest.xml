@@ -25,6 +25,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- `aixfy upgrade` in the app downloads the new APK and the
+         shell opens the Android installer for it. Android 8+
+         gates that per app (unknown sources): the shell checks
+         canRequestPackageInstalls and sends the user to the
+         allow screen first when it is off. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-sdk
         android:minSdkVersion="24"
@@ -114,6 +120,14 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- Serves the downloaded update APK (filesDir/updates)
+             to the Android installer; see ApkFileProvider. -->
+        <provider
+            android:name=".ApkFileProvider"
+            android:authorities="com.riaddeveloper.aixfy.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <service
             android:name=".AixfyBuildService"

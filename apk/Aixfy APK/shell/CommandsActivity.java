@@ -38,9 +38,8 @@ import java.util.List;
  * own help text — no invented commands). Tapping a row still inserts
  * the command into the terminal (result back to the terminal when
  * opened from it, otherwise pre-filled); the copy button copies the
- * example command to the clipboard instead. Disabled commands
- * ({@code upgrade}, {@code uninstall}) are shown greyed
- * with the reason and cannot be picked.</p>
+ * example command to the clipboard instead. Every listed command
+ * runs in the app.</p>
  */
 public class CommandsActivity extends Activity {
 

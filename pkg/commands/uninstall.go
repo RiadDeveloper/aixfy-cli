@@ -99,8 +99,28 @@ func NewUninstallCommand(fs *services.FileService, lgr *services.Logger) *Uninst
 }
 
 func (u *UninstallCommand) Run(force, dryRun bool) int {
+	// Inside the Android app there is no install tree to delete
+	// by hand: the CLI lives in the APK, so uninstalling is
+	// Android removing the app. The CLI deletes nothing itself —
+	// it leaves a request for the app shell, which opens the
+	// system uninstall screen. That screen is the confirmation,
+	// so --force changes nothing here; --dry-run only explains.
+	if isAppTermuxEnv() {
+		if dryRun {
+			u.lgr.Info("Dry run: nothing was removed.")
+			u.lgr.Info("In the app, `aixfy uninstall` opens the Android uninstall screen for the Aixfy app — Android removes the app and its data. Your extension projects on shared storage are not touched.")
+			return 0
+		}
+		if err := writeAppRequest(appRequest{Action: appActionUninstallApp}); err != nil {
+			u.lgr.Err(fmt.Sprintf("Could not ask the app to open the Android uninstall screen: %v", err))
+			return 1
+		}
+		u.lgr.Info("Opening the Android uninstall screen for the Aixfy app — confirm there to remove it.")
+		u.lgr.Info("Your extension projects on shared storage are not touched.")
+		return 0
+	}
 	if runtime.GOOS == "android" {
-		u.lgr.Err("`aixfy uninstall` is not available on Android: the CLI lives inside the app (APK) and cannot remove itself. Uninstall the Aixfy app from Android settings instead.")
+		u.lgr.Err("`aixfy uninstall` is not available on Android outside the Aixfy app: the CLI cannot remove itself there. Remove the Aixfy files by hand, or uninstall the Aixfy app from Android settings.")
 		return 1
 	}
 

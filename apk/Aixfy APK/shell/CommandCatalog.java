@@ -17,10 +17,9 @@ import java.util.List;
  * Nothing here is invented: {@code package-apk} is deliberately
  * absent — it is a hidden internal command, not a user command.</p>
  *
- * <p>Commands disabled inside the app ({@code upgrade},
- * {@code uninstall} — see {@link CliBridge}) are still
- * listed, flagged disabled with the reason, so the page never
- * pretends they work here.</p>
+ * <p>Every command listed here runs inside the app —
+ * {@code upgrade} through the Android installer,
+ * {@code uninstall} through the Android uninstall screen.</p>
  */
 public final class CommandCatalog {
 
@@ -65,7 +64,6 @@ public final class CommandCatalog {
     public static final String GROUP_BUILD = "Build & verify";
     public static final String GROUP_TOOLING = "Project tooling";
     public static final String GROUP_SYSTEM = "System";
-    public static final String GROUP_DISABLED = "Not available in the app";
 
     private static final List<Entry> ALL = buildAll();
 
@@ -167,6 +165,14 @@ public final class CommandCatalog {
                 "Manage the warm R8 shrinker daemon. Subcommands: start, stop, status.",
                 "start / stop / status (no flags)",
                 "r8-daemon status"));
+        out.add(new Entry("upgrade", GROUP_SYSTEM,
+                "Upgrade AIXFY to the latest available version, or to a specific version with --to.",
+                "--to, --force, --access-token",
+                "upgrade"));
+        out.add(new Entry("uninstall", GROUP_SYSTEM,
+                "Remove the entire Aixfy installation.",
+                "--force, --dry-run",
+                "uninstall"));
         out.add(new Entry("version", GROUP_SYSTEM,
                 "Prints the current version name.",
                 "",
@@ -179,18 +185,6 @@ public final class CommandCatalog {
                 "Help about any command.",
                 "",
                 "help build"));
-        out.add(new Entry("upgrade", GROUP_DISABLED,
-                "Upgrades AIXFY to the latest available version, or to a specific version with --to.",
-                "--to, --force, --access-token",
-                "upgrade",
-                true,
-                "upgrade is not available in the app — use the app updater instead"));
-        out.add(new Entry("uninstall", GROUP_DISABLED,
-                "Removes the entire Aixfy installation.",
-                "--force, --dry-run",
-                "uninstall",
-                true,
-                "uninstall is not available in the app — remove the app from your device settings instead"));
         return Collections.unmodifiableList(out);
     }
 

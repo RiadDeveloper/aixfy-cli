@@ -5,19 +5,22 @@ import (
 	"testing"
 )
 
-// Inside the app (AIXFY_TERMUX_ENV=1) upgrade/uninstall and the
-// hidden package-apk refuse on the resolved command, so a global
-// flag typed before the command name cannot bypass the refusal the
-// way it bypassed the app terminal's first-word check.
+// Inside the app (AIXFY_TERMUX_ENV=1) only the hidden package-apk
+// refuses — the app cannot rebuild itself on-device — and it
+// refuses on the resolved command, so a global flag typed before
+// the command name cannot bypass the refusal the way it bypassed
+// the app terminal's first-word check. upgrade, uninstall and ide
+// all run in the app now (APK installer / uninstall screen /
+// editor files).
 func TestAppDisabledCommandsRefusedInAppEnv(t *testing.T) {
 	t.Setenv("AIXFY_TERMUX_ENV", "1")
 	root := newRootCmd()
 	forms := [][]string{
-		{"upgrade"},
-		{"-v", "uninstall", "--force"},
-		{"--dir=/tmp/x", "upgrade"},
+		{"package-apk"},
+		{"-v", "package-apk"},
+		{"--dir=/tmp/x", "package-apk"},
 		{"--format=json", "package-apk"},
-		{"-v", "--color=false", "uninstall"},
+		{"-v", "--color=false", "package-apk"},
 	}
 	for _, form := range forms {
 		cmd, _, err := root.Find(form)
@@ -51,6 +54,7 @@ func TestAppDisabledCommandsAllowedElsewhere(t *testing.T) {
 	t.Setenv("AIXFY_TERMUX_ENV", "1")
 	for _, form := range [][]string{
 		{"build"}, {"-v", "sync"}, {"ide"}, {"--dir", "/tmp/x", "ide"},
+		{"upgrade"}, {"-v", "uninstall", "--force"}, {"--dir=/tmp/x", "upgrade"},
 		{"kotlin-daemon", "status"}, {"deps", "tree"},
 	} {
 		cmd, _, err := root.Find(form)
@@ -69,8 +73,9 @@ func TestAppDisabledCommandsAllowedElsewhere(t *testing.T) {
 	}
 }
 
-// The sync-time upgrade check never runs inside the app: there is
-// no upgrade there the user could act on. Outside the app it is
+// The sync-time upgrade check never runs inside the app: the
+// explicit `aixfy upgrade` there is the way to check. Outside
+// the app it is
 // off by default too (zero-download fresh setup, 2026-12-14) and
 // only the explicit AIXFY_UPGRADE_CHECK=1 opt-in enables it —
 // which still does not enable it inside the app.

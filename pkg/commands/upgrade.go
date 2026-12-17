@@ -101,6 +101,54 @@ func fetchReleaseForRepos(repos []string, tag, token string, client *http.Client
 	return nil, "", firstErr
 }
 
+// reportReleaseFetchError prints the one clear error line for a
+// failed release lookup — shared by the desktop upgrade and the
+// in-app APK upgrade, so both name a missing version, a private
+// repo and a rate limit the same way.
+func (u *UpgradeCommand) reportReleaseFetchError(err error, targetTag, token string) {
+	var apiErr *releaseAPIError
+	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == http.StatusNotFound && targetTag != "" {
+			// Fail loudly and name the version: there is nothing
+			// sensible to guess here, and silently falling back
+			// to the latest release would install a version the
+			// user never asked for. A 404 can also mean the repo
+			// is private and no usable token was given, so say
+			// that too instead of claiming the version is gone.
+			// Both repos were tried (mirror, then source).
+			u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s or %s, or the repos are private and need a GitHub token that can read them (--access-token or GH_TOKEN). Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeSourceRepo, upgradeRepo))
+			return
+		}
+		// Include the response body hint: a bare status hides the
+		// difference between "private repo" (404 — pass --access-token)
+		// and "rate limited" (403 — pass --access-token).
+		hint := ""
+		switch apiErr.StatusCode {
+		case http.StatusNotFound:
+			hint = " — the repo may be private; pass --access-token with a GitHub token that can read it or set GH_TOKEN"
+		case http.StatusForbidden:
+			// C1-L6: the old hint assumed no token was set —
+			// a user who already set GH_TOKEN and hit a
+			// secondary rate limit (or abuse detection) was
+			// told to do the thing they already did. Say
+			// which side of that line they are on, and add
+			// GitHub's own reset guidance when the response
+			// carried it.
+			hint = forbiddenHint(token != "", apiErr)
+		case http.StatusUnauthorized:
+			hint = " — the token is missing or invalid; pass --access-token with a valid GitHub token or set GH_TOKEN"
+		}
+		msg := fmt.Sprintf("GitHub API returned status %d%s", apiErr.StatusCode, hint)
+		if apiErr.Body != "" {
+			msg += fmt.Sprintf(" (response: %s)", apiErr.Body)
+		}
+		u.lgr.Err(msg)
+		return
+	}
+	u.lgr.Err(fmt.Sprintf("Failed to query GitHub: %v", err))
+	return
+}
+
 // maxArchiveDownloadBytes caps the archive downloads in
 // downloadFile (binary zip, tools zip): the small downloads in this
 // flow are capped at 1 MiB and the release JSON at 10 MiB, but the
@@ -333,14 +381,19 @@ func normalizeReleaseTag(version string) (string, error) {
 }
 
 func (u *UpgradeCommand) Run(force bool, token string, target string) int {
-	// Android: DISABLED. The binary lives inside the APK and
-	// cannot self-replace — there is no writable binary to swap,
-	// and the tools update with the app. A new version arrives
-	// as a new APK from GitHub (the app's own updater); `aixfy
-	// upgrade` inside the app must refuse loudly instead of
-	// downloading a binary it can never install.
+	// Inside the Android app the binary lives in the APK and
+	// cannot swap itself, so the upgrade is a whole new APK:
+	// download it, verify it, and let the app shell open the
+	// Android installer (upgrade_app.go).
+	if isAppTermuxEnv() {
+		return u.runAppUpgrade(force, token, target)
+	}
+	// Plain Termux (Android without the app): no app shell to
+	// install through, and the binary swap below cannot replace
+	// a running Android binary in place either — refuse loudly
+	// instead of downloading a binary it can never install.
 	if runtime.GOOS == "android" {
-		u.lgr.Err("`aixfy upgrade` is not available on Android: the CLI lives inside the app (APK) and cannot replace itself. Install the new APK from GitHub — the app checks for updates itself and the new CLI comes with it.")
+		u.lgr.Err("`aixfy upgrade` is not available on Android outside the Aixfy app: the CLI cannot replace itself there. Install the new release from GitHub instead.")
 		return 1
 	}
 
@@ -430,46 +483,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	// other instead of failing as "not found".
 	release, releaseRepo, err := fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, targetTag, token, httpClient)
 	if err != nil {
-		var apiErr *releaseAPIError
-		if errors.As(err, &apiErr) {
-			if apiErr.StatusCode == http.StatusNotFound && targetTag != "" {
-				// Fail loudly and name the version: there is nothing
-				// sensible to guess here, and silently falling back
-				// to the latest release would install a version the
-				// user never asked for. A 404 can also mean the repo
-				// is private and no usable token was given, so say
-				// that too instead of claiming the version is gone.
-				// Both repos were tried (mirror, then source).
-				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s or %s, or the repos are private and need a GitHub token that can read them (--access-token or GH_TOKEN). Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeSourceRepo, upgradeRepo))
-				return 1
-			}
-			// Include the response body hint: a bare status hides the
-			// difference between "private repo" (404 — pass --access-token)
-			// and "rate limited" (403 — pass --access-token).
-			hint := ""
-			switch apiErr.StatusCode {
-			case http.StatusNotFound:
-				hint = " — the repo may be private; pass --access-token with a GitHub token that can read it or set GH_TOKEN"
-			case http.StatusForbidden:
-				// C1-L6: the old hint assumed no token was set —
-				// a user who already set GH_TOKEN and hit a
-				// secondary rate limit (or abuse detection) was
-				// told to do the thing they already did. Say
-				// which side of that line they are on, and add
-				// GitHub's own reset guidance when the response
-				// carried it.
-				hint = forbiddenHint(token != "", apiErr)
-			case http.StatusUnauthorized:
-				hint = " — the token is missing or invalid; pass --access-token with a valid GitHub token or set GH_TOKEN"
-			}
-			msg := fmt.Sprintf("GitHub API returned status %d%s", apiErr.StatusCode, hint)
-			if apiErr.Body != "" {
-				msg += fmt.Sprintf(" (response: %s)", apiErr.Body)
-			}
-			u.lgr.Err(msg)
-			return 1
-		}
-		u.lgr.Err(fmt.Sprintf("Failed to query GitHub: %v", err))
+		u.reportReleaseFetchError(err, targetTag, token)
 		return 1
 	}
 

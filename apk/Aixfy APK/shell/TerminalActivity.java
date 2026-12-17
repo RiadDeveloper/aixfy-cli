@@ -60,9 +60,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>Behaviour:</p>
  * <ul>
- *   <li>Typing a disabled command ({@code upgrade}, {@code uninstall},
- *       {@code package-apk}) prints {@link CliBridge#disabledMessage(String)} and
- *       runs nothing.</li>
+ *   <li>Typing the disabled command ({@code package-apk}) prints
+ *       {@link CliBridge#disabledMessage(String)} and runs nothing.
+ *       {@code upgrade} and {@code uninstall} run in the app: after
+ *       the CLI exits, {@link CliBridge#consumeAppRequests} opens
+ *       the Android installer / uninstall screen they asked for.</li>
  *   <li>The Build menu item runs {@code build} in the project directory.</li>
  *   <li>Both paths stream the CLI's stdout/stderr line by line into the
  *       {@link TerminalView} — the CLI runs on a background thread and
@@ -780,6 +782,13 @@ public class TerminalActivity extends Activity {
                 postLine("Copy failed — nothing copied (exit code "
                         + exitCode + ").");
             }
+        }
+        // upgrade/uninstall leave an app request for the shell
+        // (installer / uninstall screen); act on it now that the
+        // CLI has exited. A cancelled run never reaches here.
+        for (String line : CliBridge.consumeAppRequests(
+                TerminalActivity.this)) {
+            postLine(line);
         }
         double seconds = (System.currentTimeMillis() - runStartedAtMs) / 1000.0;
         postLine("Exit code: " + exitCode + " (" + formatSeconds(seconds) + ")");

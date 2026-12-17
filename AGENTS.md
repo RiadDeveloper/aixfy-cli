@@ -214,6 +214,50 @@ can prove: bionic loading of libLLVM/libclang-cpp from the
 extracted tree, exec of the renamed binaries from
 nativeLibraryDir, and on-device compile time/memory.
 
+## App commands: ide / upgrade / uninstall on Android (2026-12-17)
+
+Every CLI command runs in the Android app except the hidden
+`package-apk` (the app cannot rebuild itself on-device — the one
+entry left in `appDisabledCommands`, `pkg/commands/app_env.go`,
+and the shell's `CliBridge.DISABLED_COMMANDS`; both refuse on the
+resolved command word, so a global flag in front cannot bypass).
+`ide` needed no code: it only writes editor files into the
+project. `upgrade` and `uninstall` go through the app request
+seam (`pkg/commands/app_request.go`): the CLI is a child process
+with no Android APIs, so it writes one JSON request to
+`<filesDir>/.aixfy-app-requests/request.json` (shell passes
+`AIXFY_APP_REQUEST_DIR`, clears any stale request before each CLI
+run) and exits; the shell consumes it after the process ends
+(`CliBridge.consumeAppRequests`, called by TerminalActivity and
+the listener form of runCli — never on a cancelled run) and
+fires the intent. Upgrade (`pkg/commands/upgrade_app.go`) reads
+the same releases as desktop (mirror `RiadDeveloper/aixfy-cli`
+first, source fallback), downloads `aixfy-android-<tag>.apk`
+with the desktop progress/retry/stall handling, verifies the
+release `.sha256` (no checksum + no `--force` refuses, like
+desktop), keeps the verified APK in `<filesDir>/updates/` so
+the unknown-sources permission detour re-runs without a second
+download, and the shell opens the installer via
+`ApkFileProvider` (framework-only minimal ContentProvider,
+read-only, serves only `updates/`; manifest declares
+REQUEST_INSTALL_PACKAGES; when `canRequestPackageInstalls` is
+false the shell opens the allow screen and tells the user to
+re-run). Version semantics mirror desktop exactly: bare upgrade
+on latest is a no-op exit 0, `--to` the running version refuses
+without `--force` — `--force` is how a same-version (1.0.0)
+replace release is picked up. Uninstall deletes nothing itself:
+`--dry-run` explains, otherwise the shell opens
+`ACTION_DELETE` for the app package (that screen is the
+confirmation; `--force` changes nothing in the app). Plain
+Termux (Android, no app env) still refuses both loudly. The
+sync-time upgrade check stays off in the app. Sandbox proof:
+fake-release tests (download+verify+request, already-latest
+downloads nothing, checksum mismatch fails clean, missing APK
+asset, kept-APK reuse, uninstall request + dry-run) and a debug
+`package-apk` build (shell compiles, provider in dex,
+541,821,143 B). Only a phone can prove: installer intent flow,
+unknown-sources UX, uninstall screen.
+
 ## AixfyXtend driver (Phase 1, 2026-11-23)
 
 Xtend no longer needs a sync fetch: the compiler ships bundled as

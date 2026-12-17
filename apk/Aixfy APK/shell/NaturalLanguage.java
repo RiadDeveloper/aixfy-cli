@@ -32,15 +32,14 @@ import java.util.regex.Pattern;
  * costs one keyword each — see the rule table): create, build, apk,
  * check, size, diff, retrace, clean, sync, doctor, test, version,
  * help, add, classes, copy, deps, ci, jetify, migrate, completion,
- * upgrade (disabled in the app — matching it only shows the disabled
- * message), uninstall (same). "update the tool" maps to upgrade on
- * purpose: in-app upgrades are disabled, so the user gets that
- * message instead of a wrong command.</p>
+ * upgrade. "update the tool" maps to upgrade on purpose: the
+ * in-app upgrade downloads the new APK and opens the Android
+ * installer.</p>
  *
  * <p>Bengali covered: বিল্ড / কম্পাইল → build, এপিকে → apk, চেক →
  * check, সাইজ → size, নতুন প্রজেক্ট / নতুন এক্সটেনশন → create,
  * পরিষ্কার → clean, ভার্সন → version, সাহায্য / হেল্প → help,
- * আপডেট → upgrade (disabled message). Mixed Bengali-English
+ * আপডেট → upgrade. Mixed Bengali-English
  * ("এটা build করো") works when the English keyword is present —
  * the matcher looks for keywords, not full sentences.</p>
  *
@@ -189,8 +188,8 @@ public final class NaturalLanguage {
         }
         if (containsAny(padded, "update the tool", "update aixfy",
                 "upgrade aixfy", "new version of aixfy", "আপডেট")) {
-            // Disabled in the app — the caller shows the disabled
-            // message instead of running it.
+            // Runs the real in-app upgrade (APK download +
+            // Android installer) after the preview confirm.
             return new Match(new String[]{"upgrade"});
         }
         if (containsAny(padded, "what version", "which version",

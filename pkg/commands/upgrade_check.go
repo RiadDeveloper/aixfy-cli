@@ -130,9 +130,9 @@ func writeUpgradeCheckCache(path string, c *upgradeCheckCache) {
 // and the --no-upgrade-check flag (checked by the command wiring
 // before this is even called) both keep it off.
 func upgradeCheckDisabled() bool {
-	// Inside the Android app there is no upgrade the user can
-	// act on (the app updates through Android), so the sync-time
-	// check never runs there — no network call, no notice.
+	// Inside the Android app the sync-time check never runs —
+	// no network call, no notice; `aixfy upgrade` in the app
+	// terminal is the explicit way to check and install.
 	if isAppTermuxEnv() {
 		return true
 	}

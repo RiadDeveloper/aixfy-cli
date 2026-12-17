@@ -7,18 +7,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Commands that must never run inside the Aixfy Android app: the app
-// updates/removes itself through Android, and package-apk rebuilds
-// the app itself, which cannot happen on-device. (`ide` runs in the
-// app like everywhere else: it only writes editor files into the
-// project, which is exactly as useful on shared storage.) The app terminal checks this too,
+// The one command that must never run inside the Aixfy Android
+// app: package-apk rebuilds the app itself, which cannot happen
+// on-device. Everything else runs in the app like everywhere
+// else — `ide` writes editor files into the project, `upgrade`
+// downloads the new APK and hands it to the Android installer,
+// and `uninstall` opens the Android uninstall screen (both via
+// the app request seam, app_request.go). The app terminal checks this too,
 // but that check only ever saw the first typed word — a global flag
 // in front (`aixfy -v uninstall --force`, `aixfy --dir=x upgrade`)
 // walked straight past it. The CLI is the enforcement point: it
 // knows the resolved command no matter where the flags sit.
 var appDisabledCommands = map[string]string{
-	"upgrade":     "upgrade is not available in the app — use the app updater instead",
-	"uninstall":   "uninstall is not available in the app — remove the app from your device settings instead",
 	"package-apk": "package-apk is not available in the app — the app cannot rebuild itself on-device",
 }
 
