@@ -115,8 +115,10 @@ func TestDepsAndIdeWarnOnceDedupsByText(t *testing.T) {
 		ic.warnOnce("same warning")
 		ic.warnOnce("another warning")
 	})
-	if n := strings.Count(out, "same warning"); n != 2 {
-		t.Fatalf("want one warning per command, got %d in:\n%s", n, out)
+	if n := strings.Count(out, "same warning"); n != 1 {
+		// The shared logger dedups identical warnings across
+		// commands too (2026-12-17): one fact, one line.
+		t.Fatalf("want the identical warning once in total, got %d in:\n%s", n, out)
 	}
 	if !strings.Contains(out, "another warning") {
 		t.Fatalf("a different warning must still print in:\n%s", out)

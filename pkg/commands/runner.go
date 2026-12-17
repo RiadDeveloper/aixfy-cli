@@ -449,7 +449,7 @@ func Execute() {
 	os.Args = normalizeArgs(os.Args)
 
 	// Sanitise this process's own TMPDIR before anything runs:
-	// Go temp calls (os.MkdirTemp("") in check/apk/package-apk,
+	// Go temp calls (os.MkdirTemp("") in check/apk and the hidden packaging command,
 	// the resolver's bundled-verify dir, retrace spooling) read
 	// $TMPDIR directly, so a bad inherited value (the real
 	// Termux app's tmp path inside the Aixfy app, 2026-12-17)

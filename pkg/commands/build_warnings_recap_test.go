@@ -42,10 +42,11 @@ func TestLogWarningsRecapDedupsToolWarnings(t *testing.T) {
 	if !strings.Contains(out, "1 warning") {
 		t.Fatalf("recap header missing or wrong count:\n%s", out)
 	}
-	if strings.Count(out, "same warning twice") != 3 {
-		// Twice inline (each Warn call prints) + once in the
-		// recap — the recap itself never shows it twice.
-		t.Fatalf("warning appears %d times, want 3 (2 inline + 1 recap):\n%s", strings.Count(out, "same warning twice"), out)
+	if strings.Count(out, "same warning twice") != 2 {
+		// Once inline (the logger dedups identical warnings
+		// since 2026-12-17 — two resolver layers warned about
+		// the same file) + once in the recap.
+		t.Fatalf("warning appears %d times, want 2 (1 inline + 1 recap):\n%s", strings.Count(out, "same warning twice"), out)
 	}
 	afterHeader := out[strings.Index(out, "1 warning"):]
 	if strings.Count(afterHeader, "same warning twice") != 1 {
