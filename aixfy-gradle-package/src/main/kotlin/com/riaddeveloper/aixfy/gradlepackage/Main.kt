@@ -142,6 +142,24 @@ fun main(args: Array<String>) {
         File(System.getProperty("user.home"), ".aixfy-gradle")
     }
 
+    // java.io.tmpdir guarantee: the bundled Termux JDK's default
+    // is /data/data/com.termux/files/usr/tmp, nonexistent inside
+    // the Aixfy app — embedded resolution died on it (phone,
+    // 2026-12-17). The Go side pins -Djava.io.tmpdir on this
+    // JVM and the runner injects it too; this is the launcher's
+    // own last line: a missing/unwritable tmpdir is replaced
+    // with a created dir under the Gradle home before any
+    // Gradle class loads, and the desktop daemon gets the same
+    // pin in its JVM arguments below.
+    val tmpDir = File(homeDir, "tmp")
+    val currentTmp = System.getProperty("java.io.tmpdir")
+    if (currentTmp.isNullOrBlank() || !File(currentTmp).isDirectory) {
+        tmpDir.mkdirs()
+        if (tmpDir.isDirectory) {
+            System.setProperty("java.io.tmpdir", tmpDir.absolutePath)
+        }
+    }
+
     val installationDir = File(homeDir, "gradle-$gradleVersion")
     val markerFile = File(installationDir, ".aixfy-extracted-ok")
     // Serialize extraction with a lock file: two builds starting at
@@ -250,7 +268,12 @@ fun main(args: Array<String>) {
                 // has nothing to watch.
                 build.withArguments("-Dorg.gradle.vfs.watch=false")
             } else {
-                build.setJvmArguments("-Djava.net.preferIPv4Stack=true", "-Xmx$maxHeap")
+                tmpDir.mkdirs()
+                build.setJvmArguments(
+                    "-Djava.net.preferIPv4Stack=true",
+                    "-Djava.io.tmpdir=${tmpDir.absolutePath}",
+                    "-Xmx$maxHeap"
+                )
             }
             
             // Redirect standard output and error back to the caller

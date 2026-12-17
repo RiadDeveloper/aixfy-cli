@@ -745,6 +745,59 @@ static void ensure_ld_path(const char *jdk) {
      * work if the loader finds the libs another way. */
 }
 
+/* java.io.tmpdir guarantee. The bundled Termux OpenJDK's default
+ * tmpdir is compiled in as /data/data/com.termux/files/usr/tmp,
+ * which does not exist inside the Aixfy app — any JVM reaching
+ * for a temp file without an explicit pin dies with "java.io.tmpdir
+ * is set to a directory that doesn't exist" (embedded Gradle on
+ * the phone, 2026-12-17). The Go side pins -Djava.io.tmpdir and
+ * sanitises TMPDIR, and the shell creates the app tmp dir, but
+ * this runner is the last seam every JVM passes through, so it
+ * injects the pin itself when argv carries none: $TMPDIR when it
+ * is a writable directory, else <AIXFY_HOME>/temp, else
+ * <HOME>/temp (created here). An explicit pin always wins. */
+static bool mkdir_p(const char *path) {
+    char *tmp = strdup(path);
+    if (!tmp) return false;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    bool ok = mkdir(tmp, 0755) == 0 || errno == EEXIST;
+    free(tmp);
+    struct stat st;
+    return ok && stat(path, &st) == 0 && S_ISDIR(st.st_mode) &&
+           access(path, W_OK) == 0;
+}
+
+static char *tmpdir_option(char **jvm_opts, int n_opts) {
+    for (int i = 0; i < n_opts; i++) {
+        if (strncmp(jvm_opts[i], "-Djava.io.tmpdir=", 17) == 0) return NULL;
+    }
+    const char *tmp = getenv("TMPDIR");
+    char buf[PATH_MAX];
+    const char *dir = NULL;
+    if (tmp && *tmp && mkdir_p(tmp)) {
+        dir = tmp;
+    } else {
+        const char *base = getenv("AIXFY_HOME");
+        if (!base || !*base) base = getenv("HOME");
+        if (base && *base &&
+            snprintf(buf, sizeof(buf), "%s/temp", base) < (int)sizeof(buf) &&
+            mkdir_p(buf)) {
+            dir = buf;
+        }
+    }
+    if (!dir) return NULL;
+    size_t l = strlen(dir) + 32;
+    char *opt = malloc(l);
+    if (opt) snprintf(opt, l, "-Djava.io.tmpdir=%s", dir);
+    return opt;
+}
+
 static void start_jvm(const char *jdk, const char *libjvm,
                       char **jvm_opts, int n_opts, const char *classpath) {
     ensure_ld_path(jdk);
@@ -753,7 +806,7 @@ static void start_jvm(const char *jdk, const char *libjvm,
     CreateJavaVM_t create = (CreateJavaVM_t)dlsym(handle, "JNI_CreateJavaVM");
     if (!create) die("dlsym(JNI_CreateJavaVM) failed: %s", dlerror());
 
-    JavaVMOption *opts = calloc(n_opts + 3, sizeof(*opts));
+    JavaVMOption *opts = calloc(n_opts + 4, sizeof(*opts));
     if (!opts) die("out of memory");
     int n = 0;
     /* The JDK home, so the JVM finds its own lib/modules and conf. */
@@ -772,6 +825,8 @@ static void start_jvm(const char *jdk, const char *libjvm,
         snprintf(cp, l, "-Djava.class.path=%s", classpath);
         opts[n++].optionString = cp;
     }
+    char *tmp_opt = tmpdir_option(jvm_opts, n_opts);
+    if (tmp_opt) opts[n++].optionString = tmp_opt;
     for (int i = 0; i < n_opts; i++) opts[n++].optionString = jvm_opts[i];
 
     JavaVMInitArgs args;
