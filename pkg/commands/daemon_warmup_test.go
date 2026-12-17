@@ -382,3 +382,55 @@ func TestRealRequestPendingMarker(t *testing.T) {
 		t.Fatal("ancient marker counts as pending")
 	}
 }
+
+// Regression (phone 2026-12-17): the warmup javac spawn must use
+// the @argfile shape. On Android JavacExe is the jvm-runner and
+// ProcessRunner marks the call --javac only from a leading @file;
+// bare "-d ..." argv reached the runner as a java invocation and
+// exited 1, failing every D8/R8 warmup on the phone. A fake javac
+// records its argv: exactly one @file, holding the -d compile.
+func TestEnsureDaemonWarmupJarJavacArgfileShape(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh for the fake javac")
+	}
+	root := t.TempDir()
+	jdk := filepath.Join(root, "jdk")
+	if err := os.MkdirAll(filepath.Join(jdk, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	argvFile := filepath.Join(root, "javac-argv.txt")
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + argvFile + "\"\n" +
+		"for a in \"$@\"; do case \"$a\" in @*) cat \"${a#@}\" >> \"" + argvFile + "\";; esac; done\n" +
+		"exit 1\n"
+	if err := os.WriteFile(filepath.Join(jdk, "bin", "javac"), []byte(fake), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JAVA_HOME", jdk)
+	c := warmupTestClient(t, d8DaemonTool, root)
+	dir := filepath.Join(root, "warmup")
+	if _, err := ensureDaemonWarmupJar(c, dir, d8DaemonWarmupSource, nil); err == nil {
+		t.Fatal("fake javac exits 1, want the warmup compile error")
+	}
+	raw, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("fake javac was not run: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	// Desktop javac also carries ProcessRunner's -J UTF-8 pin
+	// first; the compile itself must arrive as one @argfile,
+	// never as bare -d argv (the shape the Android runner
+	// rejected). On Android the @file is argv[0] and becomes
+	// --javac @file.
+	atFiles := 0
+	for _, line := range lines {
+		if strings.HasPrefix(line, "@") {
+			atFiles++
+		}
+	}
+	if atFiles != 1 {
+		t.Fatalf("warmup javac argv = %q, want exactly one @argfile (the --javac bridge shape)", lines)
+	}
+	if !strings.Contains(string(raw), "-d") || !strings.Contains(string(raw), "Warmup.java") {
+		t.Fatalf("warmup javac argfile does not hold the compile: %q", raw)
+	}
+}

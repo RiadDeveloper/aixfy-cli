@@ -222,8 +222,10 @@ func TestDaemonCompileWarmupBackoffGoesColdVisibly(t *testing.T) {
 	if starts != 0 {
 		t.Errorf("background starter invoked %d times, want 0 during backoff", starts)
 	}
-	if !strings.Contains(c.coldReason, "warmup failed recently") || !strings.Contains(c.coldReason, "exit 1") {
-		t.Errorf("coldReason = %q, want the warmup failure named", c.coldReason)
+	// One short human line; the nested cause stays in the
+	// marker/debug log, not the build terminal.
+	if !strings.Contains(c.coldReason, "warmup failed earlier") || strings.Contains(c.coldReason, "exit 1") {
+		t.Errorf("coldReason = %q, want the short warmup-failure line without the nested cause", c.coldReason)
 	}
 	if len(notices) != 1 {
 		t.Errorf("notices = %v, want the backoff shown to the user", notices)

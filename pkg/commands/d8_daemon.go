@@ -176,11 +176,20 @@ func ensureDaemonWarmupJar(c *compilerDaemonClient, dir, source string, javacExt
 	}
 	// Cold javac: the warmup input jar needs a real class file,
 	// and there is no cheaper source for one. Through
-	// ProcessRunner, so on Android it takes the jvm-runner
-	// javac path exactly like a cold build's javac.
-	args := append(append([]string(nil), javacExtraArgs...), "-d", getShortPath(classesDir), getShortPath(srcPath))
+	// ProcessRunner with an @argfile, exactly like a cold
+	// build's javac: on Android JavacExe is the jvm-runner and
+	// ProcessRunner marks the call --javac only from the @file
+	// shape (process_runner_android.go). Passing "-d ..." as
+	// bare argv made the runner read it as a java invocation,
+	// reject -d and exit 1 — the phone's D8/R8 warmup failure
+	// (2026-12-17), which then backed the daemon off.
+	javacArgs := append(append([]string(nil), javacExtraArgs...), "-d", getShortPath(classesDir), getShortPath(srcPath))
+	argsFile := filepath.Join(dir, "javac.args")
+	if err := writeArgsFile(argsFile, javacArgs); err != nil {
+		return "", fmt.Errorf("cannot write the warmup javac args file %s: %w", argsFile, err)
+	}
 	pr := &utils.ProcessRunner{LogCallback: c.logLine}
-	if err := pr.RunExecutable(c.fs.JavacExe(), args, nil); err != nil {
+	if err := pr.RunExecutable(c.fs.JavacExe(), []string{"@" + getShortPath(argsFile)}, nil); err != nil {
 		return "", fmt.Errorf("cannot compile the warmup source %s: %w", srcPath, err)
 	}
 	if err := zipOneClass(jarPath, filepath.Join(classesDir, "Warmup.class"), "Warmup.class"); err != nil {

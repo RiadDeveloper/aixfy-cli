@@ -224,8 +224,9 @@ func TestDaemonPerToolWarmBudgets(t *testing.T) {
 
 func TestWarmupBackoffDurations(t *testing.T) {
 	for failures, want := range map[int]time.Duration{
-		1: 5 * time.Minute, 2: 10 * time.Minute, 3: 20 * time.Minute,
-		4: 30 * time.Minute, 9: 30 * time.Minute,
+		1: 15 * time.Second, 2: 30 * time.Second, 3: time.Minute,
+		4: 2 * time.Minute, 5: 4 * time.Minute, 6: 5 * time.Minute,
+		9: 5 * time.Minute,
 	} {
 		if got := warmupBackoff(failures); got != want {
 			t.Errorf("warmupBackoff(%d) = %v, want %v", failures, got, want)

@@ -889,18 +889,14 @@ func (c *compilerDaemonClient) decideCompile(warmOnly bool) (daemonCompileDecisi
 }
 
 // warmupBackoffReason is the user-visible cold-fallback line
-// while a warmup-failure backoff is in force, with the
-// recorded failure reason when there is one.
+// while a warmup-failure backoff is in force. One short human
+// line: the recorded cause stays in the marker file and the
+// debug log, not in the build terminal (the phone line carried
+// the whole nested error and read as a failure of the build
+// itself, 2026-12-17).
 func (c *compilerDaemonClient) warmupBackoffReason(remaining time.Duration) string {
-	reason := ""
-	if raw, err := os.ReadFile(c.warmupFailureFile()); err == nil {
-		var f compilerDaemonWarmupFailure
-		if err := json.Unmarshal(raw, &f); err == nil && f.Reason != "" {
-			reason = ": " + f.Reason
-		}
-	}
-	return fmt.Sprintf("%s daemon warmup failed recently%s — running directly this time; background starts retry in %s (an explicit '%s-daemon start' retries at once)",
-		c.tool.Name, reason, remaining.Round(time.Second), strings.ToLower(c.tool.Name))
+	return fmt.Sprintf("%s daemon warmup failed earlier — running directly this time, retrying in %s",
+		c.tool.Name, remaining.Round(time.Second))
 }
 
 // notify sends one user-visible daemon line when the caller
@@ -1434,7 +1430,12 @@ func (c *compilerDaemonClient) markWarm(st *compilerDaemonState) {
 // taxed onto every build, forever. Now a failed warmup backs
 // off: queued/background starts skip the warmup (and the
 // spawn) until the marker expires, doubling per consecutive
-// failure from 5 to 30 minutes. An explicit start (manual, the
+// failure from 15 seconds to 5 minutes — short, because the
+// failures seen in practice are transient environment bugs
+// (the 2026-12-17 warmup-javac shape): a 30-minute poison
+// kept dex cold long after the cause was gone, while a
+// genuinely deterministic failure still stops taxing every
+// build within a few retries. An explicit start (manual, the
 // app's launch prewarm — no stop-epoch snapshot) always
 // retries at once: that is the user asking. A fingerprint
 // change (new jar/JDK/env) also retries at once. Builds
@@ -1452,14 +1453,16 @@ func (c *compilerDaemonClient) warmupFailureFile() string {
 }
 
 // warmupBackoff is how long consecutive warmup failures back
-// off: 5m, 10m, 20m, then 30m flat.
+// off: 15s, 30s, 1m, 2m, 4m, then 5m flat — the next build
+// after a transient failure retries instead of staying cold
+// for half an hour.
 func warmupBackoff(failures int) time.Duration {
-	d := 5 * time.Minute
-	for i := 1; i < failures && d < 30*time.Minute; i++ {
+	d := 15 * time.Second
+	for i := 1; i < failures && d < 5*time.Minute; i++ {
 		d *= 2
 	}
-	if d > 30*time.Minute {
-		d = 30 * time.Minute
+	if d > 5*time.Minute {
+		d = 5 * time.Minute
 	}
 	return d
 }
