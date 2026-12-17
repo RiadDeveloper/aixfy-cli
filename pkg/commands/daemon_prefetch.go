@@ -88,6 +88,7 @@ import (
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // Daemon tool keys for prefetch selection and the per-build
@@ -419,9 +420,9 @@ func (bc *BuildCommand) spawnDetachedDaemonWarmer(tool string) error {
 func detachedWarmerCommand(tool, exe, lockPath, epoch, cwd string, env []string) *exec.Cmd {
 	cmd := exec.Command(exe, tool+"-daemon", "start")
 	cmd.Dir = cwd
-	cmd.Env = append(append([]string(nil), env...),
+	cmd.Env = utils.SanitizeTmpEnv(append(append([]string(nil), env...),
 		daemonStartAfterBuildLockEnv+"="+lockPath,
-		daemonStartEpochEnv+"="+epoch)
+		daemonStartEpochEnv+"="+epoch))
 	cmd.Stdout = nil // /dev/null
 	cmd.Stderr = nil
 	cmd.SysProcAttr = daemonSysProcAttr()

@@ -348,6 +348,24 @@ func TestXtendTempDir(t *testing.T) {
 	if got != want {
 		t.Fatalf("xtendTempDir (no tool root) = %q, want %q", got, want)
 	}
+
+	// (e) App environment + bad inherited $TMPDIR (the real
+	// Termux app's tmp path on the phone, 2026-12-17): never
+	// passed through, never a loud failure — the app-owned
+	// tool-root temp wins.
+	t.Setenv("AIXFY_TERMUX_ENV", "1")
+	t.Setenv("TMPDIR", badTmp)
+	t.Setenv("AIXFY_HOME", root)
+	got, err = xtendTempDir(fs2)
+	if err != nil {
+		t.Fatalf("xtendTempDir (app env, bad $TMPDIR): %v", err)
+	}
+	if want := filepath.Join(root, "temp", "xtend"); got != want {
+		t.Fatalf("xtendTempDir (app env, bad $TMPDIR) = %q, want app-owned %q", got, want)
+	}
+	if got, err := gradleTempDir(fs2); err != nil || got != filepath.Join(root, "temp", "gradle") {
+		t.Fatalf("gradleTempDir (app env, bad $TMPDIR) = %q, %v; want app-owned temp/gradle", got, err)
+	}
 }
 
 // TestKotlinTempDir: the Kotlin compiler JVMs take the same

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -104,10 +105,16 @@ const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 // with no tool tree).
 func compilerTempDir(fs *services.FileService, subdir string) (string, error) {
 	if tmp := strings.TrimSpace(os.Getenv("TMPDIR")); tmp != "" {
-		if err := ensureWritableDir(tmp); err != nil {
+		if err := ensureWritableDir(tmp); err == nil {
+			return tmp, nil
+		} else if !isAppTermuxEnv() && runtime.GOOS != "android" {
+			// Desktop: a set-but-unusable TMPDIR is the user's
+			// own setting — fail loudly naming it. In the app
+			// environment it is inherited garbage (the real
+			// Termux app's tmp path, 2026-12-17): never pass it
+			// through, fall back to the app-owned temp below.
 			return "", fmt.Errorf("cannot use temp directory %s (from $TMPDIR): %w", tmp, err)
 		}
-		return tmp, nil
 	}
 	if root, ok := fs.ResolveLibPath(); ok && root != "" {
 		dir := filepath.Join(root, "temp", subdir)
@@ -171,6 +178,15 @@ func d8TempDir(fs *services.FileService) (string, error) {
 // rule as javacTempDir.
 func r8TempDir(fs *services.FileService) (string, error) {
 	return compilerTempDir(fs, "r8")
+}
+
+// gradleTempDir resolves the temp directory the Gradle launcher
+// JVM (and, embedded, Gradle itself) may write into, same rule
+// as compilerTempDir. The launcher took no -Djava.io.tmpdir at
+// all until the phone AdMob build died in embedded resolution
+// on the Termux JDK's compiled-in tmp path (2026-12-17).
+func gradleTempDir(fs *services.FileService) (string, error) {
+	return compilerTempDir(fs, "gradle")
 }
 
 // ensureWritableDir creates dir (with parents) and proves it is

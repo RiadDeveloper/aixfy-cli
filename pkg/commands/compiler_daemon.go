@@ -106,6 +106,7 @@ import (
 
 	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // daemonIdleSeconds / daemonMaxCompiles / daemonMaxLifetimeSec
@@ -1972,6 +1973,11 @@ func (c *compilerDaemonClient) spawnDaemonWithin(fp string, startTimeout time.Du
 	cmd := exec.Command(c.javaExe, javaArgs...)
 	cmd.Env = append(append([]string(nil), os.Environ()...), tokenEnv...)
 	cmd.Env = appendDaemonUTF8Env(cmd.Env)
+	// Same TMPDIR rule as ProcessRunner children: a bad
+	// inherited value never reaches the daemon JVM (its
+	// -Djava.io.tmpdir pin above covers the JVM itself; this
+	// covers anything it spawns or reads from the env).
+	cmd.Env = utils.SanitizeTmpEnv(cmd.Env)
 	cmd.ExtraFiles = extraFiles
 	cmd.Stdout = logF
 	cmd.Stderr = logF

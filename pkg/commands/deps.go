@@ -4263,13 +4263,24 @@ task printDependencyGraph {
 // native-platform .so files, which Android's bionic linker
 // refuses; the resolver needs no native services. Desktop
 // (embedded=false) argv is byte-identical to before.
-func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string, embedded bool, heap string) []string {
+func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string, embedded bool, heap string, tmpDir string) []string {
 	args := []string{
 		// Force IPv4 for the launcher JVM: on hosts where localhost
 		// resolves to ::1 first, the Tooling API client cannot talk to
 		// its daemon ("Could not receive a message from the daemon").
 		// The launcher also passes the same flag to the daemon itself.
 		"-Djava.net.preferIPv4Stack=true",
+	}
+	if tmpDir != "" {
+		// Pin java.io.tmpdir to a created, writable, app-owned
+		// dir (gradleTempDir): the bundled Termux JDK's default
+		// is the real Termux app's tmp path, which does not
+		// exist inside the Aixfy app — embedded resolution died
+		// on it (phone, 2026-12-17). ProcessRunner also pins
+		// JVM tmpdir in the app environment; this explicit pin
+		// keeps the launcher correct on every platform and in
+		// plain Termux, where the env flag is absent.
+		args = append(args, "-Djava.io.tmpdir="+tmpDir)
 	}
 	if embedded {
 		args = append(args, "-Dorg.gradle.native=false", "-Xmx"+heap)
@@ -4442,7 +4453,11 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	if embedded && !heapOK {
 		dc.lgr.Warn(fmt.Sprintf("ignoring invalid Gradle heap %q (from AIXFY_GRADLE_MAX_HEAP; expected a size like 512m or 2g) - using 2g.", os.Getenv("AIXFY_GRADLE_MAX_HEAP")))
 	}
-	args := gradleResolverArgs(gradleJar, resolverDir, gradleUserHome, embedded, heap)
+	tmpDir, err := gradleTempDir(dc.fs)
+	if err != nil {
+		return err
+	}
+	args := gradleResolverArgs(gradleJar, resolverDir, gradleUserHome, embedded, heap, tmpDir)
 
 	// Token "gradle-package": the Gradle launcher jar validates it
 	// on startup. This site used to drive exec.Command directly

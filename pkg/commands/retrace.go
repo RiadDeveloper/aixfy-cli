@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // `aixfy retrace` — map an obfuscated stack trace back to the
@@ -331,7 +332,20 @@ func retraceArgs(r8Jar, mappingPath, tracePath string) []string {
 func runRetrace(javaExe string, args []string, stdout, stderr io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), retraceTimeout)
 	defer cancel()
+	env := utils.SanitizeTmpEnv(os.Environ())
+	if isAppTermuxEnv() {
+		// Direct exec, no ProcessRunner pin: in the app
+		// environment the JVM default tmpdir is the Termux
+		// path, so pin the sanitised TMPDIR explicitly.
+		for i := len(env) - 1; i >= 0; i-- {
+			if strings.HasPrefix(env[i], "TMPDIR=") {
+				args = append([]string{"-Djava.io.tmpdir=" + strings.TrimPrefix(env[i], "TMPDIR=")}, args...)
+				break
+			}
+		}
+	}
 	cmd := exec.CommandContext(ctx, javaExe, args...)
+	cmd.Env = env
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
