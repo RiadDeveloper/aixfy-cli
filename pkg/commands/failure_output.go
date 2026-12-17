@@ -162,7 +162,8 @@ func gradleFailureHint(output string) string {
 	lower := strings.ToLower(output)
 	switch {
 	case strings.Contains(lower, "trustanchors") ||
-		strings.Contains(lower, "cacerts") ||
+		strings.Contains(lower, "cacerts does not exist") ||
+		strings.Contains(lower, "lib/security/cacerts") ||
 		strings.Contains(lower, "pkix") ||
 		strings.Contains(lower, "sslhandshake") ||
 		strings.Contains(lower, "unable to find valid certification path"):
@@ -182,7 +183,8 @@ func gradleFailureHint(output string) string {
 	case strings.Contains(lower, "unknownhost") ||
 		strings.Contains(lower, "connectexception") ||
 		strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout") ||
-		strings.Contains(lower, "429") || strings.Contains(lower, "503"):
+		strings.Contains(lower, "429") || strings.Contains(lower, "503") ||
+		strings.Contains(lower, "unsupported or unrecognized ssl"):
 		return "check your network connection and that the dependency repositories are reachable, then build again."
 	default:
 		return "read the Why lines above; if the coordinates in aixfy.yml look right, run again with -v and report the output."
