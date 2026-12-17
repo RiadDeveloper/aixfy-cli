@@ -39,7 +39,7 @@ import java.util.List;
  * the command into the terminal (result back to the terminal when
  * opened from it, otherwise pre-filled); the copy button copies the
  * example command to the clipboard instead. Disabled commands
- * ({@code upgrade}, {@code uninstall}, {@code ide}) are shown greyed
+ * ({@code upgrade}, {@code uninstall}) are shown greyed
  * with the reason and cannot be picked.</p>
  */
 public class CommandsActivity extends Activity {

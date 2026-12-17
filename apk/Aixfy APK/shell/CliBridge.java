@@ -50,7 +50,7 @@ public final class CliBridge {
      * is the friendly first line, not the only one.
      */
     public static final String[] DISABLED_COMMANDS =
-            {"upgrade", "uninstall", "ide", "package-apk"};
+            {"upgrade", "uninstall", "package-apk"};
 
     private static final Set<String> DISABLED_SET =
             new HashSet<>(Arrays.asList(DISABLED_COMMANDS));
@@ -131,7 +131,6 @@ public final class CliBridge {
      * <ul>
      *   <li>upgrade — "upgrade is not available in the app — use the app updater instead"</li>
      *   <li>uninstall — "uninstall is not available in the app — remove the app from your device settings instead"</li>
-     *   <li>ide — "ide is not available in the app — use the in-app editor instead"</li>
      *   <li>anything else — "&lt;cmd&gt; is not available in the app"</li>
      * </ul>
      */
@@ -145,8 +144,6 @@ public final class CliBridge {
                 return "upgrade is not available in the app — use the app updater instead";
             case "uninstall":
                 return "uninstall is not available in the app — remove the app from your device settings instead";
-            case "ide":
-                return "ide is not available in the app — use the in-app editor instead";
             case "package-apk":
                 return "package-apk is not available in the app — the app cannot rebuild itself on-device";
             default:

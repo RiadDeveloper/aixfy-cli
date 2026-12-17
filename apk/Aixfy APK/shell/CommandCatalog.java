@@ -18,7 +18,7 @@ import java.util.List;
  * absent — it is a hidden internal command, not a user command.</p>
  *
  * <p>Commands disabled inside the app ({@code upgrade},
- * {@code uninstall}, {@code ide} — see {@link CliBridge}) are still
+ * {@code uninstall} — see {@link CliBridge}) are still
  * listed, flagged disabled with the reason, so the page never
  * pretends they work here.</p>
  */
@@ -123,6 +123,10 @@ public final class CommandCatalog {
                 "Work with project dependencies. Subcommands: tree, outdated, clean.",
                 "tree --yml; outdated --update, --yml; clean --dry-run, --yml",
                 "deps tree"));
+        out.add(new Entry("ide", GROUP_TOOLING,
+                "Regenerate the IntelliJ, Eclipse and VS Code editor files for this project.",
+                "--ide, --yml",
+                "ide"));
         out.add(new Entry("ci", GROUP_TOOLING,
                 "Generates a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
                 "--dry-run, --force",
@@ -187,12 +191,6 @@ public final class CommandCatalog {
                 "uninstall",
                 true,
                 "uninstall is not available in the app — remove the app from your device settings instead"));
-        out.add(new Entry("ide", GROUP_DISABLED,
-                "Regenerates the IntelliJ, Eclipse and VS Code editor files for this project.",
-                "--ide, --yml",
-                "ide",
-                true,
-                "ide is not available in the app — use the in-app editor instead"));
         return Collections.unmodifiableList(out);
     }
 

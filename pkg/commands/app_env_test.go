@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Inside the app (AIXFY_TERMUX_ENV=1) upgrade/uninstall/ide and the
+// Inside the app (AIXFY_TERMUX_ENV=1) upgrade/uninstall and the
 // hidden package-apk refuse on the resolved command, so a global
 // flag typed before the command name cannot bypass the refusal the
 // way it bypassed the app terminal's first-word check.
@@ -16,7 +16,6 @@ func TestAppDisabledCommandsRefusedInAppEnv(t *testing.T) {
 		{"upgrade"},
 		{"-v", "uninstall", "--force"},
 		{"--dir=/tmp/x", "upgrade"},
-		{"--dir", "/tmp/x", "ide"},
 		{"--format=json", "package-apk"},
 		{"-v", "--color=false", "uninstall"},
 	}
@@ -51,7 +50,7 @@ func TestAppDisabledCommandsAllowedElsewhere(t *testing.T) {
 	}
 	t.Setenv("AIXFY_TERMUX_ENV", "1")
 	for _, form := range [][]string{
-		{"build"}, {"-v", "sync"},
+		{"build"}, {"-v", "sync"}, {"ide"}, {"--dir", "/tmp/x", "ide"},
 		{"kotlin-daemon", "status"}, {"deps", "tree"},
 	} {
 		cmd, _, err := root.Find(form)

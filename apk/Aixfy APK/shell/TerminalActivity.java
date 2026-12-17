@@ -61,7 +61,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>Behaviour:</p>
  * <ul>
  *   <li>Typing a disabled command ({@code upgrade}, {@code uninstall},
- *       {@code ide}) prints {@link CliBridge#disabledMessage(String)} and
+ *       {@code package-apk}) prints {@link CliBridge#disabledMessage(String)} and
  *       runs nothing.</li>
  *   <li>The Build menu item runs {@code build} in the project directory.</li>
  *   <li>Both paths stream the CLI's stdout/stderr line by line into the
