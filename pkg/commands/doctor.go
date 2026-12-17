@@ -1166,12 +1166,12 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 // ndkNotInstalledCheck is the warn for a machine with no NDK.
 // goos is a parameter (same pattern as ndkDiscoverySourceForGOOS)
 // so the Android wording is unit-testable on desktop: on Android
-// no NDK ships in the app and none can be installed there --
-// prefix exec is blocked, so no Termux toolchain exists either --
-// but that does not mean native libraries cannot ship, since
-// prebuilt .so files always pack. The desktop sdkmanager advice
-// cannot work on the phone, so it must never appear in the
-// Android text.
+// no NDK ships in the app and none can be installed there, but
+// C/C++ compiles on-device with the bundled clang/lld toolchain
+// (2026-12-17), so this warn only fires when that bundle was not
+// found either -- and prebuilt .so files always pack regardless.
+// The desktop sdkmanager advice cannot work on the phone, so it
+// must never appear in the Android text.
 func ndkNotInstalledCheck(goos string) doctorCheck {
 	name := "NDK (native libraries)"
 	if goos == "android" {

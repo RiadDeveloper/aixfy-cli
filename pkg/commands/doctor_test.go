@@ -569,11 +569,12 @@ func TestRunTermuxJDKCheckSkipsInApp(t *testing.T) {
 	}
 }
 
-// Item 3 audit: the no-NDK warn on Android must never carry the
-// desktop sdkmanager advice, and must say honestly that no
-// toolchain can be installed on the phone (prefix exec is blocked,
-// so the old "Termux toolchain covers it" claim is gone) while
-// prebuilt .so files still pack.
+// Item 3 audit, updated 2026-12-17: the no-NDK warn on Android
+// must never carry the desktop sdkmanager advice. C/C++ compiles
+// on-device with the app's bundled clang/lld toolchain, so this
+// warn only fires when that bundle was not found either; the fix
+// must say to reinstall/update the app and never to install an
+// NDK on the phone, while prebuilt .so files still pack.
 func TestNDKNotInstalledCheckAndroid(t *testing.T) {
 	check := ndkNotInstalledCheck("android")
 	if check.status != "warn" {
@@ -582,8 +583,11 @@ func TestNDKNotInstalledCheckAndroid(t *testing.T) {
 	if strings.Contains(check.fix, "sdkmanager") || strings.Contains(check.detail, "sdkmanager") {
 		t.Fatalf("android: text must not mention sdkmanager: %+v", check)
 	}
-	if !strings.Contains(check.detail, "no toolchain can be installed on the phone") {
-		t.Fatalf("android: detail %q must say no toolchain can be installed on the phone", check.detail)
+	if !strings.Contains(check.detail, "bundled on-device clang/lld toolchain was not found") {
+		t.Fatalf("android: detail %q must say the bundled on-device toolchain was not found", check.detail)
+	}
+	if !strings.Contains(check.fix, "do not install an NDK on the phone") {
+		t.Fatalf("android: fix %q must say not to install an NDK on the phone", check.fix)
 	}
 	if !strings.Contains(check.detail, "prebuilt .so files still pack") {
 		t.Fatalf("android: detail %q must say prebuilt .so files still pack", check.detail)
