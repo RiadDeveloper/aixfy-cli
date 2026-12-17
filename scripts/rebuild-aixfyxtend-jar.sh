@@ -202,7 +202,7 @@ CP="$ENGINE_CP:$STDLIB"
 echo "=== compiling ==="
 # shellcheck disable=SC2046
 java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-  -cp "$CP" -d "$WORK/classes" -jvm-target 11 -module-name aixfyxtend \
+  -no-stdlib -no-reflect -cp "$CP" -d "$WORK/classes" -jvm-target 11 -module-name aixfyxtend \
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 

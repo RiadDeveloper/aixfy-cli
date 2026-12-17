@@ -116,7 +116,7 @@ CP="$STDLIB:$STDLIB7:$STDLIB8:$ANNOT:$ASM:$ASM_COMMONS:$ASM_TREE:$GUAVA"
 echo "=== compiling ==="
 # shellcheck disable=SC2046
 java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-  -cp "$CP" -d "$WORK/classes" -jvm-target 1.8 -module-name aixfy-desugar \
+  -no-stdlib -no-reflect -cp "$CP" -d "$WORK/classes" -jvm-target 1.8 -module-name aixfy-desugar \
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 

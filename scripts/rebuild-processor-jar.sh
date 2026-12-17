@@ -108,7 +108,7 @@ CP="$STDLIB:$STDLIB7:$STDLIB8:$ANNOT:$COMMONMARK:$AUTOLINK_EXT:$TASKLIST_EXT:$AU
 echo "=== compiling ==="
 # shellcheck disable=SC2046
 java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-  -cp "$CP" -d "$WORK/classes" -jvm-target 1.8 \
+  -no-stdlib -no-reflect -cp "$CP" -d "$WORK/classes" -jvm-target 1.8 \
   -Xplugin="$SER_PLUGIN" \
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
