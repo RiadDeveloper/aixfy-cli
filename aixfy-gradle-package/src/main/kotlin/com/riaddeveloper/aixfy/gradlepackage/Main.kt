@@ -303,7 +303,7 @@ fun main(args: Array<String>) {
         // missing tmpdir (2026-12-17), burying the one line
         // that mattered. The full trace prints only with
         // --verbose (the CLI passes it through from -v).
-        System.err.println("Aixfy Gradle Launcher Error: ${e.message}")
+        System.err.println("Aixfy Gradle Launcher failed: ${e.message}")
         printCauseChain(e)
         if (verbose) {
             e.printStackTrace()
@@ -345,7 +345,7 @@ fun extractIfNeeded(installationDir: File, markerFile: File, gradleVersion: Stri
             markerFile.writeText("gradle-$gradleVersion extracted ok\n")
             println("Aixfy Gradle Launcher: Offline Gradle distribution prepared successfully.")
         } catch (e: Exception) {
-            System.err.println("Aixfy Gradle Launcher Error: Failed to extract embedded Gradle distribution: ${e.message}")
+            System.err.println("Aixfy Gradle Launcher failed: could not extract the embedded Gradle distribution: ${e.message}")
             printCauseChain(e)
             if (verbose) {
                 e.printStackTrace()

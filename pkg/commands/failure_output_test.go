@@ -17,6 +17,7 @@ import (
 // -v keeps the full trace.
 func gradleFailureSample() string {
 	var b strings.Builder
+	b.WriteString("SLF4J(W): No SLF4J providers were found.\n")
 	b.WriteString("Resolving dependencies with Gradle...\n")
 	b.WriteString("FAILURE: Build failed with an exception.\n")
 	b.WriteString("* What went wrong:\n")
@@ -25,7 +26,7 @@ func gradleFailureSample() string {
 	b.WriteString("* Try:\n")
 	b.WriteString("> Run with --stacktrace option to get the stack trace.\n")
 	b.WriteString("> Get more help at https://help.gradle.org.\n")
-	b.WriteString("Aixfy Gradle Launcher Error: Could not create service of type FileLockManager\n")
+	b.WriteString("Aixfy Gradle Launcher failed: Could not create service of type FileLockManager\n")
 	b.WriteString("org.gradle.internal.service.ServiceCreationException: Could not create service\n")
 	b.WriteString("Caused by: java.io.IOException: /data/data/com.termux/files/usr/tmp does not exist\n")
 	for i := 0; i < 120; i++ {
@@ -55,6 +56,9 @@ func TestGradleFailureErrorIsClean(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("clean error misses %q:\n%s", want, msg)
 		}
+	}
+	if strings.Contains(msg, "SLF4J(") {
+		t.Errorf("clean error still carries SLF4J noise:\n%s", msg)
 	}
 	if strings.Contains(msg, "\tat org.gradle") || strings.Contains(msg, "... 40 more") {
 		t.Errorf("clean error still dumps frames:\n%s", msg)

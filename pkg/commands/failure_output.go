@@ -90,6 +90,7 @@ func gradleFailureCause(output string) []string {
 		causes = append(causes, line)
 	}
 	lines := strings.Split(output, "\n")
+	var deepest string
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
 		switch {
@@ -104,10 +105,21 @@ func gradleFailureCause(output string) []string {
 				add(next)
 			}
 		case strings.HasPrefix(line, "Caused by:"):
-			add(line)
-		case strings.HasPrefix(line, "Aixfy Gradle Launcher Error:"):
-			add(strings.TrimSpace(strings.TrimPrefix(line, "Aixfy Gradle Launcher Error:")))
+			// Only the deepest cause joins the summary: the
+			// chain between the headline and the root cause
+			// is Gradle service-construction plumbing.
+			deepest = line
+		case strings.HasPrefix(line, "Aixfy Gradle Launcher failed:"):
+			add(strings.TrimSpace(strings.TrimPrefix(line, "Aixfy Gradle Launcher failed:")))
 		}
+	}
+	if deepest != "" {
+		add(deepest)
+	}
+	// Headline + root cause is the clean summary; a longer
+	// What-went-wrong block keeps its first two lines.
+	if len(causes) > 3 {
+		causes = append(causes[:2], causes[len(causes)-1])
 	}
 	return causes
 }
@@ -130,8 +142,24 @@ func gradleFailureError(err error, output string) error {
 	if !verboseFlag {
 		b.WriteString(" For the full Gradle output and stack trace, run again with -v (--verbose).")
 	}
-	b.WriteString(failureTail("Gradle output", output))
+	b.WriteString(failureTail("Gradle output", stripGradleNoise(output)))
 	return fmt.Errorf("%s", b.String())
+}
+
+// stripGradleNoise removes the SLF4J binding warnings from a
+// captured Gradle output: the live stream already folds them
+// (gradleNoiseLine in deps.go), but the captured string the
+// failure tail repeats still carried all six lines.
+func stripGradleNoise(output string) string {
+	lines := strings.Split(output, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "SLF4J(") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }
 
 // gradleNoiseLine reports whether a streamed Gradle line is
