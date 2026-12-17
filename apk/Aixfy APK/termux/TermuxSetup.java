@@ -771,10 +771,17 @@ public final class TermuxSetup {
         }
     }
 
+    // versionCode is the pre-P field (minSdk 24); P+ reads the
+    // long form. The value is frozen at 2 across replace
+    // releases, so the int cast loses nothing.
+    @SuppressWarnings("deprecation")
     private static int appVersionCode(Context ctx) {
         try {
             PackageInfo info = ctx.getPackageManager()
                     .getPackageInfo(ctx.getPackageName(), 0);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                return (int) info.getLongVersionCode();
+            }
             return info.versionCode;
         } catch (PackageManager.NameNotFoundException ignored) {
             return 0; // unknown: always re-extract

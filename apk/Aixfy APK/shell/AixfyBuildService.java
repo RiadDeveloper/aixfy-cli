@@ -81,7 +81,7 @@ public class AixfyBuildService extends Service {
     @Override
     public void onDestroy() {
         running = false;
-        stopForeground(true);
+        stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }
 
@@ -104,6 +104,10 @@ public class AixfyBuildService extends Service {
         }
     }
 
+    // The no-channel Builder constructor is the pre-O path
+    // (minSdk 24); it is deprecated only because channels
+    // replaced it on O+, where the branch above is taken.
+    @SuppressWarnings("deprecation")
     private Notification buildNotification(String projectName) {
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

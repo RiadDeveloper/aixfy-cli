@@ -397,6 +397,11 @@ final class DaemonPrewarm {
      * daemons: UI-hidden is ordinary backgrounding, and the
      * running levels fire while the user is still in the app.
      */
+    // TRIM_MEMORY_COMPLETE is deprecated on API 34+ (the system
+    // no longer sends the finer levels), but it is still the
+    // last-resort signal on older devices and the constant's
+    // value is what the comparison needs.
+    @SuppressWarnings("deprecation")
     static void onTrimMemory(int level) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             synchronized (LOCK) {
