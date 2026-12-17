@@ -166,3 +166,20 @@ func TestGradleDownloadTrackerWarmSilent(t *testing.T) {
 		t.Fatalf("warm Gradle run must print nothing, got %q", out)
 	}
 }
+
+// A finish event with 0 bytes is a failed download (not found /
+// network error): it must not count as downloaded, or a failed
+// sync claims it fetched the very file it could not get.
+func TestGradleTrackerZeroByteFinishIsNotDownloaded(t *testing.T) {
+	tr := newGradleDownloadTracker(services.NewLogger())
+	tr.start("https://example.com/missing.pom")
+	tr.finish("https://example.com/missing.pom", 0)
+	if tr.doneFiles != 0 {
+		t.Fatalf("doneFiles = %d, want 0 for a failed download", tr.doneFiles)
+	}
+	tr.start("https://example.com/real.jar")
+	tr.finish("https://example.com/real.jar", 1234)
+	if tr.doneFiles != 1 || tr.doneSize != 1234 {
+		t.Fatalf("doneFiles=%d doneSize=%d, want 1/1234", tr.doneFiles, tr.doneSize)
+	}
+}

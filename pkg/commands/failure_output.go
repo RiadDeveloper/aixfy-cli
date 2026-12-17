@@ -113,8 +113,8 @@ func gradleFailureCause(output string) []string {
 			add(strings.TrimSpace(strings.TrimPrefix(line, "Aixfy Gradle Launcher failed:")))
 		}
 	}
-	if deepest != "" {
-		add(deepest)
+	if deepest != "" && !seen[deepest] {
+		causes = append(causes, deepest)
 	}
 	// Headline + root cause is the clean summary; a longer
 	// What-went-wrong block keeps its first two lines.
@@ -154,7 +154,10 @@ func stripGradleNoise(output string) string {
 	lines := strings.Split(output, "\n")
 	kept := lines[:0]
 	for _, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "SLF4J(") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "SLF4J(") ||
+			strings.HasPrefix(trimmed, "AIXFY-DL-") ||
+			(!verboseFlag && gradleTryLine(line)) {
 			continue
 		}
 		kept = append(kept, line)

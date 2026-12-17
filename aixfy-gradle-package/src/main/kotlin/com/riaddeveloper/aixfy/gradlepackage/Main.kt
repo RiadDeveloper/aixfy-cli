@@ -312,19 +312,23 @@ fun main(args: Array<String>) {
     }
 }
 
-// printCauseChain prints the distinct "Caused by:" messages of
-// a failure, innermost last — the why, without the frames.
+// printCauseChain prints the innermost "Caused by:" message of
+// a failure — the root why, without the frames and without the
+// service-construction plumbing between it and the headline
+// (Gradle's own "* What went wrong:" block already streamed).
 fun printCauseChain(e: Throwable) {
-    val seen = mutableSetOf<String>()
     var cause = e.cause
+    var deepest: Throwable? = null
     var depth = 0
-    while (cause != null && depth < 6) {
-        val msg = cause.message?.takeIf { it.isNotBlank() }
-        if (msg != null && seen.add(msg)) {
-            System.err.println("Caused by: ${cause.javaClass.name}: $msg")
+    while (cause != null && depth < 12) {
+        if (!cause.message.isNullOrBlank()) {
+            deepest = cause
         }
         cause = cause.cause
         depth++
+    }
+    deepest?.let {
+        System.err.println("Caused by: ${it.javaClass.name}: ${it.message}")
     }
 }
 

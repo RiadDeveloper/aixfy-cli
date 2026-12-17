@@ -102,8 +102,13 @@ func (t *gradleDownloadTracker) finish(uri string, bytes int64) {
 		delete(t.active, uri)
 		delete(t.starts, uri)
 	}
-	t.doneFiles++
+	// A finish with 0 bytes is a download that failed (the
+	// launcher reports 0 when the event carries no result —
+	// not found, network error): counting it made a failed
+	// sync claim "Downloaded 1 Gradle file" for the very file
+	// that could not be fetched.
 	if bytes > 0 {
+		t.doneFiles++
 		t.doneSize += bytes
 	}
 	t.renderLocked()
