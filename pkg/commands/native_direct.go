@@ -26,7 +26,7 @@ import (
 // llvm-strip as APK native libraries (exec'd from
 // nativeLibraryDir, the aapt2 seam) plus a trimmed NDK sysroot
 // and the compiler's shared-library closure in toolchain.zip
-// (see apk/Aixfy APK/native-toolchain/README.md and
+// (see the native-toolchain README under apk/ and
 // scripts/fetch-native-toolchain.sh). TermuxSetup.env() points
 // AIXFY_CLANG / AIXFY_LLD / AIXFY_LLVM_STRIP at the native
 // libraries and AIXFY_NATIVE_TOOLCHAIN at the extracted tree.

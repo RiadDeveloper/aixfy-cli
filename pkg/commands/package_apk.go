@@ -354,8 +354,12 @@ type packageApkTemplate struct {
 	// prefix binaries, so first-run apt can never run (see
 	// TermuxSetup); aapt2 ships as a native library instead.
 	aapt2LibsDir string // dir holding aapt2's .so closure, or "" when absent
-	versionCode  int
-	versionName  string
+	// nativeToolchainZip is the on-device C/C++ toolchain asset
+	// (closure + resource + trimmed sysroot); the clang/lld/
+	// strip binaries ship as native libraries instead.
+	nativeToolchainZip string
+	versionCode        int
+	versionName        string
 }
 
 // resolvePackageApkTemplate resolves the template dir (--template
@@ -432,6 +436,16 @@ func resolvePackageApkTemplate(fs *services.FileService, templateFlag string, ve
 	t.aapt2LibsDir = filepath.Join(dir, "aapt2-libs")
 	if fi, err := os.Stat(t.aapt2LibsDir); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("cannot find the aapt2 library closure %s — fetch it with scripts/fetch-aapt2-libs.sh (see apk/Aixfy APK/aapt2-libs/README.md)", t.aapt2LibsDir)
+	}
+	// The on-device C/C++ toolchain zip (apk/Aixfy APK/
+	// native-toolchain/toolchain.zip): required, like the aapt2
+	// closure — setup extracts it into the prefix and the CLI
+	// compiles C/C++ with the native-library clang/lld against
+	// it. Missing fails here naming the fetch script instead of
+	// shipping an APK whose native builds die on the phone.
+	t.nativeToolchainZip = filepath.Join(dir, "native-toolchain", "toolchain.zip")
+	if fi, err := os.Stat(t.nativeToolchainZip); err != nil || fi.IsDir() {
+		return nil, fmt.Errorf("cannot find the native toolchain %s — fetch it with scripts/fetch-native-toolchain.sh (see apk/Aixfy APK/native-toolchain/README.md)", t.nativeToolchainZip)
 	}
 	versionPath := filepath.Join(dir, "packaging", "version.txt")
 	versionData, err := os.ReadFile(versionPath)
@@ -596,7 +610,7 @@ func packageApkAssetsIdentity(assets []packageApkAsset) (string, error) {
 // identical inputs — a replace release whose payloads did not
 // change produces the identical asset, and the phone skips
 // every re-extraction.
-func packageApkContentIdentity(bundlePath, bootstrapZip string, templateAssets, aapt2LibAssets []packageApkAsset) (string, error) {
+func packageApkContentIdentity(bundlePath, bootstrapZip, nativeToolchainZip string, templateAssets, aapt2LibAssets []packageApkAsset) (string, error) {
 	bundle, err := packageApkBundleIdentity(bundlePath)
 	if err != nil {
 		return "", fmt.Errorf("cannot identify the CLI bundle %s: %v", bundlePath, err)
@@ -613,8 +627,12 @@ func packageApkContentIdentity(bundlePath, bootstrapZip string, templateAssets, 
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("bundle=%s\ntemplate=%s\nbootstrap=%s\naapt2libs=%s\n",
-		bundle, template, bootstrap, aapt2libs), nil
+	nativetoolchain, err := packageApkFileIdentity(nativeToolchainZip)
+	if err != nil {
+		return "", fmt.Errorf("cannot identify the native toolchain %s: %v", nativeToolchainZip, err)
+	}
+	return fmt.Sprintf("bundle=%s\ntemplate=%s\nbootstrap=%s\naapt2libs=%s\nnativetoolchain=%s\n",
+		bundle, template, bootstrap, aapt2libs, nativetoolchain), nil
 }
 
 // collectPackageApkTemplateAssets walks the template tree for the
@@ -1385,6 +1403,48 @@ func resolvePackageApkAapt2() (string, error) {
 	return aapt2Path, nil
 }
 
+// The on-device C/C++ compiler binaries, shipped as native
+// libraries like aapt2: the app points AIXFY_CLANG / AIXFY_LLD /
+// AIXFY_LLVM_STRIP at them (see TermuxSetup.env) and the CLI
+// drives clang directly against the extracted toolchain tree.
+// Their shared-library closure, resource headers and sysroot
+// ship in the toolchain.zip asset instead — only exec'd files
+// must live in nativeLibraryDir.
+const (
+	packageApkClangLib = "libaixfy_clang.so"
+	packageApkLldLib   = "libaixfy_lld.so"
+	packageApkStripLib = "libaixfy_llvm_strip.so"
+)
+
+// resolvePackageApkNativeTools resolves the arm64 clang/lld/
+// llvm-strip binaries to ship as native libraries:
+// tools/native-{clang,lld,llvm-strip} in the module root,
+// fetched by scripts/fetch-native-toolchain.sh from the Termux
+// repo. A missing binary fails loudly naming the script; a
+// wrong-arch or misaligned one fails the 16 KB ELF check.
+func resolvePackageApkNativeTools() ([]packageApkAsset, error) {
+	moduleRoot, err := findPackageApkModuleRoot()
+	if err != nil {
+		return nil, err
+	}
+	var libs []packageApkAsset
+	for _, spec := range []struct{ file, lib string }{
+		{"native-clang", packageApkClangLib},
+		{"native-lld", packageApkLldLib},
+		{"native-llvm-strip", packageApkStripLib},
+	} {
+		p := filepath.Join(moduleRoot, "tools", spec.file)
+		if _, err := os.Stat(p); err != nil {
+			return nil, fmt.Errorf("cannot find the native compiler binary %s — fetch it with ./scripts/fetch-native-toolchain.sh (it ships as lib/arm64-v8a/%s in the APK)", p, spec.lib)
+		}
+		if err := checkELFMatchesABI(p, "arm64-v8a"); err != nil {
+			return nil, fmt.Errorf("the native compiler binary %s failed the ELF check for arm64-v8a: %v", p, err)
+		}
+		libs = append(libs, packageApkAsset{name: spec.lib, path: p})
+	}
+	return libs, nil
+}
+
 // collectPackageApkAapt2Libs turns the template's aapt2-libs dir
 // into APK assets under termux/aapt2-libs/, one per SONAME —
 // the app copies them into <filesDir>/usr/lib/aapt2 at setup so
@@ -1468,7 +1528,7 @@ type packageApkAsset struct {
 // and stored entries are what zipalign aligns and the app mmaps).
 // Entry timestamps are fixed (1980-01-01) so two builds of the
 // same inputs produce the same bytes — like assembleApk.
-func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string, assets []packageApkAsset, outPath string) error {
+func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string, nativeLibs, assets []packageApkAsset, outPath string) error {
 	fixedTime := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 	f, err := os.Create(outPath)
 	if err != nil {
@@ -1564,6 +1624,15 @@ func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string,
 	}
 	if err := writeStored("lib/arm64-v8a/"+packageApkAapt2Lib, aapt2Path); err != nil {
 		return fail(fmt.Errorf("cannot add the aapt2 native library: %v", err))
+	}
+	// The on-device C/C++ compiler binaries, STORED under the
+	// same dir (libaixfy_clang.so / libaixfy_lld.so /
+	// libaixfy_llvm_strip.so — the app execs them from
+	// nativeLibraryDir; see resolvePackageApkNativeTools).
+	for _, lib := range nativeLibs {
+		if err := writeStored("lib/arm64-v8a/"+lib.name, lib.path); err != nil {
+			return fail(fmt.Errorf("cannot add the native compiler library %s: %v", lib.name, err))
+		}
 	}
 	for _, asset := range assets {
 		var err error
@@ -1681,6 +1750,17 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	}
 	aapt2LibAssets, err := collectPackageApkAapt2Libs(template.aapt2LibsDir)
+	if err != nil {
+		return "", err
+	}
+
+	// 1d. The on-device C/C++ compiler (clang/lld/llvm-strip),
+	// shipped as native libraries so the app can exec them from
+	// nativeLibraryDir (see resolvePackageApkNativeTools), plus
+	// toolchain.zip as an asset (closure + resource + sysroot,
+	// extracted by setup). Both are required: the binaries
+	// without the tree die at dlopen / find no sysroot.
+	nativeLibs, err := resolvePackageApkNativeTools()
 	if err != nil {
 		return "", err
 	}
@@ -1836,6 +1916,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		{name: "termux/bootstrap-aarch64.zip", path: template.bootstrapZip},
 	}
 	assets = append(assets, aapt2LibAssets...)
+	assets = append(assets, packageApkAsset{name: "termux/native-toolchain.zip", path: template.nativeToolchainZip})
 	if gradleJar != "" {
 		assets = append(assets, packageApkAsset{name: "tools/" + packageApkGradleJar, path: gradleJar})
 	}
@@ -1851,7 +1932,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	// replace releases). Computed from the exact payloads being
 	// packed, so it can never describe a different bundle.
 	contentIdentity, err := packageApkContentIdentity(bundlePath,
-		template.bootstrapZip, templateAssets, aapt2LibAssets)
+		template.bootstrapZip, template.nativeToolchainZip, templateAssets, aapt2LibAssets)
 	if err != nil {
 		return "", err
 	}
@@ -1860,7 +1941,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		data: []byte(contentIdentity),
 	})
 	steps.step("Assembling, aligning and signing")
-	if err := assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path, assets, unsignedApk); err != nil {
+	if err := assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path, nativeLibs, assets, unsignedApk); err != nil {
 		return "", err
 	}
 	alignedApk := filepath.Join(workDir, "aligned.apk")

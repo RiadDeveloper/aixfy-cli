@@ -43,6 +43,7 @@ final class BundleIdentity {
     static final String KEY_TEMPLATE = "template";
     static final String KEY_BOOTSTRAP = "bootstrap";
     static final String KEY_AAPT2_LIBS = "aapt2libs";
+    static final String KEY_NATIVE_TOOLCHAIN = "nativetoolchain";
 
     private BundleIdentity() {
     }
@@ -121,7 +122,7 @@ final class BundleIdentity {
     static String expectedSetupMarker(Map<String, String> identity,
                                       int versionCode) {
         String[] keys = {KEY_BUNDLE, KEY_TEMPLATE, KEY_BOOTSTRAP,
-                KEY_AAPT2_LIBS};
+                KEY_AAPT2_LIBS, KEY_NATIVE_TOOLCHAIN};
         StringBuilder sb = new StringBuilder();
         for (String key : keys) {
             String marker = expectedMarker(identity, key, versionCode);

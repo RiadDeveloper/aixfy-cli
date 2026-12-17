@@ -49,6 +49,7 @@ func writePackageApkFixtureTemplate(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "aapt2-libs"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	writePackageApkFixtureFile(t, dir, "native-toolchain/toolchain.zip", "PK\x03\x04fake toolchain")
 	writePackageApkFixtureFile(t, dir, "packaging/version.txt", "versionCode=1\nversionName=1.0.0\n")
 	return dir
 }
@@ -417,9 +418,15 @@ func TestPackageApkAssemble(t *testing.T) {
 	assets := []packageApkAsset{
 		{name: "cli/aixfy-android-bundle.zip", path: bundlePath},
 		{name: "tools/aixfy-gradle-9.9.4.jar", path: gradlePath},
+		{name: "termux/native-toolchain.zip", path: bundlePath},
+	}
+	nativeLibs := []packageApkAsset{
+		{name: packageApkClangLib, path: aapt2Path},
+		{name: packageApkLldLib, path: aapt2Path},
+		{name: packageApkStripLib, path: aapt2Path},
 	}
 	out := filepath.Join(dir, "out.apk")
-	if err := assemblePackageApk(linked, dexDir, soPath, runnerPath, aapt2Path, assets, out); err != nil {
+	if err := assemblePackageApk(linked, dexDir, soPath, runnerPath, aapt2Path, nativeLibs, assets, out); err != nil {
 		t.Fatalf("assemblePackageApk: %v", err)
 	}
 	zr, err := zip.OpenReader(out)
@@ -449,6 +456,10 @@ func TestPackageApkAssemble(t *testing.T) {
 		"lib/arm64-v8a/libaixfy.so":            zip.Store,
 		"lib/arm64-v8a/libaixfy_jvm_runner.so": zip.Store,
 		"lib/arm64-v8a/libaapt2.so":            zip.Store,
+		"lib/arm64-v8a/libaixfy_clang.so":      zip.Store,
+		"lib/arm64-v8a/libaixfy_lld.so":        zip.Store,
+		"lib/arm64-v8a/libaixfy_llvm_strip.so": zip.Store,
+		"assets/termux/native-toolchain.zip":   zip.Store,
 		"assets/cli/aixfy-android-bundle.zip":  zip.Store,
 		"assets/tools/aixfy-gradle-9.9.4.jar":  zip.Store,
 	}
@@ -870,6 +881,10 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	if err := os.WriteFile(bootstrap, []byte("bootstrap-v1"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	toolchain := filepath.Join(dir, "toolchain.zip")
+	if err := os.WriteFile(toolchain, []byte("toolchain-v1"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	templateAssets := []packageApkAsset{
 		{name: "apk-template/shell/Main.java", data: []byte("class Main {}")},
 	}
@@ -877,15 +892,15 @@ func TestPackageApkContentIdentity(t *testing.T) {
 		{name: "termux/aapt2-libs/libc++.so", data: []byte("elf")},
 	}
 	bundle1 := writeBundle("bundle1.zip", `{"files":{"a":"1"}}`, "jar-v1")
-	id1, err := packageApkContentIdentity(bundle1, bootstrap, templateAssets, aapt2Assets)
+	id1, err := packageApkContentIdentity(bundle1, bootstrap, toolchain, templateAssets, aapt2Assets)
 	if err != nil {
 		t.Fatalf("packageApkContentIdentity: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(id1), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("identity lines = %v, want 4", lines)
+	if len(lines) != 5 {
+		t.Fatalf("identity lines = %v, want 5", lines)
 	}
-	for i, key := range []string{"bundle", "template", "bootstrap", "aapt2libs"} {
+	for i, key := range []string{"bundle", "template", "bootstrap", "aapt2libs", "nativetoolchain"} {
 		parts := strings.SplitN(lines[i], "=", 2)
 		if len(parts) != 2 || parts[0] != key || len(parts[1]) != 64 {
 			t.Errorf("identity line %d = %q, want %s=<64 hex>", i, lines[i], key)
@@ -895,7 +910,7 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	// manifest: identical identity (the manifest is the bundle
 	// content contract).
 	bundleSame := writeBundle("bundle-same.zip", `{"files":{"a":"1"}}`, "jar-v1-repacked")
-	idSame, err := packageApkContentIdentity(bundleSame, bootstrap, templateAssets, aapt2Assets)
+	idSame, err := packageApkContentIdentity(bundleSame, bootstrap, toolchain, templateAssets, aapt2Assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -904,7 +919,7 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	}
 	// Changed bundle manifest: only the bundle line changes.
 	bundle2 := writeBundle("bundle2.zip", `{"files":{"a":"2"}}`, "jar-v2")
-	id2, err := packageApkContentIdentity(bundle2, bootstrap, templateAssets, aapt2Assets)
+	id2, err := packageApkContentIdentity(bundle2, bootstrap, toolchain, templateAssets, aapt2Assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -912,13 +927,13 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	if lines2[0] == lines[0] {
 		t.Error("changed bundle manifest kept the bundle identity")
 	}
-	for i := 1; i < 4; i++ {
+	for i := 1; i < 5; i++ {
 		if lines2[i] != lines[i] {
 			t.Errorf("bundle change also changed identity line %d: %q -> %q", i, lines[i], lines2[i])
 		}
 	}
 	// Changed template file: only the template line changes.
-	id3, err := packageApkContentIdentity(bundle1, bootstrap,
+	id3, err := packageApkContentIdentity(bundle1, bootstrap, toolchain,
 		[]packageApkAsset{{name: "apk-template/shell/Main.java", data: []byte("class Main { int x; }")}},
 		aapt2Assets)
 	if err != nil {

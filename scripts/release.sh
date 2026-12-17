@@ -468,6 +468,14 @@ if $ANDROID_BUNDLE; then
   #     (Gradle on-device), jdk/lib/modules + libjvm.so (the JVM),
   #     compilers/*, tools/rt.jar (desugar bootclasspath).
   # Saves ~30.8 MB compressed off the bundle (~464 MB APK -> ~433 MB).
+  # tools/native-{clang,lld,llvm-strip}: the on-device C/C++
+  # compiler binaries exec from the APK's nativeLibraryDir
+  # (libaixfy_clang.so etc., packed by package-apk from the repo
+  # tools/ copies); the bundle copies could never exec from the
+  # files dir, so they are dead weight here.
+  rm -f "$BUNDLE_STAGE/tools/native-clang" \
+    "$BUNDLE_STAGE/tools/native-lld" \
+    "$BUNDLE_STAGE/tools/native-llvm-strip"
   rm -f "$BUNDLE_STAGE/runtime/android-33.jar" \
     "$BUNDLE_STAGE/runtime/kawa.jar" \
     "$BUNDLE_STAGE/runtime/webrtc.jar" \

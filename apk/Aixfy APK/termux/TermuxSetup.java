@@ -120,11 +120,22 @@ public final class TermuxSetup {
     /** Where the aapt2 closure lives on-device, under the prefix. */
     private static final String AAPT2_LIBS_DIR_NAME = "aapt2";
     private static final String AAPT2_LIBS_VERSION_FILE = ".aapt2-libs-version";
+    /** Asset holding the on-device C/C++ toolchain zip. */
+    private static final String NATIVE_TOOLCHAIN_ASSET =
+            "termux/native-toolchain.zip";
+    /** Where the toolchain tree lives on-device, under the prefix. */
+    private static final String NATIVE_TOOLCHAIN_DIR_NAME = "native-toolchain";
+    private static final String NATIVE_TOOLCHAIN_VERSION_FILE =
+            ".native-toolchain-version";
 
     /** Native-library name of the JVM runner shipped in the APK. */
     private static final String JVM_RUNNER_LIB_NAME = "libaixfy_jvm_runner.so";
     /** Native-library name of the aapt2 binary shipped in the APK. */
     private static final String AAPT2_LIB_NAME = "libaapt2.so";
+    /** Native-library names of the on-device C/C++ compiler. */
+    private static final String CLANG_LIB_NAME = "libaixfy_clang.so";
+    private static final String LLD_LIB_NAME = "libaixfy_lld.so";
+    private static final String LLVM_STRIP_LIB_NAME = "libaixfy_llvm_strip.so";
     private static final String BUNDLE_VERSION_FILE = ".bundle-version";
     /** Per-file SHA-256 manifest inside the bundle zip (delta updates). */
     private static final String BUNDLE_MANIFEST_FILE =
@@ -930,6 +941,17 @@ public final class TermuxSetup {
         return new File(new File(prefixDir(ctx), "lib"), AAPT2_LIBS_DIR_NAME);
     }
 
+    /**
+     * The extracted on-device C/C++ toolchain tree:
+     * {@code <filesDir>/usr/lib/native-toolchain} (closure libs,
+     * clang resource headers, trimmed sysroot). The compiler
+     * binaries themselves are native libraries; see env().
+     */
+    public static File nativeToolchainDir(Context ctx) {
+        return new File(new File(prefixDir(ctx), "lib"),
+                NATIVE_TOOLCHAIN_DIR_NAME);
+    }
+
     // ------------------------------------------------------------------
     // Tiered readiness: who waits for what
     // ------------------------------------------------------------------
@@ -1251,6 +1273,7 @@ public final class TermuxSetup {
             new File(prefix, "tmp").mkdirs();
             new File(prefix, "home").mkdirs();
             installAapt2Libs(ctx, listener);
+            installNativeToolchain(ctx, listener);
         } catch (IOException e) {
             recordSetupFailure(ctx, e.getMessage());
             throw e;
@@ -1327,6 +1350,61 @@ public final class TermuxSetup {
     }
 
     /**
+     * Extracts the on-device C/C++ toolchain zip
+     * ({@code termux/native-toolchain.zip}: the clang/lld
+     * shared-library closure, resource headers and trimmed
+     * sysroot) into {@link #nativeToolchainDir}, so the
+     * native-library clang/lld can load and compile. Identity-
+     * gated like the aapt2 closure; extraction lands in a
+     * staging sibling and swaps in by rename, so a half-extracted
+     * tree is never marked current. A missing asset fails
+     * loudly -- the APK was packed without the toolchain.
+     */
+    public static void installNativeToolchain(Context ctx,
+            ProgressListener listener) throws IOException {
+        File dir = nativeToolchainDir(ctx);
+        String expected = expectedMarker(ctx,
+                BundleIdentity.KEY_NATIVE_TOOLCHAIN);
+        File marker = new File(dir, NATIVE_TOOLCHAIN_VERSION_FILE);
+        String saved = marker.isFile() ? readSmallFile(marker) : null;
+        boolean present = new File(dir, "sysroot/usr/include/jni.h").isFile()
+                && new File(dir, "lib/libLLVM.so").isFile();
+        if (!BundleIdentity.needsExtract(saved, expected, present)) {
+            return; // already the current toolchain
+        }
+        if (listener != null) {
+            emitProgress(listener, "Installing C/C++ compiler...");
+        }
+        File staging = new File(dir.getParentFile(),
+                NATIVE_TOOLCHAIN_DIR_NAME + "-staging");
+        File old = new File(dir.getParentFile(),
+                NATIVE_TOOLCHAIN_DIR_NAME + "-old");
+        deleteRecursively(staging);
+        deleteRecursively(old);
+        File zip = new File(ctx.getFilesDir(), "native-toolchain.zip");
+        copyAsset(ctx, NATIVE_TOOLCHAIN_ASSET, zip, listener,
+                "Preparing C/C++ compiler");
+        BundleExtract.extractZip(zip, staging, null, null,
+                "Extracting C/C++ compiler", progressAdapter(listener));
+        zip.delete();
+        if (expected != null) {
+            writeMarker(new File(staging, NATIVE_TOOLCHAIN_VERSION_FILE),
+                    expected);
+        }
+        if (dir.exists() && !dir.renameTo(old)) {
+            deleteRecursively(staging);
+            throw new IOException("Could not move aside old C/C++ toolchain: "
+                    + dir);
+        }
+        if (!staging.renameTo(dir)) {
+            old.renameTo(dir); // best effort: put the old tree back
+            throw new IOException("Could not move staged C/C++ toolchain "
+                    + "into place: " + dir);
+        }
+        deleteRecursively(old);
+    }
+
+    /**
      * Environment for any child process that runs inside the prefix
      * (worker B's CliBridge passes this map to the process builder).
      * Termux bin comes first on PATH; HOME is the prefix home; the
@@ -1396,7 +1474,21 @@ public final class TermuxSetup {
             // old way.
             env.put("AIXFY_AAPT2",
                     new File(nativeDir, AAPT2_LIB_NAME).getAbsolutePath());
+            // The on-device C/C++ compiler, same seam: clang, lld
+            // and llvm-strip as native libraries (exec from
+            // nativeLibraryDir), their closure/resource/sysroot in
+            // the extracted toolchain tree AIXFY_NATIVE_TOOLCHAIN
+            // names. The CLI drives clang directly -- no CMake or
+            // NDK on the phone.
+            env.put("AIXFY_CLANG",
+                    new File(nativeDir, CLANG_LIB_NAME).getAbsolutePath());
+            env.put("AIXFY_LLD",
+                    new File(nativeDir, LLD_LIB_NAME).getAbsolutePath());
+            env.put("AIXFY_LLVM_STRIP",
+                    new File(nativeDir, LLVM_STRIP_LIB_NAME).getAbsolutePath());
         }
+        env.put("AIXFY_NATIVE_TOOLCHAIN",
+                nativeToolchainDir(ctx).getAbsolutePath());
         // Where aapt2's shared-library closure lives (installed by
         // installAapt2Libs): `aixfy apk` prepends this dir to
         // LD_LIBRARY_PATH for the aapt2 child only, so the closure
