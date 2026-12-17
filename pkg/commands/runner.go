@@ -433,8 +433,30 @@ func normalizeArgs(args []string) []string {
 	return normalized
 }
 
+// sanitizeProcessTmpEnv applies utils.SanitizeTmpEnv to this
+// process's own environment (see Execute).
+func sanitizeProcessTmpEnv() {
+	for _, kv := range utils.SanitizeTmpEnv(os.Environ()) {
+		for _, key := range []string{"TMPDIR", "TEMP", "TMP"} {
+			if strings.HasPrefix(kv, key+"=") {
+				_ = os.Setenv(key, strings.TrimPrefix(kv, key+"="))
+			}
+		}
+	}
+}
+
 func Execute() {
 	os.Args = normalizeArgs(os.Args)
+
+	// Sanitise this process's own TMPDIR before anything runs:
+	// Go temp calls (os.MkdirTemp("") in check/apk/package-apk,
+	// the resolver's bundled-verify dir, retrace spooling) read
+	// $TMPDIR directly, so a bad inherited value (the real
+	// Termux app's tmp path inside the Aixfy app, 2026-12-17)
+	// broke the package phase of an otherwise-good build even
+	// after every child spawn was sanitised. The replacement
+	// is the app-owned temp dir; children inherit it good.
+	sanitizeProcessTmpEnv()
 
 	// A previous upgrade leaves its predecessor as <exe>.old (on
 	// Windows the running binary cannot be deleted, so the cleanup
