@@ -4263,7 +4263,7 @@ task printDependencyGraph {
 // native-platform .so files, which Android's bionic linker
 // refuses; the resolver needs no native services. Desktop
 // (embedded=false) argv is byte-identical to before.
-func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string, embedded bool, heap string, tmpDir string) []string {
+func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string, embedded bool, heap string, tmpDir string, verbose bool) []string {
 	args := []string{
 		// Force IPv4 for the launcher JVM: on hosts where localhost
 		// resolves to ::1 first, the Tooling API client cannot talk to
@@ -4298,6 +4298,13 @@ func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string, embedded 
 	}
 	if gradleUserHome != "" {
 		args = append(args, "--gradle-user-home", gradleUserHome)
+	}
+	if verbose {
+		// -v/--verbose reaches the launcher too: only then may
+		// it print the full stack trace on failure (the Go
+		// side folds frames out of the stream and the error
+		// the same way). Default argv is unchanged.
+		args = append(args, "--verbose")
 	}
 	return args
 }
@@ -4457,7 +4464,7 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	if err != nil {
 		return err
 	}
-	args := gradleResolverArgs(gradleJar, resolverDir, gradleUserHome, embedded, heap, tmpDir)
+	args := gradleResolverArgs(gradleJar, resolverDir, gradleUserHome, embedded, heap, tmpDir, verboseFlag)
 
 	// Token "gradle-package": the Gradle launcher jar validates it
 	// on startup. This site used to drive exec.Command directly
@@ -4488,6 +4495,14 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 		if gradleNoiseLine(line) {
 			return
 		}
+		// Gradle's "* Try:" advice names flags the user cannot
+		// pass through Aixfy; fold it outside -v (the cause
+		// block above it still prints, and ParseAndLog folds
+		// any stack-trace frames the same way).
+		if !verboseFlag && gradleTryLine(line) {
+			dc.lgr.MarkActivity()
+			return
+		}
 		// Launcher download events feed the single-line tracker
 		// and never reach the output raw; the old jar's
 		// per-file "Downloading ... (#n)..." line is caught the
@@ -4511,7 +4526,7 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	output, err := pr.RunExecutableWithTokenOutput(javaExe, args, nil, jarsecurity.JarIDGradlePackage)
 	dlTracker.finishPhase()
 	if err != nil {
-		return fmt.Errorf("gradle build failed: %v%s", err, failureTail("Gradle output", output))
+		return gradleFailureError(err, output)
 	}
 
 	// The compile and provided closures are resolved separately

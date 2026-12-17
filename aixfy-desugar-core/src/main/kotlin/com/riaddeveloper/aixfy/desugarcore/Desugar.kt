@@ -37,8 +37,11 @@ fun main(args: Array<String>) {
                     if (line.isNotBlank()) ex.add(line)
                 }
             } catch (e: IOException) {
-                System.err.println("Failed to read args file: $af")
-                e.printStackTrace()
+                // Clean cause only: a stack-trace dump in the
+                // terminal buries the one line that matters
+                // (the CLI folds frames the same way; -v there
+                // shows the full trace from the captured output).
+                System.err.println("Failed to read args file: $af (${e.message})")
                 System.exit(1)
             }
         } else {
@@ -100,8 +103,14 @@ fun main(args: Array<String>) {
         d.run()
         println("Desugaring completed successfully. Output written to: $output")
     } catch (e: Exception) {
-        System.err.println("Desugaring failed with exception:")
-        e.printStackTrace()
+        System.err.println("Desugaring failed: ${e.javaClass.name}: ${e.message}")
+        var cause = e.cause
+        var depth = 0
+        while (cause != null && depth < 6) {
+            System.err.println("Caused by: ${cause.javaClass.name}: ${cause.message}")
+            cause = cause.cause
+            depth++
+        }
         System.exit(1)
     }
 }

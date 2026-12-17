@@ -469,6 +469,23 @@ func Execute() {
 	os.Exit(runRootCmd(newRootCmd()))
 }
 
+// isUsageError reports whether err is a command-line usage
+// mistake (the kind --help fixes), as opposed to a build/sync
+// failure the help text cannot help with.
+func isUsageError(err error) bool {
+	msg := err.Error()
+	for _, marker := range []string{
+		"unknown command", "unknown flag", "unknown shorthand flag",
+		"invalid argument", "requires at least", "requires exactly",
+		"arg(s), received", "flag needs an argument", "unknown help topic",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // runRootCmd runs the root command and returns the process exit code:
 // 0 on success, 1 on error. Cobra prints a command error (and
 // usage, where it applies) to stderr exactly once; nothing here
@@ -479,11 +496,14 @@ func runRootCmd(rootCmd *cobra.Command) int {
 	cmd, err := rootCmd.ExecuteC()
 	if err != nil {
 		// SilenceUsage keeps a typo to one error line; add the
-		// one hint that replaces the usage flood. Cobra's own
-		// unknown-command error and the help-topic errors
-		// already carry their hint, so only add it when the
-		// error does not.
-		if !strings.Contains(err.Error(), "unknown command") && !strings.Contains(err.Error(), "run `aixfy") {
+		// one hint that replaces the usage flood — but only
+		// for a usage error (unknown flag/command, bad
+		// argument count). A build/sync failure used to get
+		// "Run 'aixfy build --help' for usage." stapled under
+		// its clean error, which says nothing about the
+		// failure. Cobra's own unknown-command error and the
+		// help-topic errors already carry their hint.
+		if isUsageError(err) && !strings.Contains(err.Error(), "unknown command") && !strings.Contains(err.Error(), "run `aixfy") {
 			path := "aixfy"
 			if cmd != nil {
 				path = cmd.CommandPath()

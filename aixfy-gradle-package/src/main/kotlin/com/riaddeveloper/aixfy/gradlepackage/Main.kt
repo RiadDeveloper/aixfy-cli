@@ -173,7 +173,7 @@ fun main(args: Array<String>) {
     java.io.FileOutputStream(File(homeDir, "gradle-$gradleVersion.lock")).use { lockStream ->
         lockStream.channel.use { channel ->
             channel.lock().use {
-                extractIfNeeded(installationDir, markerFile, gradleVersion, homeDir)
+                extractIfNeeded(installationDir, markerFile, gradleVersion, homeDir, verbose)
             }
         }
     }
@@ -298,13 +298,37 @@ fun main(args: Array<String>) {
             exitProcess(0)
         }
     } catch (e: Exception) {
+        // Clean cause, no stack-trace dump: the phone terminal
+        // filled with hundreds of Gradle-internal frames for a
+        // missing tmpdir (2026-12-17), burying the one line
+        // that mattered. The full trace prints only with
+        // --verbose (the CLI passes it through from -v).
         System.err.println("Aixfy Gradle Launcher Error: ${e.message}")
-        e.printStackTrace()
+        printCauseChain(e)
+        if (verbose) {
+            e.printStackTrace()
+        }
         exitProcess(1)
     }
 }
 
-fun extractIfNeeded(installationDir: File, markerFile: File, gradleVersion: String, homeDir: File) {
+// printCauseChain prints the distinct "Caused by:" messages of
+// a failure, innermost last — the why, without the frames.
+fun printCauseChain(e: Throwable) {
+    val seen = mutableSetOf<String>()
+    var cause = e.cause
+    var depth = 0
+    while (cause != null && depth < 6) {
+        val msg = cause.message?.takeIf { it.isNotBlank() }
+        if (msg != null && seen.add(msg)) {
+            System.err.println("Caused by: ${cause.javaClass.name}: $msg")
+        }
+        cause = cause.cause
+        depth++
+    }
+}
+
+fun extractIfNeeded(installationDir: File, markerFile: File, gradleVersion: String, homeDir: File, verbose: Boolean) {
     if (!installationDir.exists() || !installationDir.isDirectory || !markerFile.isFile) {
         if (installationDir.exists()) {
             // A previous extraction was interrupted (crash, disk full,
@@ -322,7 +346,10 @@ fun extractIfNeeded(installationDir: File, markerFile: File, gradleVersion: Stri
             println("Aixfy Gradle Launcher: Offline Gradle distribution prepared successfully.")
         } catch (e: Exception) {
             System.err.println("Aixfy Gradle Launcher Error: Failed to extract embedded Gradle distribution: ${e.message}")
-            e.printStackTrace()
+            printCauseChain(e)
+            if (verbose) {
+                e.printStackTrace()
+            }
             exitProcess(1)
         }
     }

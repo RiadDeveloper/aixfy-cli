@@ -203,3 +203,57 @@ func TestLoggerWarningsReturnsCopy(t *testing.T) {
 		t.Fatalf("Warnings() after mutating the copy = %q, want [keep me]", again)
 	}
 }
+
+// A failing tool's stack frames are folded out of the live
+// stream (one note per run says how to get them back with -v);
+// the cause lines around them still print. With Debug on
+// (-v/--verbose) the frames print in full.
+func TestParseAndLogFoldsStackFrames(t *testing.T) {
+	capture := func(lgr *Logger, lines ...string) string {
+		oldNoColor := color.NoColor
+		color.NoColor = true
+		defer func() { color.NoColor = oldNoColor }()
+		oldStdout := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		for _, line := range lines {
+			lgr.ParseAndLog(line)
+		}
+		w.Close()
+		os.Stdout = oldStdout
+		out, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	lines := []string{
+		"Caused by: java.io.IOException: tmp missing",
+		"\tat org.gradle.internal.Foo.bar(Foo.java:1)",
+		"\tat org.gradle.internal.Baz.qux(Baz.java:2)",
+		"... 40 more",
+		"BUILD FAILED in 3s",
+	}
+	out := capture(NewLogger(), lines...)
+	if strings.Contains(out, "at org.gradle") || strings.Contains(out, "... 40 more") {
+		t.Fatalf("frames leaked into the stream:\n%s", out)
+	}
+	if !strings.Contains(out, "Caused by:") || !strings.Contains(out, "BUILD FAILED") {
+		t.Fatalf("cause lines lost:\n%s", out)
+	}
+	if n := strings.Count(out, "Stack trace hidden"); n != 1 {
+		t.Fatalf("hidden note printed %d times, want 1:\n%s", n, out)
+	}
+	verbose := NewLogger()
+	verbose.Debug = true
+	out = capture(verbose, lines...)
+	if !strings.Contains(out, "at org.gradle.internal.Foo.bar") {
+		t.Fatalf("verbose stream lost frames:\n%s", out)
+	}
+	if strings.Contains(out, "Stack trace hidden") {
+		t.Fatalf("verbose stream claims frames hidden:\n%s", out)
+	}
+}

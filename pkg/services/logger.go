@@ -97,6 +97,11 @@ type Logger struct {
 	// included, JSON form included — goes to stderr instead, so
 	// the data on stdout stays pipeable and uncorrupted.
 	DataStdout bool
+	// stackNoteShown records that ParseAndLog already printed its
+	// one "stack trace hidden" note for this run: folded frames
+	// must not each print the note (that would be its own flood).
+	// Guarded by mu.
+	stackNoteShown bool
 	// warned is every distinct message passed to Warn, in order:
 	// the end-of-build warnings recap reads it back, so a tool
 	// warning printed inline mid-build is not lost in the
@@ -328,6 +333,26 @@ func (l *Logger) ParseAndLog(chunk string) {
 	for _, el := range lines {
 		trimmed := strings.TrimSpace(el)
 		if trimmed == "" {
+			continue
+		}
+		// A stack-trace frame from a failing tool (Gradle,
+		// kotlinc, R8/D8, the processor, ...) is folded away
+		// unless -v/--verbose is on: the terminal showed
+		// hundreds of frames naming tool internals on the
+		// phone (2026-12-17), burying the cause. The exception
+		// header and "Caused by:" lines are not frames and
+		// still print, and one note per run says how to get
+		// the full trace. The frame still marks the task
+		// active — the child is alive and talking.
+		if !l.Debug && utils.IsStackTraceLine(trimmed) {
+			l.MarkActivity()
+			l.mu.Lock()
+			shown := l.stackNoteShown
+			l.stackNoteShown = true
+			l.mu.Unlock()
+			if !shown && !l.Discard {
+				l.Info("Stack trace hidden — run again with -v (--verbose) to see the full trace")
+			}
 			continue
 		}
 

@@ -966,6 +966,12 @@ func runCMake(cmakePath string, args []string, projectDir string) (string, error
 // saved anywhere: cmake's own build dir keeps CMakeOutput.log /
 // CMakeError.log for a deeper look.
 func cmakeOutputTail(out string) string {
+	// Same rule as failureTail: no stack-trace frames in the
+	// error outside -v/--verbose (clang/lld print none, but a
+	// JVM helper in the chain can).
+	if !verboseFlag {
+		out, _ = utils.StripStackTraceLines(out)
+	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if len(lines) > 40 {
 		lines = lines[len(lines)-40:]

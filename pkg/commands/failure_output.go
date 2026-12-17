@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"aixfy/pkg/utils"
 )
 
 // failureTailLines is how many lines of a failed tool's output
@@ -20,17 +22,129 @@ const failureTailLines = 40
 // output for its error message, labelled with how much was
 // cut. label names the output ("compiler output", "Gradle
 // output").
+//
+// Stack-trace frames are stripped first (unless -v/--verbose):
+// a failing JVM tool's tail is otherwise 40 frames of tool
+// internals with the cause scrolled off the top — exactly the
+// giant dump the phone showed for the embedded-Gradle tmpdir
+// failure (2026-12-17). Cause lines ("Caused by: ...", the
+// exception header, Gradle's "* What went wrong:" block) are
+// not frames and stay, and the header says how many frame
+// lines were hidden and how to see them.
 func failureTail(label, output string) string {
+	hidden := 0
+	if !verboseFlag {
+		output, hidden = utils.StripStackTraceLines(output)
+	}
 	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	if hidden > 0 {
+		// Drop blank lines the strip left behind (a trace
+		// block between two cause lines), so the tail is
+		// all content.
+		kept := lines[:0]
+		for _, line := range lines {
+			if strings.TrimSpace(line) != "" {
+				kept = append(kept, line)
+			}
+		}
+		lines = kept
+	}
 	if len(lines) == 1 && strings.TrimSpace(lines[0]) == "" {
+		lines = nil
+	}
+	hiddenNote := ""
+	if hidden > 0 {
+		hiddenNote = fmt.Sprintf("; %d stack-trace lines hidden — run with -v (--verbose) for the full trace", hidden)
+	}
+	if len(lines) == 0 {
+		if hidden > 0 {
+			return fmt.Sprintf("\n%s: (only a stack trace%s)", label, hiddenNote)
+		}
 		return fmt.Sprintf("\n%s: (the tool printed nothing)", label)
 	}
 	if len(lines) <= failureTailLines {
-		return fmt.Sprintf("\n%s (last %d lines; the full output was printed above as it ran):\n%s",
-			label, len(lines), strings.Join(lines, "\n"))
+		return fmt.Sprintf("\n%s (last %d lines; the full output was printed above as it ran%s):\n%s",
+			label, len(lines), hiddenNote, strings.Join(lines, "\n"))
 	}
-	return fmt.Sprintf("\n%s (last %d of %d lines; the full output was printed above as it ran):\n%s",
-		label, failureTailLines, len(lines), strings.Join(lines[len(lines)-failureTailLines:], "\n"))
+	return fmt.Sprintf("\n%s (last %d of %d lines; the full output was printed above as it ran%s):\n%s",
+		label, failureTailLines, len(lines), hiddenNote, strings.Join(lines[len(lines)-failureTailLines:], "\n"))
+}
+
+// gradleFailureCause extracts the human cause lines from a
+// failed Gradle run's output: the "* What went wrong:" block,
+// any "Caused by:" lines, and the launcher's own error line.
+// Frames, the "* Try:" advice (which tells the user to run
+// Gradle flags they cannot pass through Aixfy) and progress
+// chatter are left out. At most five lines, deduplicated, in
+// output order — the "why" of the clean error below.
+func gradleFailureCause(output string) []string {
+	var causes []string
+	seen := map[string]bool{}
+	add := func(line string) {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "> ")
+		if line == "" || seen[line] || len(causes) >= 5 {
+			return
+		}
+		seen[line] = true
+		causes = append(causes, line)
+	}
+	lines := strings.Split(output, "\n")
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		switch {
+		case line == "* What went wrong:":
+			// The block runs until a blank line or the next
+			// "* ..." section header.
+			for _, next := range lines[i+1:] {
+				next = strings.TrimSpace(next)
+				if next == "" || strings.HasPrefix(next, "* ") {
+					break
+				}
+				add(next)
+			}
+		case strings.HasPrefix(line, "Caused by:"):
+			add(line)
+		case strings.HasPrefix(line, "Aixfy Gradle Launcher Error:"):
+			add(strings.TrimSpace(strings.TrimPrefix(line, "Aixfy Gradle Launcher Error:")))
+		}
+	}
+	return causes
+}
+
+// gradleFailureError is the clean terminal error for a failed
+// dependency resolution: what failed, why (Gradle's own cause
+// lines), what to do, then the cleaned output tail. It
+// replaces the old "gradle build failed: exit status 1" plus
+// 40 lines of stack frames.
+func gradleFailureError(err error, output string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "dependency resolution failed (Gradle): %v", err)
+	if causes := gradleFailureCause(output); len(causes) > 0 {
+		b.WriteString("\nWhy:")
+		for _, cause := range causes {
+			fmt.Fprintf(&b, "\n  %s", cause)
+		}
+	}
+	b.WriteString("\nWhat to do: check the dependency coordinates in aixfy.yml and your network connection, then run the build again.")
+	if !verboseFlag {
+		b.WriteString(" For the full Gradle output and stack trace, run again with -v (--verbose).")
+	}
+	b.WriteString(failureTail("Gradle output", output))
+	return fmt.Errorf("%s", b.String())
+}
+
+// gradleNoiseLine reports whether a streamed Gradle line is
+// advice the user cannot act on through Aixfy and should not
+// see outside -v: Gradle's "* Try:" block ("Run with
+// --stacktrace...", "Get more help at https://help.gradle.org")
+// names flags there is no way to pass here. The cause block
+// above it ("* What went wrong:") still prints.
+func gradleTryLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return trimmed == "* Try:" ||
+		strings.HasPrefix(trimmed, "> Run with --") ||
+		strings.HasPrefix(trimmed, "> Get more help at ")
 }
 
 // lineCollector gathers a tool's output lines for failureTail.

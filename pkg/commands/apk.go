@@ -1745,6 +1745,12 @@ func alignApk(tools *apkTools, unsignedApk, alignedApk string, javaEnv []string)
 }
 
 func tailLines(s string, n int) string {
+	// A JVM tool failure (apksigner) must not dump its stack
+	// trace into the error: frames are stripped outside
+	// -v/--verbose, the cause lines stay (see failureTail).
+	if !verboseFlag {
+		s, _ = utils.StripStackTraceLines(s)
+	}
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
