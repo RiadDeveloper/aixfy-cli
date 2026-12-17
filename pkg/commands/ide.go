@@ -140,6 +140,17 @@ func compileClasspathWithDepsAndClosure(lib *services.LibService, cfg *config.Co
 		// the other direction. The annotations jar (not a stdlib)
 		// still appends: it carries only CLASS-retention markers,
 		// never loaded at runtime.
+		// A dependency can drag in a stdlib too old for the
+		// compiler's own generated code (OkHttp 4.10 brings
+		// 1.6.20; Kotlin 2.4 enum stubs reference
+		// kotlin.enums.EnumEntries, absent before 1.8): the
+		// compile then died inside a kapt stub with "package
+		// kotlin.enums does not exist", naming no fix. Fail
+		// cleanly here instead, with the one-line fix. Build
+		// path only (strict): editor files stay best-effort.
+		if strict && stdlibTooOldForCompiler(closureVer) {
+			return nil, fmt.Errorf("your dependencies bring kotlin-stdlib %s, too old for Kotlin %s code (enums and helper blocks need kotlin.enums.EnumEntries, added in 1.8) — add 'org.jetbrains.kotlin:kotlin-stdlib:%s' to dependencies: in aixfy.yml so the newer stdlib ships instead", closureVer, cfg.Kotlin.CompilerVersion, cfg.Kotlin.CompilerVersion)
+		}
 		skipRuntimeStdlib := closureVer != "" && closureVer != cfg.Kotlin.CompilerVersion
 		if skipRuntimeStdlib && warn != nil {
 			warn(fmt.Sprintf("Kotlin compiler version is %s but the extension ships kotlin-stdlib %s — compiling against the shipped version", cfg.Kotlin.CompilerVersion, closureVer))

@@ -210,3 +210,18 @@ func collapseStdlibInDepsWithClosure(closure []resolver.Artifact, closureErr err
 	}
 	return out, closureStdlibVersion(closure)
 }
+
+// stdlibTooOldForCompiler reports whether a closure stdlib
+// version predates kotlin.enums.EnumEntries (1.8): Kotlin 2.4
+// generates enum stubs and classes referencing it, so compiling
+// a Kotlin project against an older shipped stdlib (OkHttp 4.10
+// drags in 1.6.20) cannot work. An empty or unparseable version
+// is not "too old" — no closure stdlib means the bundled one
+// ships, and a version we cannot read must not block a build.
+func stdlibTooOldForCompiler(closureVer string) bool {
+	major, minor, _, ok := parseKotlinVersionFull(closureVer)
+	if !ok {
+		return false
+	}
+	return major < 1 || (major == 1 && minor < 8)
+}

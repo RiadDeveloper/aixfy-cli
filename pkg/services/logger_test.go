@@ -257,3 +257,37 @@ func TestParseAndLogFoldsStackFrames(t *testing.T) {
 		t.Fatalf("verbose stream claims frames hidden:\n%s", out)
 	}
 }
+
+// The identical warning prints once per run, however many
+// layers raise it (two resolver layers warned about the same
+// cached file's checksum, 2026-12-17).
+func TestLoggerWarnDedupsIdentical(t *testing.T) {
+	oldNoColor := color.NoColor
+	color.NoColor = true
+	defer func() { color.NoColor = oldNoColor }()
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	lgr := NewLogger()
+	lgr.Warn("cached file failed checksum — re-downloading.")
+	lgr.Warn("cached file failed checksum — re-downloading.")
+	lgr.Warn("a different warning")
+	w.Close()
+	os.Stdout = oldStdout
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(out), "failed checksum"); n != 1 {
+		t.Fatalf("identical warning printed %d times:\n%s", n, out)
+	}
+	if !strings.Contains(string(out), "a different warning") {
+		t.Fatalf("distinct warning lost:\n%s", out)
+	}
+	if len(lgr.Warnings()) != 2 {
+		t.Fatalf("Warnings() = %v, want 2 distinct", lgr.Warnings())
+	}
+}

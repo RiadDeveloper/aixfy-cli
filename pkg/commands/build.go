@@ -10528,6 +10528,21 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 	//    compile-time-only (error-prone is a static-analysis tool),
 	//    so the references are never executed at runtime.
 	rules = append(rules, "-dontwarn com.google.errorprone.**")
+	//  - OkHttp's optional platform providers (Conscrypt,
+	//    BouncyCastle, OpenJSSE): OkHttp probes for them at
+	//    runtime and falls back when absent — they are never
+	//    bundled. Without these, R8 fails the whole shrink with
+	//    "Missing class org.conscrypt.Conscrypt" on any project
+	//    that depends on OkHttp (its own consumer rules say the
+	//    same; collect_rules is off by default, so they never
+	//    arrive). Found by the 2026-12-17 hard-project round.
+	//  - java.lang.invoke.MethodHandleProxies: commons-lang3
+	//    references it optionally; android.jar does not carry
+	//    it, so ProGuard refused to run at all.
+	rules = append(rules, "-dontwarn org.conscrypt.**")
+	rules = append(rules, "-dontwarn org.bouncycastle.**")
+	rules = append(rules, "-dontwarn org.openjsse.**")
+	rules = append(rules, "-dontwarn java.lang.invoke.MethodHandleProxies")
 	rules = append(rules, "-dontwarn **.R")
 	rules = append(rules, "-dontwarn **.R$*")
 	// App Inventor ships ancient copies of several libraries as

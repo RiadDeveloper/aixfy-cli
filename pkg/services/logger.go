@@ -251,11 +251,21 @@ func (l *Logger) Warn(msg string) {
 		if l.warnedSet == nil {
 			l.warnedSet = make(map[string]bool)
 		}
-		if !l.warnedSet[msg] {
+		already := l.warnedSet[msg]
+		if !already {
 			l.warnedSet[msg] = true
 			l.warned = append(l.warned, msg)
 		}
 		l.mu.Unlock()
+		if already {
+			// The identical warning already printed once this
+			// run (two resolver layers warn about the same
+			// cached file's checksum, 2026-12-17): printing it
+			// again is pure flood. The recap already dedups;
+			// the inline print does too now.
+			l.MarkActivity()
+			return
+		}
 	}
 	l.logLevel(l.logWriter(), "warn", warnMarker(), msg)
 }

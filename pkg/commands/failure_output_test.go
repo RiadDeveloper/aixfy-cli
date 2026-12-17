@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/services"
 )
 
 // A Gradle failure shaped like the phone's 2026-12-17 embedded
@@ -120,6 +123,45 @@ func TestIsUsageError(t *testing.T) {
 	for _, msg := range []string{"unknown flag: --bogus", "unknown command \"buidl\"", "accepts 1 arg(s), received 2"} {
 		if !isUsageError(errors.New(msg)) {
 			t.Errorf("isUsageError(%q) = false", msg)
+		}
+	}
+}
+
+// OkHttp's optional platform providers and commons-lang3's
+// MethodHandleProxies reference must be dontwarned, or R8 /
+// ProGuard refuse to shrink any project depending on them
+// (2026-12-17 hard-project round).
+func TestGatherProguardRulesDontwarnOptionalRefs(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(rules, "\n")
+	for _, want := range []string{
+		"-dontwarn org.conscrypt.**",
+		"-dontwarn org.bouncycastle.**",
+		"-dontwarn org.openjsse.**",
+		"-dontwarn java.lang.invoke.MethodHandleProxies",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("rules missing %q", want)
+		}
+	}
+}
+
+func TestStdlibTooOldForCompiler(t *testing.T) {
+	for ver, want := range map[string]bool{
+		"1.6.20": true, "1.7.10": true, "1.8.22": false,
+		"1.9.25": false, "2.4.21": false, "": false, "junk": false,
+	} {
+		if got := stdlibTooOldForCompiler(ver); got != want {
+			t.Errorf("stdlibTooOldForCompiler(%q) = %v, want %v", ver, got, want)
 		}
 	}
 }
