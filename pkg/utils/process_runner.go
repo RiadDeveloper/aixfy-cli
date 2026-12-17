@@ -377,6 +377,11 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	args = androidTranslateArgs(exe, args)
 	// NEW-9: a child JVM always runs UTF-8, whatever the locale.
 	args = jvmUTF8Args(exe, args)
+	// A bad inherited TMPDIR (the nonexistent Termux path on the
+	// phone) is never passed through, and a child JVM that cannot
+	// trust the env chain gets an explicit tmpdir pin (tmpdir.go).
+	env, tmpDir, tmpReplaced := sanitizeTmpEnv(append(os.Environ(), extraEnv...))
+	args = jvmTmpdirArgs(exe, args, env, tmpDir, tmpReplaced)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if pr.Argv0 != "" {
 		cmd.Args[0] = pr.Argv0
@@ -386,9 +391,7 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	}
 
 	// Configure environment variables
-	cmd.Env = os.Environ()
-	cmd.Env = append(cmd.Env, extraEnv...)
-	cmd.Env = jvmUTF8Env(exe, cmd.Env)
+	cmd.Env = jvmUTF8Env(exe, env)
 	if len(extraFiles) > 0 {
 		cmd.ExtraFiles = extraFiles
 	}
@@ -561,6 +564,8 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	args = androidTranslateArgs(exe, args)
 	// NEW-9: a child JVM always runs UTF-8, whatever the locale.
 	args = jvmUTF8Args(exe, args)
+	env, tmpDir, tmpReplaced := sanitizeTmpEnv(append(os.Environ(), extraEnv...))
+	args = jvmTmpdirArgs(exe, args, env, tmpDir, tmpReplaced)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if pr.Argv0 != "" {
 		cmd.Args[0] = pr.Argv0
@@ -568,9 +573,7 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	if pr.Dir != "" {
 		cmd.Dir = pr.Dir
 	}
-	cmd.Env = os.Environ()
-	cmd.Env = append(cmd.Env, extraEnv...)
-	cmd.Env = jvmUTF8Env(exe, cmd.Env)
+	cmd.Env = jvmUTF8Env(exe, env)
 	if len(extraFiles) > 0 {
 		cmd.ExtraFiles = extraFiles
 	}
