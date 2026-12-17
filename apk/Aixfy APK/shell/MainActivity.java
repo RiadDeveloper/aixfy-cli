@@ -540,7 +540,7 @@ public class MainActivity extends Activity {
                 boolean selected = languages[i].equals(selectedLang[0]);
                 langButtons[i].setBackgroundResource(selected
                         ? R.drawable.bg_lang_selected : R.drawable.bg_lang_unselected);
-                langButtons[i].setTextColor(getResources().getColor(selected
+                langButtons[i].setTextColor(getColor(selected
                         ? R.color.aixfy_primary : R.color.aixfy_on_surface));
             }
         };
@@ -715,7 +715,7 @@ public class MainActivity extends Activity {
             }
             ProjectInfo info = getItem(position);
             String name = info.dir.getName();
-            ((TextView) view.findViewById(R.id.txt_project_name)).setText(name);
+            view.<TextView>findViewById(R.id.txt_project_name).setText(name);
             // The extension's main logo when one exists, else the
             // initial avatar (item 17). The logo is decoded once per
             // project and cached — scrolling never re-decodes.
@@ -753,8 +753,8 @@ public class MainActivity extends Activity {
                 badgeColor = R.color.aixfy_on_surface_variant;
             }
             langView.setBackgroundResource(badgeBg);
-            langView.setTextColor(context.getResources().getColor(badgeColor));
-            ((TextView) view.findViewById(R.id.txt_project_modified)).setText(
+            langView.setTextColor(context.getColor(badgeColor));
+            view.<TextView>findViewById(R.id.txt_project_modified).setText(
                     context.getString(R.string.project_modified,
                             DateUtils.getRelativeTimeSpanString(info.lastModified,
                                     System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)));

@@ -73,7 +73,7 @@ public class CommandsActivity extends Activity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        root.setBackgroundColor(getResources().getColor(R.color.aixfy_surface));
+        root.setBackgroundColor(getColor(R.color.aixfy_surface));
 
         // Toolbar: back + Commands.
         LinearLayout toolbar = new LinearLayout(this);
@@ -86,7 +86,7 @@ public class CommandsActivity extends Activity {
         ImageButton backButton = new ImageButton(this);
         backButton.setImageResource(R.drawable.ic_arrow_back);
         backButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        backButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        backButton.setColorFilter(getColor(R.color.aixfy_on_surface));
         backButton.setOnClickListener(v -> finish());
         toolbar.addView(backButton);
         TextView title = new TextView(this);
@@ -96,7 +96,7 @@ public class CommandsActivity extends Activity {
         title.setTextSize(20);
         title.setTypeface(android.graphics.Typeface.create(
                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
-        title.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        title.setTextColor(getColor(R.color.aixfy_on_surface));
         toolbar.addView(title);
         root.addView(toolbar);
 
@@ -115,7 +115,7 @@ public class CommandsActivity extends Activity {
         ImageView searchIcon = new ImageView(this);
         searchIcon.setImageResource(R.drawable.ic_search);
         searchIcon.setColorFilter(
-                getResources().getColor(R.color.aixfy_on_surface_variant));
+                getColor(R.color.aixfy_on_surface_variant));
         searchRow.addView(searchIcon);
         final EditText filter = new EditText(this);
         LinearLayout.LayoutParams filterParams = new LinearLayout.LayoutParams(0,
@@ -125,8 +125,8 @@ public class CommandsActivity extends Activity {
         filter.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         filter.setHint(R.string.commands_filter_hint);
         filter.setSingleLine(true);
-        filter.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
-        filter.setHintTextColor(getResources().getColor(R.color.aixfy_outline));
+        filter.setTextColor(getColor(R.color.aixfy_on_surface));
+        filter.setHintTextColor(getColor(R.color.aixfy_outline));
         filter.setTextSize(15);
         searchRow.addView(filter);
         root.addView(searchRow);
@@ -156,7 +156,7 @@ public class CommandsActivity extends Activity {
         countView.setTypeface(android.graphics.Typeface.MONOSPACE);
         countView.setTextSize(12);
         countView.setTextColor(
-                getResources().getColor(R.color.aixfy_on_surface_variant));
+                getColor(R.color.aixfy_on_surface_variant));
         labelRow.addView(countView);
         root.addView(labelRow);
 
@@ -168,7 +168,7 @@ public class CommandsActivity extends Activity {
         emptyView.setText(R.string.commands_empty);
         emptyView.setTextSize(14);
         emptyView.setTextColor(
-                getResources().getColor(R.color.aixfy_on_surface_variant));
+                getColor(R.color.aixfy_on_surface_variant));
         emptyView.setVisibility(View.GONE);
         root.addView(emptyView);
 
@@ -382,7 +382,7 @@ public class CommandsActivity extends Activity {
             nameView.setTypeface(android.graphics.Typeface.MONOSPACE);
             nameView.setTextSize(15);
             nameView.setText("aixfy " + entry.name);
-            nameView.setTextColor(context.getResources().getColor(
+            nameView.setTextColor(context.getColor(
                     entry.disabledInApp ? R.color.aixfy_on_surface_variant
                             : R.color.aixfy_primary));
             top.addView(nameView);
@@ -391,7 +391,7 @@ public class CommandsActivity extends Activity {
             copyButton.setImageResource(copied
                     ? R.drawable.ic_check_circle : R.drawable.ic_copy);
             copyButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-            copyButton.setColorFilter(context.getResources().getColor(copied
+            copyButton.setColorFilter(context.getColor(copied
                     ? R.color.aixfy_success : R.color.aixfy_on_surface_variant));
             copyButton.setContentDescription(
                     context.getString(R.string.commands_copied));
@@ -424,7 +424,7 @@ public class CommandsActivity extends Activity {
             TextView descView = new TextView(context);
             descView.setTextSize(13);
             descView.setText(entry.description);
-            descView.setTextColor(context.getResources().getColor(
+            descView.setTextColor(context.getColor(
                     R.color.aixfy_on_surface_variant));
             LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -440,7 +440,7 @@ public class CommandsActivity extends Activity {
             flagsView.setTypeface(android.graphics.Typeface.MONOSPACE);
             flagsView.setTextSize(12);
             flagsView.setText(detail);
-            flagsView.setTextColor(context.getResources().getColor(
+            flagsView.setTextColor(context.getColor(
                     R.color.aixfy_on_surface_variant));
             flagsView.setAlpha(entry.disabledInApp ? 0.5f : 0.8f);
             LinearLayout.LayoutParams flagsParams = new LinearLayout.LayoutParams(

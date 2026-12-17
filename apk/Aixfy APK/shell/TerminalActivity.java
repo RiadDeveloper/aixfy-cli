@@ -192,7 +192,7 @@ public class TerminalActivity extends Activity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        root.setBackgroundColor(getResources().getColor(R.color.aixfy_surface));
+        root.setBackgroundColor(getColor(R.color.aixfy_surface));
 
         // Toolbar (Stitch Build Terminal): back + "<Project> — Build" +
         // copy-log icon + Stop + overflow menu (Commands / Clear / Build / Share).
@@ -203,13 +203,13 @@ public class TerminalActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         toolbar.setBackgroundColor(
-                getResources().getColor(R.color.aixfy_surface_container_low));
+                getColor(R.color.aixfy_surface_container_low));
         int pad = dp(8);
         toolbar.setPadding(dp(4), pad, dp(4), pad);
         ImageButton backButton = new ImageButton(this);
         backButton.setImageResource(R.drawable.ic_arrow_back);
         backButton.setBackgroundColor(Color.TRANSPARENT);
-        backButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        backButton.setColorFilter(getColor(R.color.aixfy_on_surface));
         backButton.setOnClickListener(v -> finish());
         toolbar.addView(backButton);
         titleText = new TextView(this);
@@ -218,14 +218,14 @@ public class TerminalActivity extends Activity {
         titleText.setText(getString(R.string.terminal_title, workDir.getName()));
         titleText.setTextSize(18);
         titleText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        titleText.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        titleText.setTextColor(getColor(R.color.aixfy_on_surface));
         titleText.setSingleLine(true);
         titleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         toolbar.addView(titleText);
         ImageButton copyButton = new ImageButton(this);
         copyButton.setImageResource(R.drawable.ic_copy);
         copyButton.setBackgroundColor(Color.TRANSPARENT);
-        copyButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        copyButton.setColorFilter(getColor(R.color.aixfy_on_surface));
         copyButton.setContentDescription(getString(R.string.terminal_copy_log));
         copyButton.setOnClickListener(v -> {
             CliBridge.copyToClipboard(TerminalActivity.this, terminalView.getLogText());
@@ -244,7 +244,7 @@ public class TerminalActivity extends Activity {
         ImageButton menuButton = new ImageButton(this);
         menuButton.setImageResource(R.drawable.ic_more_vert);
         menuButton.setBackgroundColor(Color.TRANSPARENT);
-        menuButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        menuButton.setColorFilter(getColor(R.color.aixfy_on_surface));
         menuButton.setOnClickListener(v -> showTerminalMenu(v));
         toolbar.addView(menuButton);
         root.addView(toolbar);
@@ -256,7 +256,7 @@ public class TerminalActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
         progressBar.setMax(100);
         progressBar.setProgress(0);
-        int teal = getResources().getColor(R.color.aixfy_primary);
+        int teal = getColor(R.color.aixfy_primary);
         progressBar.setProgressTintList(ColorStateList.valueOf(teal));
         progressBar.setIndeterminateTintList(ColorStateList.valueOf(teal));
         root.addView(progressBar);
@@ -271,7 +271,7 @@ public class TerminalActivity extends Activity {
         statusRow.setPadding(dp(16), dp(8), dp(16), dp(8));
         statusIcon = new ImageView(this);
         statusIcon.setImageResource(R.drawable.ic_check_circle);
-        statusIcon.setColorFilter(getResources().getColor(R.color.aixfy_success));
+        statusIcon.setColorFilter(getColor(R.color.aixfy_success));
         statusIcon.setVisibility(View.GONE);
         statusRow.addView(statusIcon);
         statusText = new TextView(this);
@@ -282,13 +282,13 @@ public class TerminalActivity extends Activity {
         statusText.setText(R.string.terminal_status_idle);
         statusText.setTextSize(14);
         statusText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        statusText.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        statusText.setTextColor(getColor(R.color.aixfy_on_surface));
         statusRow.addView(statusText);
         timingText = new TextView(this);
         timingText.setTypeface(Typeface.MONOSPACE);
         timingText.setTextSize(13);
         timingText.setTextColor(
-                getResources().getColor(R.color.aixfy_on_surface_variant));
+                getColor(R.color.aixfy_on_surface_variant));
         statusRow.addView(timingText);
         root.addView(statusRow);
 
@@ -326,7 +326,7 @@ public class TerminalActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         ImageView outIcon = new ImageView(this);
         outIcon.setImageResource(R.drawable.ic_inventory);
-        outIcon.setColorFilter(getResources().getColor(R.color.aixfy_on_surface_variant));
+        outIcon.setColorFilter(getColor(R.color.aixfy_on_surface_variant));
         cardRow.addView(outIcon);
         TextView outLabel = new TextView(this);
         LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0,
@@ -336,7 +336,7 @@ public class TerminalActivity extends Activity {
         outLabel.setText(R.string.terminal_output_label);
         outLabel.setTextSize(14);
         outLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        outLabel.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        outLabel.setTextColor(getColor(R.color.aixfy_on_surface));
         cardRow.addView(outLabel);
         shareCardButton = new Button(this);
         shareCardButton.setText(R.string.terminal_share);
@@ -344,14 +344,14 @@ public class TerminalActivity extends Activity {
         shareCardButton.setMinWidth(0);
         shareCardButton.setMinimumWidth(0);
         shareCardButton.setBackgroundResource(R.drawable.bg_button_tonal);
-        shareCardButton.setTextColor(getResources().getColor(R.color.aixfy_primary));
+        shareCardButton.setTextColor(getColor(R.color.aixfy_primary));
         shareCardButton.setOnClickListener(v -> shareBuiltAix());
         cardRow.addView(shareCardButton);
         card.addView(cardRow);
         outputPathText = new TextView(this);
         outputPathText.setTypeface(Typeface.MONOSPACE);
         outputPathText.setTextSize(13);
-        outputPathText.setTextColor(getResources().getColor(R.color.aixfy_primary));
+        outputPathText.setTextColor(getColor(R.color.aixfy_primary));
         outputPathText.setSingleLine(true);
         outputPathText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams pathParams = new LinearLayout.LayoutParams(
@@ -364,7 +364,7 @@ public class TerminalActivity extends Activity {
         outputSizeText.setTypeface(Typeface.MONOSPACE);
         outputSizeText.setTextSize(12);
         outputSizeText.setTextColor(
-                getResources().getColor(R.color.aixfy_on_surface_variant));
+                getColor(R.color.aixfy_on_surface_variant));
         card.addView(outputSizeText);
         root.addView(card);
 
@@ -657,7 +657,7 @@ public class TerminalActivity extends Activity {
                 statusIcon.setVisibility(View.GONE);
                 statusText.setText(R.string.terminal_status_running);
                 statusText.setTextColor(
-                        getResources().getColor(R.color.aixfy_on_surface));
+                        getColor(R.color.aixfy_on_surface));
                 timingText.setText("");
                 outputCard.setVisibility(View.GONE);
             }
@@ -762,7 +762,7 @@ public class TerminalActivity extends Activity {
                     progressBar.setProgress(0);
                     statusIcon.setVisibility(View.GONE);
                     statusText.setText(R.string.terminal_status_cancelled);
-                    statusText.setTextColor(getResources().getColor(
+                    statusText.setTextColor(getColor(
                             R.color.aixfy_on_surface_variant));
                     timingText.setText("");
                 }
@@ -1000,17 +1000,17 @@ public class TerminalActivity extends Activity {
             boolean ok = exitCode == 0;
             statusIcon.setVisibility(View.VISIBLE);
             statusIcon.setImageResource(R.drawable.ic_check_circle);
-            statusIcon.setColorFilter(getResources().getColor(
+            statusIcon.setColorFilter(getColor(
                     ok ? R.color.aixfy_success : R.color.aixfy_error));
             statusText.setText(ok ? R.string.terminal_status_success
                     : R.string.terminal_status_failed);
-            statusText.setTextColor(getResources().getColor(
+            statusText.setTextColor(getColor(
                     ok ? R.color.aixfy_success : R.color.aixfy_error));
         } else {
             statusIcon.setVisibility(View.GONE);
             statusText.setText("Exit code: " + exitCode);
             statusText.setTextColor(
-                    getResources().getColor(R.color.aixfy_on_surface));
+                    getColor(R.color.aixfy_on_surface));
         }
     }
 

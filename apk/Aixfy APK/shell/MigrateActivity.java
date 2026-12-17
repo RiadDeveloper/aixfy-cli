@@ -427,7 +427,7 @@ public class MigrateActivity extends Activity {
     private void setFormatButton(Button button, boolean selected) {
         button.setBackgroundResource(selected
                 ? R.drawable.bg_lang_selected : R.drawable.bg_lang_unselected);
-        button.setTextColor(getResources().getColor(selected
+        button.setTextColor(getColor(selected
                 ? R.color.aixfy_primary : R.color.aixfy_on_surface));
     }
 
@@ -449,7 +449,7 @@ public class MigrateActivity extends Activity {
             if (done && !text.startsWith("\u2713")) {
                 step.setText("\u2713 " + text);
             }
-            step.setTextColor(getResources().getColor(done
+            step.setTextColor(getColor(done
                     ? R.color.aixfy_success : R.color.aixfy_on_surface_variant));
         });
     }

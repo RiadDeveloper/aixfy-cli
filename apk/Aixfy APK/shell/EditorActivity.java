@@ -246,6 +246,8 @@ public class EditorActivity extends Activity {
 
     /** Thrown by {@link #requireView} — never escapes onCreate. */
     private static final class MissingViewException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
         MissingViewException(int id) {
             super("required view missing from layout: " + id);
         }
@@ -377,7 +379,14 @@ public class EditorActivity extends Activity {
         super.onDestroy();
     }
 
+    // onBackPressed is deprecated on API 33+ in favour of
+    // OnBackInvokedCallback, but the override still works on
+    // every API level the app supports (minSdk 24) and keeps
+    // the unsaved-changes dialog behaviour identical; migrating
+    // needs a phone test, so the warning is suppressed here
+    // rather than changing back behaviour blind.
     @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
         boolean anyDirty = false;
         for (OpenTab tab : tabs) {
@@ -788,11 +797,11 @@ public class EditorActivity extends Activity {
             dot.setVisibility(tab.dirty ? View.VISIBLE : View.GONE);
             boolean active = tab == activeTab;
             view.findViewById(R.id.view_tab_top).setBackgroundColor(
-                    getResources().getColor(active
+                    getColor(active
                             ? R.color.aixfy_primary : android.R.color.transparent));
-            view.setBackgroundColor(getResources().getColor(active
+            view.setBackgroundColor(getColor(active
                     ? R.color.aixfy_surface_container_lowest : R.color.aixfy_surface_container));
-            nameView.setTextColor(getResources().getColor(active
+            nameView.setTextColor(getColor(active
                     ? R.color.aixfy_primary : R.color.aixfy_on_surface));
             view.setOnClickListener(v -> switchTab(tab));
             view.findViewById(R.id.btn_tab_close).setOnClickListener(v -> closeTab(tab));
@@ -1119,8 +1128,8 @@ public class EditorActivity extends Activity {
         if (findMatches.isEmpty() || text.length() > SyntaxHighlighter.MAX_HIGHLIGHT_CHARS) {
             return;
         }
-        int matchColor = getResources().getColor(R.color.aixfy_editor_find_match);
-        int currentColor = getResources().getColor(R.color.aixfy_editor_find_current);
+        int matchColor = getColor(R.color.aixfy_editor_find_match);
+        int currentColor = getColor(R.color.aixfy_editor_find_current);
         for (int i = 0; i < findMatches.size(); i++) {
             int[] m = findMatches.get(i);
             if (m[1] > text.length()) {
@@ -2113,21 +2122,21 @@ public class EditorActivity extends Activity {
                 chevronView.setText(collapsed ? "\u25b8" : "\u25be");
                 iconView.setImageResource(collapsed
                         ? R.drawable.ic_folder : R.drawable.ic_folder_open);
-                iconView.setColorFilter(context.getResources().getColor(
+                iconView.setColorFilter(context.getColor(
                         collapsed ? R.color.aixfy_outline : R.color.aixfy_primary));
             } else {
                 chevronView.setText("");
                 iconView.setImageResource(iconForFile(entry.file.getName()));
-                iconView.setColorFilter(context.getResources().getColor(
+                iconView.setColorFilter(context.getColor(
                         R.color.aixfy_on_surface_variant));
             }
             TextView nameView = view.findViewById(R.id.txt_file_name);
             nameView.setText(entry.file.getName());
             nameView.setTypeface(null, dir ? android.graphics.Typeface.BOLD
                     : android.graphics.Typeface.NORMAL);
-            nameView.setTextColor(context.getResources().getColor(active
+            nameView.setTextColor(context.getColor(active
                     ? R.color.aixfy_primary : R.color.aixfy_on_surface));
-            view.setBackgroundColor(context.getResources().getColor(selected
+            view.setBackgroundColor(context.getColor(selected
                     ? R.color.aixfy_surface_container_high : android.R.color.transparent));
             return view;
         }
@@ -2176,11 +2185,11 @@ public class EditorActivity extends Activity {
             ProblemParser.Problem problem = getItem(position);
             TextView severity = view.findViewById(R.id.txt_problem_severity);
             severity.setText("●");
-            severity.setTextColor(context.getResources().getColor(problem.error
+            severity.setTextColor(context.getColor(problem.error
                     ? R.color.aixfy_error : R.color.aixfy_success));
-            ((TextView) view.findViewById(R.id.txt_problem_location))
+            view.<TextView>findViewById(R.id.txt_problem_location)
                     .setText(problem.locationLabel(projectDir));
-            ((TextView) view.findViewById(R.id.txt_problem_message))
+            view.<TextView>findViewById(R.id.txt_problem_message)
                     .setText(problem.message);
             return view;
         }

@@ -304,6 +304,6 @@ public final class SyntaxHighlighter {
 
     @SuppressWarnings("deprecation")
     private static int color(Context context, int res) {
-        return context.getResources().getColor(res);
+        return context.getColor(res);
     }
 }
