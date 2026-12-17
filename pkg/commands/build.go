@@ -738,6 +738,16 @@ func (bc *BuildCommand) logLine(line string) {
 			bc.swallowMalformedInner = 3
 			return
 		}
+		if isOptionalTypeMissingLine(line) {
+			// D8 desugaring an OkHttp class that optionally
+			// references Conscrypt/BouncyCastle/OpenJSSE (never
+			// bundled, probed at runtime): the warning is
+			// expected on every OkHttp build and says nothing
+			// is wrong. Fold header + body like the R8 noise
+			// above; -v still has the captured compile log.
+			bc.lgr.MarkActivity()
+			return
+		}
 		bc.emitLogLine(held)
 	}
 	// ProGuard's Kotlin-metadata verification flood: ProGuard
@@ -775,6 +785,10 @@ func (bc *BuildCommand) logLine(line string) {
 		}
 	}
 	trimmed := strings.TrimSpace(line)
+	if isOptionalTypeMissingLine(line) {
+		bc.lgr.MarkActivity()
+		return
+	}
 	if bc.inShrinker && (strings.HasPrefix(trimmed, "Mismatch between multi-file class parts and references:") ||
 		strings.HasPrefix(trimmed, "Kotlin module part '") ||
 		strings.HasPrefix(trimmed, "Kotlin annotation has dangling class reference")) {
@@ -1038,6 +1052,23 @@ func isXtendTraceFrame(line string) bool {
 		"at com.riaddeveloper.aixfy.xtendcompiler.",
 	} {
 		if strings.HasPrefix(line, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOptionalTypeMissingLine reports whether a D8/R8 line is the
+// "Type `org.conscrypt...` was not found" desugaring warning for
+// an optional platform provider OkHttp probes for at runtime and
+// never bundles. Only those three packages fold; a missing type
+// from the project's own code still prints.
+func isOptionalTypeMissingLine(line string) bool {
+	if !strings.Contains(line, "was not found, it is required for") {
+		return false
+	}
+	for _, pkg := range []string{"org.conscrypt.", "org.bouncycastle.", "org.openjsse."} {
+		if strings.Contains(line, "`"+pkg) {
 			return true
 		}
 	}

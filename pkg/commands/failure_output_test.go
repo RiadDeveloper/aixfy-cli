@@ -169,3 +169,21 @@ func TestStdlibTooOldForCompiler(t *testing.T) {
 		}
 	}
 }
+
+// D8's optional-provider desugaring warning (OkHttp probing for
+// Conscrypt) folds away; a missing type from real code prints.
+func TestLogLineFoldsOptionalTypeMissing(t *testing.T) {
+	bc := newLogLineBuildCommand()
+	out := captureBuildStdout(t, func() {
+		bc.logLine("Warning in /tmp/x/AndroidRuntime.jar:com/example/repacked/x0.class:")
+		bc.logLine("Type `org.conscrypt.ConscryptHostnameVerifier` was not found, it is required for default or static interface methods desugaring of `com.example.repacked.x0`")
+		bc.logLine("Warning in /tmp/x/AndroidRuntime.jar:com/example/Foo.class:")
+		bc.logLine("Type `com.example.Missing` was not found, it is required for default or static interface methods desugaring of `com.example.Foo`")
+	})
+	if strings.Contains(out, "ConscryptHostnameVerifier") {
+		t.Fatalf("optional-provider warning leaked:\n%s", out)
+	}
+	if !strings.Contains(out, "com.example.Missing") {
+		t.Fatalf("real missing-type warning folded:\n%s", out)
+	}
+}
