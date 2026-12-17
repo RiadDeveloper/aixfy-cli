@@ -596,7 +596,17 @@ func stripNativeLib(stripTool, path string) error {
 	// D-P2-5 / NEW-17). ProcessRunner's runCombined bounds the
 	// drain by the same budget and closes the pipe on expiry.
 	pr := &utils.ProcessRunner{Timeout: stripNativeLibTimeout}
-	out, err := pr.RunOutput(stripTool, []string{"--strip-all", path}, nil)
+	var env []string
+	if stripTool == strings.TrimSpace(os.Getenv("AIXFY_LLVM_STRIP")) && stripTool != "" {
+		// The bundled strip ships renamed (libaixfy_llvm_strip.so,
+		// really llvm-objcopy): argv[0] must say llvm-strip, and
+		// its libLLVM closure loads from the toolchain tree.
+		pr.Argv0 = "llvm-strip"
+		if tc, present, err := appNativeToolchain(); err == nil && present {
+			env = tc.env()
+		}
+	}
+	out, err := pr.RunOutput(stripTool, []string{"--strip-all", path}, env)
 	if err != nil {
 		msg := strings.TrimSpace(out)
 		if msg != "" {
@@ -1250,6 +1260,15 @@ func stripPathCandidatesFor(goos string) []string {
 // installed. Existence is checked, never the exec bit (Windows
 // files report no exec bits).
 func findStripTool(ndkPath string) string {
+	// The bundled on-device llvm-strip (a native library in the
+	// app, AIXFY_LLVM_STRIP set by the shell) wins: on the phone
+	// there is no NDK and no PATH strip, and the staged .so must
+	// strip exactly like desktop.
+	if strip := strings.TrimSpace(os.Getenv("AIXFY_LLVM_STRIP")); strip != "" {
+		if fi, err := os.Stat(strip); err == nil && !fi.IsDir() {
+			return strip
+		}
+	}
 	dir, _ := findNDKWithPath(ndkPath)
 	return findStripToolInNDK(dir)
 }

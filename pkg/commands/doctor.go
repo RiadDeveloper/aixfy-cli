@@ -1175,7 +1175,7 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 func ndkNotInstalledCheck(goos string) doctorCheck {
 	name := "NDK (native libraries)"
 	if goos == "android" {
-		return doctorCheck{name, "warn", "not installed — no NDK ships in the app and no toolchain can be installed on the phone; prebuilt .so files still pack", "Ship prebuilt .so files via `native.jni_libs`, or build C/C++ on desktop — do not install an NDK on the phone."}
+		return doctorCheck{name, "warn", "not installed — the bundled on-device clang/lld toolchain was not found either; prebuilt .so files still pack", "Reinstall/update the app (C/C++ compiles on-device with its bundled compiler), ship prebuilt .so files via `native.jni_libs`, or build C/C++ on desktop — do not install an NDK on the phone."}
 	}
 	return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;30.0.16248370\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
 }
@@ -1209,6 +1209,14 @@ func buildToolsMissingCheck(goos string, err error) doctorCheck {
 // (see native_cpp.go) and never invokes ndk-build.
 func (d *DoctorCommand) checkNDK() doctorCheck {
 	name := "NDK (native libraries)"
+	// On-device the bundled clang/lld toolchain replaces the
+	// NDK: report it instead of warning that no NDK exists.
+	if tc, present, err := appNativeToolchain(); err != nil {
+		return doctorCheck{"Native C/C++ compiler (bundled)", "fail", err.Error(), "Reinstall the app so the bundled clang/lld toolchain is complete."}
+	} else if present {
+		return doctorCheck{"Native C/C++ compiler (bundled)", "ok",
+			"bundled clang/lld + sysroot at " + tc.root + " — C/C++ compiles on-device, no NDK needed", ""}
+	}
 	var cfg *config.Config
 	if c, err := config.LoadConfig(d.fs.ConfigFile()); err == nil {
 		cfg = c

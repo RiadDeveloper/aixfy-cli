@@ -266,7 +266,9 @@ var cmakeProjectRe = regexp.MustCompile(`(?im)project\s*\(\s*([A-Za-z0-9_.\-]+)`
 var cmakeSetRe = regexp.MustCompile(`(?im)set\s*\(\s*([A-Za-z0-9_]+)\s+(?:"([^"]*)"|([A-Za-z0-9_.\-/]+))`)
 
 // cmakeVarRe matches one ${VAR} reference inside a target name.
-var cmakeVarRe = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
+// Hyphens are legal in CMake variable names — find_library's
+// idiomatic ${log-lib} needs them.
+var cmakeVarRe = regexp.MustCompile(`\$\{([A-Za-z0-9_-]+)\}`)
 
 // collectCMakeVars reads the simple variable bindings a
 // CMakeLists.txt defines: project(<name>) sets PROJECT_NAME, and
@@ -669,14 +671,19 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	if !nativeCppEnabled(projectDir, cfg) {
 		return nil, nil
 	}
-	// Android: CMake/NDK compilation is DISABLED. No NDK ships
-	// in the app (hundreds of MB, and cmake cannot run under the
-	// JVM bridge) — native code ships prebuilt only, via
-	// native.jni_libs (the phase-1 path, unchanged). A project
-	// that asks for compilation on the phone fails loudly here,
-	// naming the prebuilt alternative, instead of dying later
-	// inside cmake with a missing-toolchain error.
-	//
+	// On-device: the app bundles clang/lld as native libraries
+	// plus a trimmed sysroot (native_direct.go) — when the
+	// shell's AIXFY_CLANG/AIXFY_NATIVE_TOOLCHAIN pair is set,
+	// compilation drives clang directly, no CMake/Ninja/NDK.
+	// Setting the pair on desktop selects the same path (the
+	// sandbox verification route). Without it, Android keeps
+	// the Termux-cmake exception below and otherwise fails
+	// loudly; desktop is the CMake/NDK path, unchanged.
+	if tc, present, err := appNativeToolchain(); err != nil {
+		return nil, err
+	} else if present {
+		return compileCppNativeDirect(projectDir, cfg, tc)
+	}
 	// Exception: a Termux-like environment (termuxLikeEnv)
 	// compiles with Termux clang instead — no NDK, no
 	// android.toolchain.cmake, just the Termux toolchain file
@@ -685,7 +692,7 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	// builds, and desktop behavior is unchanged.
 	termuxMode := runtime.GOOS == "android" && termuxLikeEnv()
 	if runtime.GOOS == "android" && !termuxMode {
-		return nil, fmt.Errorf("native C/C++ compilation (CMake/NDK) is not available on Android: no NDK ships in the app — ship prebuilt .so files instead, via `native.jni_libs` in aixfy.yml (see the NativeTest fixture), or build this project on desktop")
+		return nil, fmt.Errorf("native C/C++ compilation is not available here: the bundled on-device compiler is missing (AIXFY_CLANG/AIXFY_NATIVE_TOOLCHAIN unset) — reinstall the app, ship prebuilt .so files via `native.jni_libs` in aixfy.yml, or build this project on desktop")
 	}
 	cppDir := filepath.Join(projectDir, "cpp")
 	cmakeLists := filepath.Join(cppDir, "CMakeLists.txt")

@@ -39,6 +39,16 @@ type ProcessRunner struct {
 	// site needs a working directory (its generated build script
 	// lives in a scratch dir); every other caller leaves it empty.
 	Dir string
+	// Argv0, when set, replaces the child's argv[0]. The bundled
+	// on-device native tools ship as APK native libraries
+	// (libaixfy_clang.so and friends — Android only execs from
+	// nativeLibraryDir), but clang/lld/llvm-strip pick their
+	// driver mode from argv[0]: a renamed lld refuses to guess
+	// its flavor, and clang++ vs clang decides the language.
+	// Callers that exec a renamed tool set the name it expects
+	// ("clang++", "ld.lld", "llvm-strip"); everyone else leaves
+	// it empty and argv[0] stays the executable path.
+	Argv0 string
 	// ExtraFiles, when set, are inherited by the child process
 	// (ExtraFiles[0] becomes FD 3 there, and so on). Callers that
 	// set this own the files: close the parent's copies after
@@ -368,6 +378,9 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	// NEW-9: a child JVM always runs UTF-8, whatever the locale.
 	args = jvmUTF8Args(exe, args)
 	cmd := exec.CommandContext(ctx, exe, args...)
+	if pr.Argv0 != "" {
+		cmd.Args[0] = pr.Argv0
+	}
 	if pr.Dir != "" {
 		cmd.Dir = pr.Dir
 	}
@@ -549,6 +562,9 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	// NEW-9: a child JVM always runs UTF-8, whatever the locale.
 	args = jvmUTF8Args(exe, args)
 	cmd := exec.CommandContext(ctx, exe, args...)
+	if pr.Argv0 != "" {
+		cmd.Args[0] = pr.Argv0
+	}
 	if pr.Dir != "" {
 		cmd.Dir = pr.Dir
 	}

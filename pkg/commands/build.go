@@ -3001,6 +3001,20 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 func (bc *BuildCommand) fingerprintToolchainVersions(cfg *config.Config) (ndkVersion, cmakeVersion, stripVersion, aidlVersion string) {
 	_, cppErr := os.Stat(filepath.Join(bc.fs.Cwd, "cpp", "CMakeLists.txt"))
 	if cfg.Native != nil || cppErr == nil {
+		// On-device direct compile: the bundled toolchain's
+		// identity stands in for the NDK/CMake/strip versions,
+		// so a toolchain update rebuilds native code. No version
+		// probes spawn (the renamed binaries need their closure
+		// on LD_LIBRARY_PATH, and the identity already covers
+		// their content).
+		if tc, present, err := appNativeToolchain(); err == nil && present {
+			ndkVersion = tc.fingerprintID()
+			stripVersion = ndkVersion
+			if hasAidlSources(bc.fs.SrcDir()) {
+				aidlVersion = aidlToolVersion(bc.fs)
+			}
+			return ndkVersion, cmakeVersion, stripVersion, aidlVersion
+		}
 		ndkPath := ""
 		if cfg.Native != nil {
 			ndkPath = cfg.Native.NdkPath
