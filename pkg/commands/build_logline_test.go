@@ -214,8 +214,11 @@ func TestLogLineFoldsXtendMissingResourceNoise(t *testing.T) {
 
 // The Xtend driver runs with separate stdout/stderr drains, so a
 // stack frame can arrive before its MissingResourceException line.
-// Frames naming the validator packages fold even then; a frame from
-// another package (a real crash elsewhere) still prints.
+// Frames naming the validator packages fold even then. Since the
+// 2026-12-17 error-display round every stack frame folds outside
+// -v (the phone terminal filled with Gradle frames), so a frame
+// from another package folds too — with the one "stack trace
+// hidden" note saying how to get it back.
 func TestLogLineFoldsXtendFramesOutOfOrder(t *testing.T) {
 	bc := newLogLineBuildCommand()
 
@@ -228,8 +231,11 @@ func TestLogLineFoldsXtendFramesOutOfOrder(t *testing.T) {
 	if strings.Contains(out, "AixfyXtendCompilerKt") || strings.Contains(out, "XtendBatchCompiler") {
 		t.Fatalf("out-of-order Xtend trace frames leaked:\n%s", out)
 	}
-	if !strings.Contains(out, "com.sun.tools.javac.main.Main.main") {
-		t.Fatalf("a frame from another package was swallowed:\n%s", out)
+	if strings.Contains(out, "com.sun.tools.javac.main.Main.main") {
+		t.Fatalf("a stack frame leaked outside -v:\n%s", out)
+	}
+	if !strings.Contains(out, "Stack trace hidden") {
+		t.Fatalf("the hidden-trace note did not print:\n%s", out)
 	}
 	if !strings.Contains(out, "Xtend note: the Xtend validator could not find its own diagnostic text") {
 		t.Fatalf("the Xtend note did not print for the late exception line:\n%s", out)
