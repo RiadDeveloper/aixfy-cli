@@ -4520,7 +4520,15 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 			dlTracker.startFile(fileName)
 			return
 		}
-		dc.lgr.ParseAndLog(line)
+		// Outside -v only progress lines stream live; the
+		// failure block is captured and shown once in the
+		// clean summary (gradleFailureError), not streamed
+		// in full and then repeated as a tail.
+		if verboseFlag || gradleStreamLine(line) {
+			dc.lgr.ParseAndLog(line)
+		} else {
+			dc.lgr.MarkActivity()
+		}
 	}, SlowNote: "Resolving dependencies with Gradle"}
 	dc.lgr.Info("Resolving dependencies with Gradle...")
 	output, err := pr.RunExecutableWithTokenOutput(javaExe, args, nil, jarsecurity.JarIDGradlePackage)

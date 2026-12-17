@@ -68,17 +68,74 @@ func TestGradleFailureErrorIsClean(t *testing.T) {
 	}
 }
 
-func TestGradleFailureErrorVerboseKeepsTrace(t *testing.T) {
+// In -v the full Gradle output already streamed live, so the
+// error summary must not repeat its tail (phone, 2026-12-18:
+// live dump + "last 40 lines" repeat + summary).
+func TestGradleFailureErrorVerboseNoTailRepeat(t *testing.T) {
 	old := verboseFlag
 	verboseFlag = true
 	defer func() { verboseFlag = old }()
 
 	msg := gradleFailureError(errors.New("exit status 1"), gradleFailureSample()).Error()
-	if !strings.Contains(msg, "\tat org.gradle.internal.Foo119.bar") {
-		t.Errorf("verbose error lost the trace tail:\n%s", msg)
+	if strings.Contains(msg, "Gradle output (last") {
+		t.Errorf("verbose error repeats the streamed tail:\n%s", msg)
 	}
 	if strings.Contains(msg, "stack-trace lines hidden") {
 		t.Errorf("verbose error claims frames hidden:\n%s", msg)
+	}
+	if !strings.Contains(msg, "Why:") || !strings.Contains(msg, "What to do:") {
+		t.Errorf("verbose error lost the clean summary:\n%s", msg)
+	}
+}
+
+// The hint must blame only what the output proves: our missing
+// trust store is a toolchain bug, never the user's coordinates
+// or network (phone, 2026-12-18).
+func TestGradleFailureHint(t *testing.T) {
+	cases := []struct{ output, want, notWant string }{
+		{"(internal_error) Unexpected java.security.InvalidAlgorithmParameterException: the trustAnchors parameter must be non-empty", "toolchain problem", "check the dependency coordinates"},
+		{"Trust store file /files/jdk/lib/security/cacerts does not exist", "trust store", "check your network"},
+		{"Caused by: java.io.IOException: java.io.tmpdir is set to a directory that doesn't exist", "toolchain problem", "check the dependency coordinates"},
+		{"Could not find com.example:lib:1.0.", "coordinates in aixfy.yml", ""},
+		{"Caused by: java.net.UnknownHostException: repo1.maven.org", "network connection", ""},
+		{"Could not GET https://example.com/x.pom. Received status code 403", "credentials", ""},
+		{"something entirely unexpected happened", "Why lines above", "check the dependency coordinates"},
+	}
+	for _, c := range cases {
+		got := gradleFailureHint(c.output)
+		if !strings.Contains(got, c.want) {
+			t.Errorf("hint for %q = %q, want containing %q", c.output, got, c.want)
+		}
+		if c.notWant != "" && strings.Contains(got, c.notWant) {
+			t.Errorf("hint for %q blames the user: %q", c.output, got)
+		}
+	}
+}
+
+// Outside -v only progress lines stream live; the failure
+// block appears once, in the summary tail.
+func TestGradleStreamLine(t *testing.T) {
+	for _, line := range []string{
+		"Aixfy Gradle Launcher: Preparing offline Gradle distribution...",
+		"Aixfy Gradle Launcher: Starting Gradle in-process (embedded, no daemon)...",
+		"> Task :printDependencyPaths",
+		"Resolving downloadDependencies (3 direct)...",
+	} {
+		if !gradleStreamLine(line) {
+			t.Errorf("gradleStreamLine(%q) = false, want progress streamed", line)
+		}
+	}
+	for _, line := range []string{
+		"FAILURE: Build failed with an exception.",
+		"* What went wrong:",
+		"> Could not resolve com.example:lib:1.0.",
+		"BUILD FAILED in 29s",
+		"Caused by: java.security.InvalidAlgorithmParameterException: the trustAnchors parameter must be non-empty",
+		"Trust store file /files/jdk/lib/security/cacerts does not exist or is not readable.",
+	} {
+		if gradleStreamLine(line) {
+			t.Errorf("gradleStreamLine(%q) = true, want failure block held for summary", line)
+		}
 	}
 }
 

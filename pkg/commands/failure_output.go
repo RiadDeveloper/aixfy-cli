@@ -63,10 +63,10 @@ func failureTail(label, output string) string {
 		return fmt.Sprintf("\n%s: (the tool printed nothing)", label)
 	}
 	if len(lines) <= failureTailLines {
-		return fmt.Sprintf("\n%s (last %d lines; the full output was printed above as it ran%s):\n%s",
+		return fmt.Sprintf("\n%s (last %d lines%s):\n%s",
 			label, len(lines), hiddenNote, strings.Join(lines, "\n"))
 	}
-	return fmt.Sprintf("\n%s (last %d of %d lines; the full output was printed above as it ran%s):\n%s",
+	return fmt.Sprintf("\n%s (last %d of %d lines%s):\n%s",
 		label, failureTailLines, len(lines), hiddenNote, strings.Join(lines[len(lines)-failureTailLines:], "\n"))
 }
 
@@ -138,12 +138,75 @@ func gradleFailureError(err error, output string) error {
 			fmt.Fprintf(&b, "\n  %s", cause)
 		}
 	}
-	b.WriteString("\nWhat to do: check the dependency coordinates in aixfy.yml and your network connection, then run the build again.")
+	b.WriteString("\nWhat to do: " + gradleFailureHint(output))
 	if !verboseFlag {
 		b.WriteString(" For the full Gradle output and stack trace, run again with -v (--verbose).")
+		// The tail prints exactly once, here: the live stream
+		// shows progress lines only outside -v (gradleStreamLine),
+		// so this is the first time the failure block appears.
+		// In -v the full output already streamed live, and
+		// repeating its tail printed every line twice (phone,
+		// 2026-12-18).
+		b.WriteString(failureTail("Gradle output", stripGradleNoise(output)))
 	}
-	b.WriteString(failureTail("Gradle output", stripGradleNoise(output)))
 	return fmt.Errorf("%s", b.String())
+}
+
+// gradleFailureHint picks the "what to do" advice from the
+// failure output itself, most specific first. Coordinates and
+// network are named only when the output proves them: the
+// phone's cacerts failure (our missing trust store) used to
+// blame the user's coordinates and connection, which sent
+// debugging in exactly the wrong direction.
+func gradleFailureHint(output string) string {
+	lower := strings.ToLower(output)
+	switch {
+	case strings.Contains(lower, "trustanchors") ||
+		strings.Contains(lower, "cacerts") ||
+		strings.Contains(lower, "pkix") ||
+		strings.Contains(lower, "sslhandshake") ||
+		strings.Contains(lower, "unable to find valid certification path"):
+		return "this is an Aixfy toolchain problem (the Java trust store is missing or broken), not your dependency coordinates or network. Update or reinstall Aixfy, then build again; if it still fails, run with -v and report the output."
+	case strings.Contains(lower, "java.io.tmpdir") ||
+		strings.Contains(lower, "could not create service") ||
+		strings.Contains(lower, "locktimeout") ||
+		strings.Contains(lower, "could not create parent directory"):
+		return "this is an Aixfy toolchain problem, not your project. Update or reinstall Aixfy, then build again; if it still fails, run with -v and report the output."
+	case strings.Contains(lower, "401") || strings.Contains(lower, "403") ||
+		strings.Contains(lower, "unauthorized") || strings.Contains(lower, "forbidden"):
+		return "a repository refused the download (401/403). Check the repository credentials for these dependencies, then build again."
+	case strings.Contains(lower, "could not find") ||
+		strings.Contains(lower, "no cached version") ||
+		strings.Contains(lower, "404"):
+		return "check the dependency coordinates in aixfy.yml (group, name and version) and the repositories they come from, then build again."
+	case strings.Contains(lower, "unknownhost") ||
+		strings.Contains(lower, "connectexception") ||
+		strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout") ||
+		strings.Contains(lower, "429") || strings.Contains(lower, "503"):
+		return "check your network connection and that the dependency repositories are reachable, then build again."
+	default:
+		return "read the Why lines above; if the coordinates in aixfy.yml look right, run again with -v and report the output."
+	}
+}
+
+// gradleStreamLine reports whether a streamed Gradle line is
+// progress the user should see live outside -v. Everything
+// else — the FAILURE block, cause chain, BUILD FAILED — is
+// captured and shown once in the clean summary, instead of
+// streaming in full and then repeating as a tail.
+func gradleStreamLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	switch {
+	case strings.HasPrefix(trimmed, "Aixfy Gradle Launcher: Preparing"),
+		strings.HasPrefix(trimmed, "Aixfy Gradle Launcher: Offline"),
+		strings.HasPrefix(trimmed, "Aixfy Gradle Launcher: Starting"),
+		strings.HasPrefix(trimmed, "Aixfy Gradle Launcher: Connecting"),
+		strings.HasPrefix(trimmed, "> Task "),
+		strings.HasPrefix(trimmed, "Resolving download"),
+		strings.HasPrefix(trimmed, "Gradle: "):
+		return true
+	}
+	return false
 }
 
 // stripGradleNoise removes the SLF4J binding warnings from a
