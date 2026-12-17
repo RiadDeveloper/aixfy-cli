@@ -84,6 +84,10 @@ func TestTaskHeartbeatSilentWhenLogging(t *testing.T) {
 // The heartbeat must stop when the task stops: no "Still working"
 // line may appear after the verdict line. A leaked goroutine would
 // print several more within the post-stop sleep (30ms interval).
+// The second task stops immediately: a 20ms sleep against the
+// 30ms interval flaked under parallel-suite load on this 1.5-CPU
+// box, where the sleep stretched past the interval and the
+// heartbeat then fired legitimately (2026-12-17 full-suite run).
 func TestTaskHeartbeatStopsAtStopTask(t *testing.T) {
 	lgr := NewLogger()
 	lgr.hbInterval = 30 * time.Millisecond
@@ -93,7 +97,6 @@ func TestTaskHeartbeatStopsAtStopTask(t *testing.T) {
 		lgr.StopTask(true)
 		time.Sleep(150 * time.Millisecond)
 		lgr.StartTask("second")
-		time.Sleep(20 * time.Millisecond)
 		lgr.StopTask(true)
 	})
 	n := strings.Count(out, "Still working: first")
@@ -104,7 +107,7 @@ func TestTaskHeartbeatStopsAtStopTask(t *testing.T) {
 		t.Fatalf("heartbeat kept firing after StopTask (%d lines): %q", n, out)
 	}
 	if strings.Contains(out, "Still working: second") {
-		t.Fatalf("heartbeat fired during the 20ms second task: %q", out)
+		t.Fatalf("heartbeat fired during the immediate second task: %q", out)
 	}
 }
 
