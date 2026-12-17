@@ -217,8 +217,8 @@ nativeLibraryDir, and on-device compile time/memory.
 ## App commands: ide / upgrade / uninstall on Android (2026-12-17)
 
 Every CLI command runs in the Android app except the hidden
-`package-apk` (the app cannot rebuild itself on-device — the one
-entry left in `appDisabledCommands`, `pkg/commands/app_env.go`,
+APK-packaging command (the app cannot rebuild itself on-device —
+the one entry left in `appDisabledCommands`, `pkg/commands/app_env.go`,
 and the shell's `CliBridge.DISABLED_COMMANDS`; both refuse on the
 resolved command word, so a global flag in front cannot bypass).
 `ide` needed no code: it only writes editor files into the
@@ -254,7 +254,7 @@ sync-time upgrade check stays off in the app. Sandbox proof:
 fake-release tests (download+verify+request, already-latest
 downloads nothing, checksum mismatch fails clean, missing APK
 asset, kept-APK reuse, uninstall request + dry-run) and a debug
-`package-apk` build (shell compiles, provider in dex,
+APK-packaging build (shell compiles, provider in dex,
 541,821,143 B). Only a phone can prove: installer intent flow,
 unknown-sources UX, uninstall screen.
 

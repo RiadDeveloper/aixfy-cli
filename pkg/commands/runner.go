@@ -552,9 +552,9 @@ func newRootCmd() *cobra.Command {
 	// honored for all of them.
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		// Inside the Android app (AIXFY_TERMUX_ENV=1) only the
-		// hidden package-apk refuses here, on the resolved
+		// hidden APK-packaging command refuses here, on the resolved
 		// command — the terminal's own check only saw the first
-		// typed word, so `-v package-apk` used to slip past it.
+		// typed word, so a global flag in front used to slip past it.
 		// upgrade/uninstall/ide run in the app (installer /
 		// uninstall screen / editor files).
 		if !refuseAppDisabledCommand(cmd) {
