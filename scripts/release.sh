@@ -419,6 +419,27 @@ if $ANDROID_BUNDLE; then
       exit 1
     fi
   done
+  # cacerts: the Termux JDK ships lib/security/cacerts as an
+  # absolute symlink into the real Termux prefix
+  # (/data/data/com.termux/files/usr/etc/tls/certs/java/cacerts),
+  # which does not exist inside the Aixfy app — the copy above
+  # carried the dangling link, zip/manifest dropped it, and
+  # every HTTPS fetch from a phone JVM died with "the
+  # trustAnchors parameter must be non-empty" (embedded Gradle
+  # dependency resolution, 2026-12-18). Materialise the real
+  # trust store shipped in the tool tree (tools/cacerts, the
+  # OpenJDK 17 store matching the bundled JDK) as a regular
+  # file, and fail loudly if it is missing or empty.
+  rm -f "$BUNDLE_STAGE/jdk/lib/security/cacerts"
+  if [ ! -s tools/cacerts ]; then
+    echo "Error: tools/cacerts (the shipped Java trust store) is missing or empty — the bundle JDK would have no cacerts and HTTPS would fail on the phone." >&2
+    exit 1
+  fi
+  cp tools/cacerts "$BUNDLE_STAGE/jdk/lib/security/cacerts"
+  if [ ! -f "$BUNDLE_STAGE/jdk/lib/security/cacerts" ] || [ -L "$BUNDLE_STAGE/jdk/lib/security/cacerts" ] || [ ! -s "$BUNDLE_STAGE/jdk/lib/security/cacerts" ]; then
+    echo "Error: bundle stage jdk/lib/security/cacerts is not a regular non-empty file after materialising it." >&2
+    exit 1
+  fi
   # Termux support libs libjvm.so links against (not in the JDK):
   # libandroid-shmem.so, libandroid-spawn.so, libiconv.so (+
   # libcharset.so). The runner prepends jdk/lib/termux to
@@ -495,6 +516,18 @@ if $ANDROID_BUNDLE; then
       *) rm -f "$stub" ;;
     esac
   done
+  # No dangling symlink may ship in the bundle: the manifest
+  # writer lists regular files only and zip drops or stores
+  # the link, so a broken link is a file silently missing on
+  # the phone — exactly how jdk/lib/security/cacerts (a
+  # Termux-absolute symlink) vanished and broke HTTPS. The
+  # legal/ licence links are relative and resolve inside the
+  # stage, so they pass; anything broken fails the release.
+  if broken=$(find "$BUNDLE_STAGE" -xtype l | sort); [ -n "$broken" ]; then
+    echo "Error: dangling symlinks in the Android bundle stage — materialise them as real files first:" >&2
+    printf '%s\n' "$broken" >&2
+    exit 1
+  fi
   # Bundle manifest: every file in the stage, sorted, same shape
   # as the tools manifest (the writer above, reused by hand).
   # It cannot list itself or its own .sig: neither exists yet

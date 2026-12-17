@@ -382,6 +382,10 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	// trust the env chain gets an explicit tmpdir pin (tmpdir.go).
 	env, tmpDir, tmpReplaced := sanitizeTmpEnv(append(os.Environ(), extraEnv...))
 	args = jvmTmpdirArgs(exe, args, env, tmpDir, tmpReplaced)
+	// App-env JVMs get the shipped SSL trust store pinned:
+	// the bundled JDK's cacerts was a dangling Termux symlink
+	// and every HTTPS fetch died trustAnchors-empty (truststore.go).
+	args = jvmTrustStoreArgs(exe, args, env)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if pr.Argv0 != "" {
 		cmd.Args[0] = pr.Argv0
@@ -566,6 +570,10 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	args = jvmUTF8Args(exe, args)
 	env, tmpDir, tmpReplaced := sanitizeTmpEnv(append(os.Environ(), extraEnv...))
 	args = jvmTmpdirArgs(exe, args, env, tmpDir, tmpReplaced)
+	// App-env JVMs get the shipped SSL trust store pinned:
+	// the bundled JDK's cacerts was a dangling Termux symlink
+	// and every HTTPS fetch died trustAnchors-empty (truststore.go).
+	args = jvmTrustStoreArgs(exe, args, env)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if pr.Argv0 != "" {
 		cmd.Args[0] = pr.Argv0
