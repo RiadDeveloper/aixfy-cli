@@ -23,6 +23,7 @@ import (
 
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // `aixfy apk` — a one-command test APK for the extension in out/,
@@ -1649,7 +1650,7 @@ func runToolEnv(exe string, args []string, env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), apkToolTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = env
+	cmd.Env = utils.SanitizeTmpEnv(env)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)
@@ -1672,7 +1673,7 @@ func runToolOutputEnv(exe string, args []string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), apkToolTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = env
+	cmd.Env = utils.SanitizeTmpEnv(env)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return "", fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)

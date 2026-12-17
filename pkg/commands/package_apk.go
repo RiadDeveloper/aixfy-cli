@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 
 	"github.com/spf13/cobra"
 )
@@ -1334,7 +1335,7 @@ func runPackageApkToolDir(exe string, args []string, dir string, extraEnv []stri
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = utils.SanitizeTmpEnv(append(os.Environ(), extraEnv...))
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)
