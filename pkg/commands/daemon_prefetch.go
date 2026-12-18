@@ -573,6 +573,25 @@ func (bc *BuildCommand) prefetchDaemons(cfg *config.Config, pgBuild, r8Build boo
 				delay = 600 * time.Millisecond
 			}
 		}
+		if tool == daemonToolR8 || tool == daemonToolD8 {
+			// Start AND warm (2026-12-18): spawn-only left the
+			// shrink/dex phase paying the daemon's first-compile
+			// class loading inside itself — on the phone that
+			// was most of a 63.5s shrink and a 53.9s dex for
+			// AdMob. The warmup shrink/dex overlaps the sync,
+			// compile and merge phases instead, so the phase
+			// finds a genuinely warm daemon. Language daemons
+			// stay spawn-only: their phase is the compile
+			// itself and a background warmup would queue in
+			// front of it.
+			androidJar, aerr := bc.lib.AndroidJarForConfig(cfg)
+			if aerr != nil {
+				bc.spawnDaemonOnlyInBackground(tool, client, delay)
+				continue
+			}
+			bc.warmDaemonInBackground(tool, client, []string{androidJar}, delay)
+			continue
+		}
 		bc.spawnDaemonOnlyInBackground(tool, client, delay)
 	}
 	// Javac starts here too (2026-12-16), not only in
@@ -634,6 +653,36 @@ func (bc *BuildCommand) spawnDaemonOnlyInBackground(tool string, client *compile
 			return
 		}
 		bc.lgr.Dbg(fmt.Sprintf("%s daemon prefetch spawn: started=%v", client.tool.Name, started))
+	}()
+}
+
+// warmDaemonInBackground starts+warms one daemon on its own
+// goroutine after delay, at most once per tool per build.
+// Same claim/epoch contract as spawnDaemonOnlyInBackground;
+// the warmup compile overlaps the build's early phases so the
+// shrink/dex phase does not pay first-compile class loading.
+func (bc *BuildCommand) warmDaemonInBackground(tool string, client *compilerDaemonClient, classpath []string, delay time.Duration) {
+	if !bc.claimDaemonStart(tool) {
+		return
+	}
+	client.startEpoch = client.readStopEpoch()
+	client.startEpochSet = true
+	bc.daemonStartsWG.Add(1)
+	go func() {
+		defer bc.daemonStartsWG.Done()
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		if client.stopEpochChanged() {
+			bc.lgr.Dbg(fmt.Sprintf("%s daemon prefetch warm cancelled by a later stop", client.tool.Name))
+			return
+		}
+		started, warm, err := client.start(classpath, "")
+		if err != nil {
+			bc.lgr.Dbg(fmt.Sprintf("%s daemon prefetch warm did not warm it (%v) — the build phase retries, then compiles cold with the reason shown", client.tool.Name, err))
+			return
+		}
+		bc.lgr.Dbg(fmt.Sprintf("%s daemon prefetch warm: started=%v warm=%v", client.tool.Name, started, warm))
 	}()
 }
 

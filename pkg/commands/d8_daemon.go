@@ -224,7 +224,7 @@ func warmupJarUsable(jarPath string) bool {
 // the args file the daemon dexes, under the daemon's warmup
 // dir. Both classpath arguments are unused (only Kotlin has a
 // kapt classpath, and the warmup class has no dependencies).
-func d8DaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (string, error) {
+func d8DaemonWarmupArgs(c *compilerDaemonClient, classpath []string, _ string) (string, error) {
 	dir := c.warmupDir()
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("cannot create the warmup dir %s: %w", dir, err)
@@ -236,10 +236,18 @@ func d8DaemonWarmupArgs(c *compilerDaemonClient, _ []string, _ string) (string, 
 	argsFile := filepath.Join(dir, "d8.args")
 	args := []string{
 		"--min-api", "21",
+	}
+	// Warm against android.jar like a real dex run (and like
+	// the R8 warmup): a lib-less warmup left the first real
+	// dex paying the library hierarchy load inside itself.
+	if len(classpath) > 0 && classpath[0] != "" {
+		args = append(args, "--lib", getShortPath(classpath[0]))
+	}
+	args = append(args,
 		"--release",
 		"--output", getShortPath(filepath.Join(dir, "classes.jar")),
 		getShortPath(jarPath),
-	}
+	)
 	if err := writeArgsFile(argsFile, args); err != nil {
 		return "", fmt.Errorf("cannot write the warmup args file %s: %w", argsFile, err)
 	}

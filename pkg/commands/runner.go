@@ -1429,13 +1429,18 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			androidJar, err := lib.AndroidJarPath()
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			client := newD8DaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar, d8Jar)
 			// A detached post-build warmer carries its spawn-time
 			// stop-epoch snapshot; a stop issued after it was
 			// queued cancels this start (no-op for explicit starts).
 			client.startEpoch, client.startEpochSet = daemonWarmerEpoch()
 			stepStart := daemonStepStart(lgr, "Starting the D8 daemon and warming it up")
-			started, _, err := client.start(nil, "")
+			started, _, err := client.start([]string{androidJar}, "")
 			daemonStepDone(lgr, err)
 			if err != nil {
 				if started {
