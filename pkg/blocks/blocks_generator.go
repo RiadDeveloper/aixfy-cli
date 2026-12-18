@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -95,6 +96,19 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 	// returned with the file name, so a failed block fails the step
 	// instead of silently shipping a half-generated set.
 	var wg sync.WaitGroup
+	// Bounded render pool: docs+blocks overlaps the shrink/dex
+	// pipeline, so an unbounded burst of 1,100+ render goroutines
+	// (AdMob) steals cores from the R8/D8 JVMs and inflates both
+	// phases on a phone. Half the cores (max 4) still finishes
+	// well inside the shrink+dex window; output bytes unchanged.
+	renderWorkers := runtime.NumCPU() / 2
+	if renderWorkers < 1 {
+		renderWorkers = 1
+	}
+	if renderWorkers > 4 {
+		renderWorkers = 4
+	}
+	renderSem := make(chan struct{}, renderWorkers)
 	var errMu sync.Mutex
 	var firstErr error
 	fail := func(err error) {
@@ -130,9 +144,10 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 				if !once("Event", event.Name) {
 					continue
 				}
+				renderSem <- struct{}{}
 				wg.Add(1)
 				go func(p string, cName string, ev ComponentEvent) {
-					defer wg.Done()
+					defer func() { <-renderSem; wg.Done() }()
 					svg := GenerateEventSVG(p, cName, &ev)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Event", ev.Name+".svg")
 					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
@@ -146,9 +161,10 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 				if !once("Method", method.Name) {
 					continue
 				}
+				renderSem <- struct{}{}
 				wg.Add(1)
 				go func(p string, cName string, m ComponentMethod) {
-					defer wg.Done()
+					defer func() { <-renderSem; wg.Done() }()
 					svg := GenerateMethodSVG(p, cName, &m, shadow)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Method", m.Name+".svg")
 					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
@@ -166,9 +182,10 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 
 				if rw == "read-only" || rw == "read-write" {
 					if once("Getter", prop.Name) {
+						renderSem <- struct{}{}
 						wg.Add(1)
 						go func(p string, cName string, pr ComponentProperty) {
-							defer wg.Done()
+							defer func() { <-renderSem; wg.Done() }()
 							svg := GenerateGetterSVG(p, cName, &pr)
 							dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Getter", pr.Name+".svg")
 							if err := writeBlockPNGCached(dest, svg, cache); err != nil {
@@ -180,9 +197,10 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 
 				if rw == "write-only" || rw == "read-write" {
 					if once("Setter", prop.Name) {
+						renderSem <- struct{}{}
 						wg.Add(1)
 						go func(p string, cName string, pr ComponentProperty, designerProps []ComponentDesignerProperty) {
-							defer wg.Done()
+							defer func() { <-renderSem; wg.Done() }()
 							svg := GenerateSetterSVG(p, cName, &pr, designerProps, shadow)
 							dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Setter", pr.Name+".svg")
 							if err := writeBlockPNGCached(dest, svg, cache); err != nil {
@@ -198,9 +216,10 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 				if !once("Designer", prop.Name) {
 					continue
 				}
+				renderSem <- struct{}{}
 				wg.Add(1)
 				go func(p string, cName string, dp ComponentDesignerProperty) {
-					defer wg.Done()
+					defer func() { <-renderSem; wg.Done() }()
 					svg := GenerateDesignerSVG(p, &dp)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Designer", dp.Name+".svg")
 					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
@@ -271,9 +290,10 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 				if !once("Helper", tag) {
 					continue
 				}
+				renderSem <- struct{}{}
 				wg.Add(1)
 				go func(p string, cName string, t, d string) {
-					defer wg.Done()
+					defer func() { <-renderSem; wg.Done() }()
 					svg := GenerateHelperSVG(p, t, d)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Helper", t+".svg")
 					if err := writeBlockPNGCached(dest, svg, cache); err != nil {
