@@ -255,7 +255,10 @@ final class DaemonPrewarm {
         final Daemon daemon;      // START only
         final File workDir;       // project dir (PLAN, javac START)
         final int epoch;          // stale after a stop is queued
-        final long notBeforeMs;   // stagger gate (START only)
+        long notBeforeMs;   // stagger gate (START only)
+
+        /** Project-needed start: jumps ahead of queued launch starts. */
+        boolean priority;
 
         Task(Kind kind, Daemon daemon, File workDir, int epoch, long notBeforeMs) {
             this.kind = kind;
@@ -486,7 +489,7 @@ final class DaemonPrewarm {
         synchronized (LOCK) {
             rememberContextLocked(context);
             if (queueStartsLocked(
-                    java.util.Collections.singletonList(command), null)) {
+                    java.util.Collections.singletonList(command), null, true)) {
                 Log.i(TAG, "Create-dialog prewarm: " + command);
             }
         }
@@ -519,7 +522,7 @@ final class DaemonPrewarm {
             return;
         }
         List<String> commands = PrewarmPlan.launchDaemons();
-        if (queueStartsLocked(commands, null)) {
+        if (queueStartsLocked(commands, null, false)) {
             Log.i(TAG, "Launch prewarm: " + commands);
         }
     }
@@ -539,7 +542,8 @@ final class DaemonPrewarm {
      * daemon is project-independent; files dir is used).
      * Returns true when anything was queued.
      */
-    private static boolean queueStartsLocked(List<String> commands, File projectDir) {
+    private static boolean queueStartsLocked(
+            List<String> commands, File projectDir, boolean priority) {
         long now = System.currentTimeMillis();
         int slot = 0;
         for (String command : commands) {
@@ -549,15 +553,29 @@ final class DaemonPrewarm {
             }
             File workDir = command.equals(PrewarmPlan.JAVAC) ? projectDir : null;
             Task task = new Task(Kind.START, daemon, workDir, epoch,
-                    now + slot * STAGGER_MS);
+                    priority ? now : now + slot * STAGGER_MS);
+            task.priority = priority;
             if (pendingStarts.contains(task.startKey())) {
+                // Already queued (launch set): a project that
+                // needs this daemon now promotes the queued
+                // start instead of leaving it behind the other
+                // language warmup (2026-12-18: AdMob's javac/
+                // R8/D8 waited behind Kotlin+Xtend warmups the
+                // Java project never uses).
+                if (priority) {
+                    promoteQueuedLocked(task.startKey());
+                }
                 continue;
             }
             if (isFreshLocked(command, now)) {
                 continue;
             }
             pendingStarts.add(task.startKey());
-            QUEUE.addLast(task);
+            if (priority) {
+                insertPriorityLocked(task);
+            } else {
+                QUEUE.addLast(task);
+            }
             slot++;
         }
         if (slot > 0) {
@@ -565,6 +583,49 @@ final class DaemonPrewarm {
             LOCK.notifyAll();
         }
         return slot > 0;
+    }
+
+    /**
+     * Inserts a priority start ahead of queued non-priority
+     * starts, keeping priority starts in batch order and never
+     * jumping a queued stop or plan.
+     */
+    private static void insertPriorityLocked(Task task) {
+        int index = 0;
+        for (Task queued : QUEUE) {
+            if (queued.kind != Kind.START || queued.priority) {
+                index++;
+            } else {
+                break;
+            }
+        }
+        // ArrayDeque has no indexed insert; rebuild in order.
+        java.util.List<Task> all = new java.util.ArrayList<>(QUEUE);
+        QUEUE.clear();
+        all.add(index, task);
+        QUEUE.addAll(all);
+    }
+
+    /** Moves a queued start to the priority block, due now. */
+    private static void promoteQueuedLocked(String startKey) {
+        Task found = null;
+        Iterator<Task> it = QUEUE.iterator();
+        while (it.hasNext()) {
+            Task queued = it.next();
+            if (queued.kind == Kind.START
+                    && queued.startKey().equals(startKey)) {
+                found = queued;
+                it.remove();
+                break;
+            }
+        }
+        if (found == null) {
+            return; // already running
+        }
+        found.priority = true;
+        found.notBeforeMs = System.currentTimeMillis();
+        insertPriorityLocked(found);
+        LOCK.notifyAll();
     }
 
     /** True when this daemon warmed inside the re-warm window. */
@@ -910,7 +971,7 @@ final class DaemonPrewarm {
             if (task.epoch != epoch) {
                 return false;
             }
-            queueStartsLocked(needed, projectDir);
+            queueStartsLocked(needed, projectDir, true);
         }
         Log.i(TAG, "Project prewarm " + projectDir.getName()
                 + ": " + needed + " " + inputs);
