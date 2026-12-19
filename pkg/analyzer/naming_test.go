@@ -61,7 +61,7 @@ public class mycomp extends AndroidNonvisibleComponent {
 		// appear in the single warning, with their renames.
 		`2 choices in helper block "Size" should be written in upper case`,
 		`"small" → "SMALL"`,
-		`"Large_Size" → "LARGE__SIZE"`,
+		`"Large_Size" → "LARGE_SIZE"`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing naming warning %q; got:\n%s", want, joined)
@@ -121,5 +121,132 @@ func TestNamingCaseHelpers(t *testing.T) {
 	}
 	if got := toLowerCamel("getURL"); got != "getURL" {
 		t.Fatalf("toLowerCamel(getURL) = %q, want getURL", got)
+	}
+}
+
+// Regression (2026-12-19): the BannerSize helper block of a real
+// AdMob extension. The warning suggested ADAPTIVE__FULL_WIDTH
+// (double underscore) for ADAPTIVE_FullWidth and BANNER_320X50 for
+// BANNER_320x50. The FullWidth choices must suggest single
+// underscores, and the size choices (320x50) are already correct —
+// the small x stays and they are not flagged at all.
+func TestNamingBannerSizeChoices(t *testing.T) {
+	cases := []struct {
+		name    string
+		flagged bool
+		want    string // suggested rename (== name when not flagged)
+	}{
+		{"ADAPTIVE_FullWidth", true, "ADAPTIVE_FULL_WIDTH"},
+		{"BANNER_320x50", false, "BANNER_320x50"},
+		{"LARGE_BANNER_320x100", false, "LARGE_BANNER_320x100"},
+		{"MEDIUM_RECTANGLE_300x250", false, "MEDIUM_RECTANGLE_300x250"},
+		{"FULL_BANNER_468x60", false, "FULL_BANNER_468x60"},
+		{"LEADERBOARD_728x90", false, "LEADERBOARD_728x90"},
+		{"LARGE_ADAPTIVE_FullWidth", true, "LARGE_ADAPTIVE_FULL_WIDTH"},
+		{"LARGE_PORTRAIT_ADAPTIVE_FullWidth", true, "LARGE_PORTRAIT_ADAPTIVE_FULL_WIDTH"},
+		{"LARGE_LANDSCAPE_ADAPTIVE_FullWidth", true, "LARGE_LANDSCAPE_ADAPTIVE_FULL_WIDTH"},
+		{"INLINE_ADAPTIVE_FullWidth", true, "INLINE_ADAPTIVE_FULL_WIDTH"},
+		{"PORTRAIT_ADAPTIVE_FullWidth", true, "PORTRAIT_ADAPTIVE_FULL_WIDTH"},
+		{"LANDSCAPE_ADAPTIVE_FullWidth", true, "LANDSCAPE_ADAPTIVE_FULL_WIDTH"},
+	}
+	for _, c := range cases {
+		if got := isEnumConst(c.name); got == c.flagged {
+			t.Fatalf("isEnumConst(%q) = %v, want flagged=%v", c.name, got, c.flagged)
+		}
+		if got := toUpperSnake(c.name); got != c.want {
+			t.Fatalf("toUpperSnake(%q) = %q, want %q", c.name, got, c.want)
+		}
+		if strings.Contains(toUpperSnake(c.name), "__") {
+			t.Fatalf("toUpperSnake(%q) contains a double underscore", c.name)
+		}
+	}
+
+	// End to end through Check: one grouped warning naming only
+	// the 7 FullWidth choices, with the corrected renames; the 5
+	// size choices do not appear at all.
+	src := `package com.example;
+import com.google.appinventor.components.common.OptionList;
+public class AdMob {
+  public enum BannerSize implements OptionList<String> {
+    ADAPTIVE_FullWidth, BANNER_320x50, LARGE_BANNER_320x100,
+    MEDIUM_RECTANGLE_300x250, FULL_BANNER_468x60, LEADERBOARD_728x90,
+    LARGE_ADAPTIVE_FullWidth, LARGE_PORTRAIT_ADAPTIVE_FullWidth,
+    LARGE_LANDSCAPE_ADAPTIVE_FullWidth, INLINE_ADAPTIVE_FullWidth,
+    PORTRAIT_ADAPTIVE_FullWidth, LANDSCAPE_ADAPTIVE_FullWidth
+  }
+}`
+	sf := scanTestFile(t, "AdMob.java", "java", src)
+	ctx := &SourceContext{Files: []SourceFile{sf}}
+	diags := (&NamingConventionRule{}).Check(ctx)
+	if len(diags) != 1 {
+		t.Fatalf("want exactly one grouped warning, got %+v", diags)
+	}
+	msg := diags[0].Message
+	for _, want := range []string{
+		`7 choices in helper block "BannerSize"`,
+		`"ADAPTIVE_FullWidth" → "ADAPTIVE_FULL_WIDTH"`,
+		`"LARGE_PORTRAIT_ADAPTIVE_FullWidth" → "LARGE_PORTRAIT_ADAPTIVE_FULL_WIDTH"`,
+		`"LANDSCAPE_ADAPTIVE_FullWidth" → "LANDSCAPE_ADAPTIVE_FULL_WIDTH"`,
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("warning missing %q; got %q", want, msg)
+		}
+	}
+	for _, notWant := range []string{"__", "320", "728x90", "X50"} {
+		if strings.Contains(msg, notWant) {
+			t.Fatalf("warning must not contain %q; got %q", notWant, msg)
+		}
+	}
+	if !strings.Contains(diags[0].Suggestion, `"ADAPTIVE_FULL_WIDTH"`) {
+		t.Fatalf("Fix line must show the corrected example, got %q", diags[0].Suggestion)
+	}
+}
+
+// Edge cases for the enum-constant conversion: leading capitals,
+// consecutive capitals (acronyms), digits, sizes, and underscores
+// that are already wrong.
+func TestToUpperSnakeEdgeCases(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"BannerSize", "BANNER_SIZE"}, // leading capital
+		{"bannerSize", "BANNER_SIZE"}, // leading lower
+		{"URLFetcher", "URL_FETCHER"}, // acronym then word
+		{"fetchURL", "FETCH_URL"},     // word then acronym
+		{"myURLFetcher", "MY_URL_FETCHER"},
+		{"URL", "URL"}, // already correct
+		{"A", "A"},
+		{"Ab", "AB"},
+		{"ABCd", "AB_CD"},
+		{"Large_Size", "LARGE_SIZE"},                    // capital after underscore
+		{"ADAPTIVE__FULL_WIDTH", "ADAPTIVE_FULL_WIDTH"}, // doubled underscore cleaned
+		{"_small", "SMALL"},                             // leading underscore dropped
+		{"small_", "SMALL"},                             // trailing underscore dropped
+		{"size320x50", "SIZE320x50"},                    // size keeps small x
+		{"banner_320X50", "BANNER_320x50"},              // capital X in a size lowered
+		{"banner320x50Full", "BANNER320x50_FULL"},
+		{"v2Beta", "V2_BETA"}, // digit then word
+		{"beta2", "BETA2"},
+		{"x50", "X50"},            // x not between digits is a letter
+		{"caféSize", "CAFÉ_SIZE"}, // Unicode letters
+	}
+	for _, c := range cases {
+		if got := toUpperSnake(c.in); got != c.want {
+			t.Fatalf("toUpperSnake(%q) = %q, want %q", c.in, got, c.want)
+		}
+		if strings.Contains(toUpperSnake(c.in), "__") {
+			t.Fatalf("toUpperSnake(%q) contains a double underscore", c.in)
+		}
+	}
+	// Genuinely mixed-case names stay flagged — the size-x
+	// allowance must not weaken the warning.
+	for _, bad := range []string{"small", "Large_Size", "ADAPTIVE_FullWidth",
+		"ADAPTIVE__FULL_WIDTH", "BANNER_320x50Full", "banner_320x50", "_SMALL", "SMALL_"} {
+		if isEnumConst(bad) {
+			t.Fatalf("isEnumConst(%q) = true, want flagged", bad)
+		}
+	}
+	for _, good := range []string{"SMALL", "BANNER_320x50", "CAFÉ", "A", "SIZE_2"} {
+		if !isEnumConst(good) {
+			t.Fatalf("isEnumConst(%q) = false, want accepted", good)
+		}
 	}
 }

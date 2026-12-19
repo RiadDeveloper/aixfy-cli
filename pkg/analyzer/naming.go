@@ -74,19 +74,36 @@ func isLowerCamelCase(name string) bool {
 	return true
 }
 
+// isSizeX reports whether runes[i] is the small "x" of a size like
+// 320x50 — flanked by digits on both sides. That x reads as
+// "by" (320 by 50), not as a letter of a word, so it stays small
+// even in an otherwise upper-case constant: BANNER_320x50 is
+// already correct and must not be flagged or "fixed" to 320X50.
+// An x anywhere else (x50, sizeX) is an ordinary letter.
+func isSizeX(runes []rune, i int) bool {
+	return (runes[i] == 'x' || runes[i] == 'X') &&
+		i > 0 && unicode.IsDigit(runes[i-1]) &&
+		i+1 < len(runes) && unicode.IsDigit(runes[i+1])
+}
+
 // isEnumConst reports whether name follows the standard Java
-// enum-constant style: all caps, digits, underscores (CAFÉ counts —
-// É is an upper-case letter).
+// enum-constant style: all caps, digits, single underscores between
+// words (CAFÉ counts — É is an upper-case letter). The small x of a
+// size (BANNER_320x50) also counts. A doubled, leading or trailing
+// underscore does not: ADAPTIVE__FULL_WIDTH is exactly the wrong
+// rename an earlier version of this warning suggested, so it is
+// flagged and the suggestion cleans it back to one underscore.
 func isEnumConst(name string) bool {
-	if name == "" {
+	runes := []rune(name)
+	if len(runes) == 0 || !unicode.IsUpper(runes[0]) {
 		return false
 	}
-	for i, r := range name {
-		if i == 0 {
-			if !unicode.IsUpper(r) {
-				return false
-			}
-		} else if !unicode.IsUpper(r) && !unicode.IsDigit(r) && r != '_' {
+	for i, r := range runes {
+		switch {
+		case unicode.IsUpper(r) || unicode.IsDigit(r):
+		case r == 'x' && isSizeX(runes, i):
+		case r == '_' && i > 0 && i+1 < len(runes) && runes[i-1] != '_':
+		default:
 			return false
 		}
 	}
@@ -167,22 +184,52 @@ func toLowerCamel(name string) string {
 }
 
 // toUpperSnake converts an enum constant name to UPPER_SNAKE_CASE.
+// Words are split on underscores and on camel-case boundaries, then
+// joined with single underscores, so the suggestion never contains
+// a double underscore: ADAPTIVE_FullWidth becomes
+// ADAPTIVE_FULL_WIDTH (the old conversion kept the existing
+// underscore and added another before the capital F, suggesting
+// ADAPTIVE__FULL_WIDTH). A segment that is already upper case is
+// left untouched, and the small x of a size stays small:
+// banner_320X50 becomes BANNER_320x50, never BANNER_320X50.
 func toUpperSnake(name string) string {
 	runes := []rune(name)
-	var b strings.Builder
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, string(cur))
+			cur = nil
+		}
+	}
+	var prev rune // previous rune as written (cur holds upper-cased)
 	for i, c := range runes {
 		if c == '_' {
-			b.WriteRune(c)
+			flush()
+			prev = 0
 			continue
 		}
-		if i > 0 && unicode.IsUpper(c) {
-			if unicode.IsLower(runes[i-1]) || (i+1 < len(runes) && unicode.IsLower(runes[i+1])) {
-				b.WriteRune('_')
+		if len(cur) > 0 && unicode.IsUpper(c) && !isSizeX(runes, i) {
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1]) && !isSizeX(runes, i+1)
+			// lower->Upper (FullWidth), acronym->Word
+			// (URLFetcher), and digit->Word (320x50Full)
+			// are word boundaries. A capital that merely
+			// starts a segment (the F in _FullWidth, cur
+			// empty) or continues an acronym (the R in
+			// URL) is not.
+			if unicode.IsLower(prev) || (unicode.IsUpper(prev) && nextLower) || (unicode.IsDigit(prev) && nextLower) {
+				flush()
 			}
 		}
-		b.WriteRune(unicode.ToUpper(c))
+		if isSizeX(runes, i) {
+			cur = append(cur, 'x')
+		} else {
+			cur = append(cur, unicode.ToUpper(c))
+		}
+		prev = c
 	}
-	return b.String()
+	flush()
+	return strings.Join(words, "_")
 }
 
 func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
