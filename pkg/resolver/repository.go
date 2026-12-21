@@ -1487,10 +1487,51 @@ func (c *CompositeRepository) Location() string {
 	return strings.Join(locs, ", ")
 }
 
+// googleOnlyGroup reports whether a group publishes only to
+// Google Maven (androidx, play-services, UMP, Firebase, ML Kit,
+// Android tooling). The Maven path used to ask Central first
+// for every such file and eat a 404 round trip before Google
+// answered — on a slow phone connection that doubled the wait
+// per file (2026-12-21). The Gradle path excludes the same
+// groups from Central via repository content filtering
+// (gradleRepositoriesBlock); keep the two lists in sync.
+func googleOnlyGroup(group string) bool {
+	switch {
+	case group == "androidx" || strings.HasPrefix(group, "androidx."):
+		return true
+	case group == "com.android" || strings.HasPrefix(group, "com.android."):
+		return true
+	case strings.HasPrefix(group, "com.google.android.gms"),
+		strings.HasPrefix(group, "com.google.android.ump"),
+		strings.HasPrefix(group, "com.google.android.material"),
+		strings.HasPrefix(group, "com.google.android.play"),
+		strings.HasPrefix(group, "com.google.firebase"),
+		strings.HasPrefix(group, "com.google.mlkit"):
+		return true
+	}
+	return false
+}
+
+// skipRepoForGroup: Central and its mirror never carry
+// googleOnlyGroup artifacts, so asking them is a guaranteed
+// 404. Custom repositories are never skipped.
+func skipRepoForGroup(repo Repository, group string) bool {
+	if !googleOnlyGroup(group) {
+		return false
+	}
+	loc := repo.Location()
+	return strings.Contains(loc, "repo1.maven.org") ||
+		strings.Contains(loc, "repo.maven.apache.org") ||
+		strings.Contains(loc, "maven-central.storage-download.googleapis.com")
+}
+
 func (c *CompositeRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
 	var errs []error
 	stalls := 0
 	for _, repo := range c.Repositories {
+		if skipRepoForGroup(repo, coord.GroupID) {
+			continue
+		}
 		res, err := repo.FetchPom(coord)
 		if err == nil && res != nil {
 			return res, nil
@@ -1518,6 +1559,9 @@ func (c *CompositeRepository) FetchArtifact(coord ArtifactCoordinate, extension 
 	var errs []error
 	stalls := 0
 	for _, repo := range c.Repositories {
+		if skipRepoForGroup(repo, coord.GroupID) {
+			continue
+		}
 		res, err := repo.FetchArtifact(coord, extension)
 		if err == nil && res != nil {
 			return res, nil

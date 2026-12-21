@@ -3837,8 +3837,25 @@ func gradleRepositoriesBlock(customRepos []string, bundledDirs []string) string 
 	for _, r := range customRepos {
 		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(r)))
 	}
-	b.WriteString("\tmaven { url = \"https://maven-central.storage-download.googleapis.com/maven2\" }\n")
-	b.WriteString("\tmavenCentral()\n")
+	// Google-Maven-only groups are excluded from the mirror and
+	// Central: without content filtering every play-services /
+	// androidx file first 404s on the mirror, then on Central,
+	// then succeeds on google() — two wasted round trips per
+	// file, which on a slow phone connection was most of a
+	// 2m23s AdMob download (phone log 2026-12-21: 116 files,
+	// 9.33 MB). These groups publish only to Google Maven, so
+	// excluding them from Central loses nothing; google()
+	// below still serves them, and custom repos above are
+	// unfiltered.
+	const googleOnlyGroups = `content {
+			excludeGroupByRegex "androidx(\\..*)?"
+			excludeGroupByRegex "com\\.android(\\..*)?"
+			excludeGroupByRegex "com\\.google\\.android\\.(gms|ump|material|play)(\\..*)?"
+			excludeGroupByRegex "com\\.google\\.firebase(\\..*)?"
+			excludeGroupByRegex "com\\.google\\.mlkit(\\..*)?"
+		}`
+	b.WriteString("\tmaven {\n\t\turl = \"https://maven-central.storage-download.googleapis.com/maven2\"\n\t\t" + googleOnlyGroups + "\n\t}\n")
+	b.WriteString("\tmavenCentral {\n\t\t" + googleOnlyGroups + "\n\t}\n")
 	b.WriteString("\tgoogle()\n")
 	b.WriteString("\tmavenLocal()\n")
 	return b.String()

@@ -15,14 +15,14 @@ import (
 // fallback.
 func TestGradleRepositoriesBlockMirrorFirst(t *testing.T) {
 	block := gradleRepositoriesBlock(nil, nil)
-	mirror := `maven { url = "https://maven-central.storage-download.googleapis.com/maven2" }`
+	mirror := "https://maven-central.storage-download.googleapis.com/maven2"
 	if !strings.Contains(block, mirror) {
 		t.Fatalf("repositories block must contain the Google Central mirror, got:\n%s", block)
 	}
-	if !strings.HasPrefix(strings.TrimSpace(block), mirror) {
+	if !strings.HasPrefix(strings.TrimSpace(block), "maven {") || strings.Index(block, mirror) > strings.Index(block, "mavenCentral") {
 		t.Fatalf("Google Central mirror must be the first repository, got:\n%s", block)
 	}
-	if !strings.Contains(block, "mavenCentral()") {
+	if !strings.Contains(block, "mavenCentral {") {
 		t.Fatalf("repositories block must still contain mavenCentral() as fallback, got:\n%s", block)
 	}
 	if !strings.Contains(block, "google()") {
@@ -109,5 +109,23 @@ func TestGradleRepositoriesBlockBundledFirst(t *testing.T) {
 	}
 	if got := fileRepoURL(`C:\Users\Riad\.aixfy\compilers\xtend-runtime`); got != "file:///C:/Users/Riad/.aixfy/compilers/xtend-runtime" {
 		t.Fatalf("fileRepoURL(windows) = %q", got)
+	}
+}
+
+// Google-Maven-only groups must be content-excluded from the
+// mirror and Central so play-services/androidx files do not
+// 404 twice before google() serves them (phone 2026-12-21).
+func TestGradleRepositoriesBlockGoogleOnlyGroupsFiltered(t *testing.T) {
+	block := gradleRepositoriesBlock(nil, nil)
+	if got := strings.Count(block, "excludeGroupByRegex"); got != 10 {
+		t.Fatalf("want 5 group exclusions on each of mirror+Central, got %d:\n%s", got, block)
+	}
+	for _, g := range []string{`androidx`, `com\\.google\\.android\\.(gms|ump|material|play)`} {
+		if !strings.Contains(block, g) {
+			t.Fatalf("missing exclusion %q:\n%s", g, block)
+		}
+	}
+	if !strings.Contains(block, "google()") {
+		t.Fatalf("google() must still serve the filtered groups:\n%s", block)
 	}
 }
