@@ -428,8 +428,14 @@ public class TerminalActivity extends Activity {
                 terminalView.appendLine("Setup not finished: " + reason
                         + " Reopen the app to retry; builds may fail until setup finishes.");
             } else {
-                terminalView.appendLine("Setup not finished yet — if it keeps failing, "
-                        + "reopen the app to retry; builds may fail until setup finishes.");
+                // No failure recorded: setup is simply still
+                // running (first install/update bundle extract).
+                // Say that plainly — the old "if it keeps
+                // failing, reopen the app" scared users while
+                // setup was progressing normally and finished
+                // in the same session (phone log 2026-12-21).
+                terminalView.appendLine("Setup is still running — it finishes by itself; "
+                        + "the first build waits for it and shows the progress.");
             }
         }
         if (initialArgs != null && initialArgs.length > 0) {
