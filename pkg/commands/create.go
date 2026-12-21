@@ -344,7 +344,11 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// missing icon, even though create just reported success.
 	srcIcon := filepath.Join(c.fs.AIXFYHomeDir, "icon.png")
 	_, iconStatErr := os.Stat(srcIcon)
-	hasIcon := iconStatErr == nil
+	// The embedded default icon (icon_preflight.go) always
+	// lands even when the install root has no icon.png — the
+	// release bundle/tools zip never shipped one (2026-12-21),
+	// so fresh installs scaffolded iconless projects.
+	hasIcon := iconStatErr == nil || len(defaultIconPNG) > 0
 
 	filesToCreate := make(map[string]string)
 
@@ -532,8 +536,10 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	os.MkdirAll(filepath.Join(projectDir, "assets"), 0755)
 	destIcon := filepath.Join(projectDir, "assets", "icon.png")
 	if err := copyFile(srcIcon, destIcon); err != nil {
-		iconFailed = true
-		c.lgr.Warn(fmt.Sprintf("Could not copy default icon.png: %v", err))
+		if werr := os.WriteFile(destIcon, defaultIconPNG, 0644); werr != nil {
+			iconFailed = true
+			c.lgr.Warn(fmt.Sprintf("Could not copy default icon.png: %v", err))
+		}
 	}
 	if iconFailed {
 		// B8R6-01: the up-front stat only proves the icon path

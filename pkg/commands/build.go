@@ -1706,6 +1706,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Missing declared icon: substitute the bundled default
+	// (warned) or fail here — never after the library download
+	// (phone log 2026-12-21: 2m23s of Gradle downloads, then
+	// Compile died copying a missing assets/icon.png).
+	if err := bc.ensureDeclaredIcons(func(msg string) { bc.lgr.Warn(msg) }); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Validate local deps/ files up front, same as `xmls:`/`assets:`:
 	// a file listed in aixfy.yml but missing from deps/ fails here
 	// with the entry named (it used to surface later as a javac/zip
