@@ -2,7 +2,7 @@
 <!--
   EditorActivity (Stitch Code Editor, 2026-12-09): top toolbar (back,
   project name, Save, Build/play teal icon, Terminal toggle, overflow
-  menu), left 160dp EXPLORER sidebar with the file tree, tabs row,
+  menu), left resizable EXPLORER sidebar with the file tree, tabs row,
   code area (surface-container-lowest), collapsible terminal panel
   hidden by default, Problems panel. NO bottom key row, NO bottom
   BUILD/SHARE bar, NO action row — Find/Check/Problems/Goto/Quick
@@ -33,6 +33,15 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/cancel"
             android:src="@drawable/ic_arrow_back"
+            android:tint="@color/aixfy_on_surface" />
+
+        <ImageButton
+            android:id="@+id/btn_explorer_toggle"
+            android:layout_width="@dimen/icon_button_size"
+            android:layout_height="@dimen/icon_button_size"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_sidebar_show"
+            android:src="@drawable/ic_folder_open"
             android:tint="@color/aixfy_on_surface" />
 
         <TextView
@@ -178,8 +187,10 @@
                 android:paddingEnd="@dimen/space_2" />
         </LinearLayout>
 
+        <!-- Drag handle: resize the explorer sidebar (width remembered). -->
         <View
-            android:layout_width="1dp"
+            android:id="@+id/sidebar_drag"
+            android:layout_width="14dp"
             android:layout_height="match_parent"
             android:background="@color/aixfy_outline_variant" />
 
@@ -339,6 +350,7 @@
                     android:paddingEnd="@dimen/space_2"
                     android:paddingTop="12dp"
                     android:textColor="@color/aixfy_editor_gutter_text"
+                    android:lineSpacingMultiplier="1.3"
                     android:textSize="13sp"
                     android:typeface="monospace" />
 
@@ -351,6 +363,9 @@
                     android:gravity="top|start"
                     android:padding="12dp"
                     android:textColor="@color/aixfy_editor_text"
+                    android:textColorHighlight="@color/aixfy_editor_selection"
+                    android:lineSpacingMultiplier="1.3"
+                    android:letterSpacing="0.01"
                     android:textSize="14sp"
                     android:typeface="monospace"
                     android:inputType="textMultiLine|textNoSuggestions"

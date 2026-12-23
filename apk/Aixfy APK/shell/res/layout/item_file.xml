@@ -17,8 +17,8 @@
 
     <ImageView
         android:id="@+id/img_file_icon"
-        android:layout_width="@dimen/icon_size"
-        android:layout_height="@dimen/icon_size"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
         android:src="@drawable/ic_description"
         android:tint="@color/aixfy_on_surface_variant" />
 
@@ -28,7 +28,9 @@
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:layout_marginStart="@dimen/space_2"
-        android:ellipsize="middle"
+        android:ellipsize="end"
+        android:marqueeRepeatLimit="marquee_forever"
+        android:scrollHorizontally="true"
         android:singleLine="true"
         android:textColor="@color/aixfy_on_surface"
         android:textSize="13sp"

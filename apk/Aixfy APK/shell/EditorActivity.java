@@ -15,6 +15,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.view.LayoutInflater;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -112,7 +113,7 @@ public class EditorActivity extends Activity {
     private CodeEditText codeEdit;
     private View saveButton;
     private View deleteButton;
-    /** Left sidebar (160dp) + the button that re-opens it when hidden. */
+    /** Left explorer sidebar (resizable) + the button that re-opens it when hidden. */
     private View sidebarView;
     private View sidebarShowButton;
     /** Collapsible terminal panel (hidden by default) + its text. */
@@ -324,6 +325,9 @@ public class EditorActivity extends Activity {
         deleteButton.setOnClickListener(v -> confirmDeleteSelected());
         requireView(R.id.btn_sidebar_toggle).setOnClickListener(v -> toggleSidebar(false));
         sidebarShowButton.setOnClickListener(v -> toggleSidebar(true));
+        requireView(R.id.btn_explorer_toggle).setOnClickListener(v ->
+                toggleSidebar(sidebarView.getVisibility() != View.VISIBLE));
+        setupSidebarResize();
 
         setupFindBar();
         setupProblemsPanel();
@@ -1967,9 +1971,74 @@ public class EditorActivity extends Activity {
         }
     }
 
-    /** Slide the 160dp sidebar closed / open again. */
+    /** Explorer sidebar: width + open state remembered across sessions. */
+    private static final String PREFS_EDITOR = "aixfy_editor";
+    private static final String PREF_SIDEBAR_WIDTH_DP = "sidebar_width_dp";
+    private static final String PREF_SIDEBAR_OPEN = "sidebar_open";
+    private static final int SIDEBAR_MIN_DP = 140;
+    private static final int SIDEBAR_MAX_DP = 420;
+    private static final int SIDEBAR_DEFAULT_DP = 220;
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void setupSidebarResize() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE);
+        int widthDp = prefs.getInt(PREF_SIDEBAR_WIDTH_DP, SIDEBAR_DEFAULT_DP);
+        setSidebarWidthDp(widthDp);
+        sidebarView.setVisibility(prefs.getBoolean(PREF_SIDEBAR_OPEN, true)
+                ? View.VISIBLE : View.GONE);
+        View drag = requireView(R.id.sidebar_drag);
+        drag.setVisibility(sidebarView.getVisibility());
+        drag.setOnTouchListener(new View.OnTouchListener() {
+            private float startX;
+            private int startWidth;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = event.getRawX();
+                        startWidth = sidebarView.getWidth();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int width = startWidth + Math.round(event.getRawX() - startX);
+                        int max = Math.min(dp(SIDEBAR_MAX_DP),
+                                Math.round(getResources().getDisplayMetrics().widthPixels * 0.8f));
+                        width = Math.max(dp(SIDEBAR_MIN_DP), Math.min(max, width));
+                        ViewGroup.LayoutParams lp = sidebarView.getLayoutParams();
+                        lp.width = width;
+                        sidebarView.setLayoutParams(lp);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        int widthDpNow = Math.round(sidebarView.getWidth()
+                                / getResources().getDisplayMetrics().density);
+                        getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE).edit()
+                                .putInt(PREF_SIDEBAR_WIDTH_DP, widthDpNow).apply();
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
+    private void setSidebarWidthDp(int widthDp) {
+        int clamped = Math.max(SIDEBAR_MIN_DP, Math.min(SIDEBAR_MAX_DP, widthDp));
+        ViewGroup.LayoutParams lp = sidebarView.getLayoutParams();
+        lp.width = dp(clamped);
+        sidebarView.setLayoutParams(lp);
+    }
+
+    /** Slide the explorer sidebar closed / open again. */
     private void toggleSidebar(boolean show) {
         sidebarView.setVisibility(show ? View.VISIBLE : View.GONE);
+        requireView(R.id.sidebar_drag).setVisibility(
+                show ? View.VISIBLE : View.GONE);
+        getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE).edit()
+                .putBoolean(PREF_SIDEBAR_OPEN, show).apply();
         refreshTabs();
     }
 
@@ -2111,7 +2180,14 @@ public class EditorActivity extends Activity {
                 view = LayoutInflater.from(context).inflate(R.layout.item_file, parent, false);
             }
             FileEntry entry = getItem(position);
-            view.setPadding(entry.depth * 28, 0, 0, 0);
+            // Gentle indent (12dp per level, capped) so deep native
+            // trees keep readable names instead of truncating them.
+            int indentDp = Math.min(entry.depth, 6) * 12;
+            int indentPx = Math.round(indentDp
+                    * context.getResources().getDisplayMetrics().density);
+            int endPx = Math.round(8
+                    * context.getResources().getDisplayMetrics().density);
+            view.setPadding(indentPx, 0, endPx, 0);
             boolean dir = entry.file.isDirectory();
             boolean collapsed = dir && collapsedDirs.contains(entry.file.getAbsolutePath());
             boolean active = activeTab != null && entry.file.equals(activeTab.file);
@@ -2132,6 +2208,8 @@ public class EditorActivity extends Activity {
             }
             TextView nameView = view.findViewById(R.id.txt_file_name);
             nameView.setText(entry.file.getName());
+            // The active file's name marquees so it stays fully readable.
+            nameView.setSelected(active);
             nameView.setTypeface(null, dir ? android.graphics.Typeface.BOLD
                     : android.graphics.Typeface.NORMAL);
             nameView.setTextColor(context.getColor(active
