@@ -194,3 +194,33 @@ func TestPickMigrateTargetBuildXmlNeedsAix(t *testing.T) {
 		t.Fatalf("pickMigrateTarget([build.xml, ext.AIX]) = %+v, want template", got)
 	}
 }
+
+// rush.yaml / fast.yaml are accepted like the .yml spelling, a
+// directory holding both is ambiguous, and myrush.yml is not a
+// config.
+func TestFindMigrateYML(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "rush.yaml", "name: X\n")
+	got, err := findMigrateYML(dir, "rush")
+	if err != nil || filepath.Base(got) != "rush.yaml" {
+		t.Fatalf("findMigrateYML(dir with rush.yaml) = %q, %v", got, err)
+	}
+	got, err = findMigrateYML(filepath.Join(dir, "rush.yaml"), "rush")
+	if err != nil || filepath.Base(got) != "rush.yaml" {
+		t.Fatalf("findMigrateYML(rush.yaml path) = %q, %v", got, err)
+	}
+	writeTestFile(t, dir, "rush.yml", "name: X\n")
+	if _, err := findMigrateYML(dir, "rush"); err == nil {
+		t.Fatal("both rush.yml and rush.yaml: want loud ambiguity error")
+	}
+	dir2 := t.TempDir()
+	writeTestFile(t, dir2, "myrush.yml", "name: X\n")
+	if _, err := findMigrateYML(dir2, "rush"); err == nil {
+		t.Fatal("myrush.yml accepted as a rush config")
+	}
+	writeTestFile(t, dir2, "FAST.YAML", "author: X\n")
+	got, err = findMigrateYML(dir2, "fast")
+	if err != nil || filepath.Base(got) != "FAST.YAML" {
+		t.Fatalf("findMigrateYML(FAST.YAML) = %q, %v", got, err)
+	}
+}

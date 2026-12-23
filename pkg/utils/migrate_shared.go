@@ -221,7 +221,7 @@ func copySymlink(root, srcPath, dstPath string) error {
 }
 
 // collectLocalDeps lists the .jar/.aar files under depsDir, relative
-// to it (forward slashes), de-duplicated case-insensitively. A walk
+// to it (forward slashes), de-duplicated exactly. A walk
 // error (an unreadable entry, a missing directory) is an error: the
 // old inline walks in MigrateFast/MigrateRush swallowed it and the
 // dep silently never reached the migrated project.
@@ -241,8 +241,11 @@ func collectLocalDeps(depsDir string) ([]string, error) {
 				return err
 			}
 			rel = filepath.ToSlash(rel)
-			if key := strings.ToLower(rel); !seen[key] {
-				seen[key] = true
+			// Exact dedup only: A.jar and a.jar are two different
+			// files on a case-sensitive filesystem, and dropping
+			// one silently lost a declared library.
+			if !seen[rel] {
+				seen[rel] = true
 				deps = append(deps, rel)
 			}
 		}
@@ -571,6 +574,15 @@ func xmlEscape(s string) string {
 // yamlQuote renders one scalar as YAML, quoting it when it contains
 // characters that would break a plain scalar (`:`, `#`, quotes...).
 func yamlQuote(v string) string {
+	if strings.Contains(v, "\n") {
+		// A block scalar here would break the list item / key it
+		// is interpolated into; a double-quoted scalar stays on
+		// one line and reads back byte-for-byte.
+		n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v, Style: yaml.DoubleQuotedStyle}
+		if b, err := yaml.Marshal(n); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
 	b, err := yaml.Marshal(v)
 	if err != nil {
 		return fmt.Sprintf("%q", v)
@@ -841,6 +853,18 @@ type ScaffoldExtras struct {
 	AutoVersion      *bool
 	Deannonate       *bool
 	FilterMitClasses *bool
+	// Desugar is the desugar: line itself. Nil keeps the legacy
+	// scaffold default (true, for the template migration); a
+	// Rush/Fast migration passes the declared value explicitly,
+	// so desugar_dex: false no longer lands next to a hardcoded
+	// desugar: true that contradicts it.
+	Desugar *bool
+	// LiveLines are Aixfy keys carried over verbatim from the
+	// source config (native:, xmls:, shared_deps:, ...).
+	LiveLines []string
+	// PreservedLines are source settings with no Aixfy
+	// equivalent, kept as a comment block so nothing is lost.
+	PreservedLines []string
 }
 
 func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool, repositories []string, assets []string, xmls []string, kotlinVersion string, extras ...*ScaffoldExtras) error {
@@ -891,6 +915,7 @@ func ScaffoldConfigs(projectDir string, name string, authors []string, version s
 		authorLines = append(authorLines, fmt.Sprintf("  - %s", yamlQuote(a)))
 	}
 	if len(authorLines) == 0 {
+		fmt.Fprintln(os.Stderr, "warning: the source project declares no author — aixfy.yml gets the placeholder author \"migrated\"; set authors: to your name")
 		authorLines = append(authorLines, "  - migrated")
 	}
 
@@ -947,19 +972,30 @@ func ScaffoldConfigs(projectDir string, name string, authors []string, version s
 		addBool("shadow_blocks", ex.ShadowBlocks)
 		addBool("auto_version", ex.AutoVersion)
 		addBool("filter_mit_classes", ex.FilterMitClasses)
+		extraLines = append(extraLines, ex.LiveLines...)
 	}
 	extra := ""
 	if len(extraLines) > 0 {
 		extra = strings.Join(extraLines, "\n") + "\n"
 	}
 	deannonateVal := false
-	if len(extras) > 0 && extras[0] != nil && extras[0].Deannonate != nil {
-		deannonateVal = *extras[0].Deannonate
+	desugarVal := true
+	var preserved string
+	if len(extras) > 0 && extras[0] != nil {
+		if extras[0].Deannonate != nil {
+			deannonateVal = *extras[0].Deannonate
+		}
+		if extras[0].Desugar != nil {
+			desugarVal = *extras[0].Desugar
+		}
+		if len(extras[0].PreservedLines) > 0 {
+			preserved = strings.Join(extras[0].PreservedLines, "\n") + "\n"
+		}
 	}
 
 	aixfyYml := fmt.Sprintf(`version: %s
 min_sdk: %d
-desugar: true
+desugar: %t
 proguard: %t
 deannonate: %t
 authors:
@@ -969,7 +1005,7 @@ authors:
 %s
 %s
 %s
-%s`, yamlQuote(version), minSdk, proguardVal, deannonateVal, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), extra, ktPart)
+%s%s`, yamlQuote(version), minSdk, desugarVal, proguardVal, deannonateVal, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), extra, ktPart, preserved)
 
 	if err := writeScaffoldFile(filepath.Join(projectDir, "aixfy.yml"), []byte(aixfyYml)); err != nil {
 		return err

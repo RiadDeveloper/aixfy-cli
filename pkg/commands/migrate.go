@@ -238,20 +238,55 @@ func editorFilesNote() {
 	fmt.Println()
 }
 
+// findMigrateYML resolves a Rush/Fast project argument — a
+// directory or the config file itself — to the config path.
+// Both rush.yml and rush.yaml (likewise fast) are accepted, in
+// any capitalisation, matching what those tools read; a file
+// merely ending in the name (myrush.yml) is not a config, and
+// a directory holding both spellings is ambiguous and fails
+// loudly instead of silently picking one.
+func findMigrateYML(projectDir, base string) (string, error) {
+	if strings.EqualFold(filepath.Base(projectDir), base+".yml") ||
+		strings.EqualFold(filepath.Base(projectDir), base+".yaml") {
+		if _, err := os.Stat(projectDir); err != nil {
+			return "", fmt.Errorf("%s file not found in: %s", base+".yml", filepath.Dir(projectDir))
+		}
+		return projectDir, nil
+	}
+	entries, err := os.ReadDir(projectDir)
+	if err != nil {
+		return "", fmt.Errorf("%s file not found in: %s", base+".yml", projectDir)
+	}
+	var found []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if strings.EqualFold(e.Name(), base+".yml") || strings.EqualFold(e.Name(), base+".yaml") {
+			found = append(found, filepath.Join(projectDir, e.Name()))
+		}
+	}
+	if len(found) == 0 {
+		return "", fmt.Errorf("%s file not found in: %s", base+".yml", projectDir)
+	}
+	if len(found) > 1 {
+		return "", fmt.Errorf("both %s and %s exist in %s — keep one config file", filepath.Base(found[0]), filepath.Base(found[1]), projectDir)
+	}
+	return found[0], nil
+}
+
 // RunRush migrates a Rush project to AIXFY
 func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride int) int {
 	if err := minSdkOverrideError(minSdkOverride); err != nil {
 		m.lgr.Err(err.Error())
 		return 1
 	}
-	if strings.HasSuffix(strings.ToLower(projectDir), "rush.yml") {
-		projectDir = filepath.Dir(projectDir)
-	}
-	rushYmlPath := filepath.Join(projectDir, "rush.yml")
-	if _, err := os.Stat(rushYmlPath); err != nil {
-		m.lgr.Err(fmt.Sprintf("rush.yml file not found in: %s", projectDir))
+	rushYmlPath, err := findMigrateYML(projectDir, "rush")
+	if err != nil {
+		m.lgr.Err(err.Error())
 		return 1
 	}
+	projectDir = filepath.Dir(rushYmlPath)
 
 	// B3-L4: lock the live project before rewriting it.
 	unlock, ok := m.lockInPlaceDest(projectDir, inPlace)
@@ -390,14 +425,12 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 		m.lgr.Err(err.Error())
 		return 1
 	}
-	if strings.HasSuffix(strings.ToLower(projectDir), "fast.yml") {
-		projectDir = filepath.Dir(projectDir)
-	}
-	fastYmlPath := filepath.Join(projectDir, "fast.yml")
-	if _, err := os.Stat(fastYmlPath); err != nil {
-		m.lgr.Err(fmt.Sprintf("fast.yml file not found in: %s", projectDir))
+	fastYmlPath, err := findMigrateYML(projectDir, "fast")
+	if err != nil {
+		m.lgr.Err(err.Error())
 		return 1
 	}
+	projectDir = filepath.Dir(fastYmlPath)
 
 	// B3-L4: lock the live project before rewriting it.
 	unlock, ok := m.lockInPlaceDest(projectDir, inPlace)
