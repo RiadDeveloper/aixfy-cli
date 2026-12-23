@@ -11,16 +11,23 @@ import (
 
 // FastConfig represents the structure of fast.yml
 type FastConfig struct {
-	Author        string   `yaml:"author"`
-	MinSDK        int      `yaml:"min_sdk"`
-	DesugarDex    bool     `yaml:"desugar_dex"`
-	Proguard      *bool    `yaml:"proguard"`
-	Dependencies  []string `yaml:"dependencies"`
-	CompileTime   []string `yaml:"compile_time"`
-	Repositories  []string `yaml:"repositories"`
-	Assets        []string `yaml:"assets"`
-	Kotlin        bool     `yaml:"kotlin"`
-	KotlinVersion string   `yaml:"kotlin_version"`
+	Author           string   `yaml:"author"`
+	Version          string   `yaml:"version"`
+	MinSDK           int      `yaml:"min_sdk"`
+	DesugarDex       *bool    `yaml:"desugar_dex"`
+	Proguard         *bool    `yaml:"proguard"`
+	R8               *bool    `yaml:"R8"`
+	GenDocs          *bool    `yaml:"gen_docs"`
+	ShadowBlocks     *bool    `yaml:"shadow_blocks"`
+	AutoVersion      *bool    `yaml:"auto_version"`
+	Deannonate       *bool    `yaml:"deannonate"`
+	FilterMitClasses *bool    `yaml:"filter_mit_classes"`
+	Dependencies     []string `yaml:"dependencies"`
+	CompileTime      []string `yaml:"compile_time"`
+	Repositories     []string `yaml:"repositories"`
+	Assets           []string `yaml:"assets"`
+	Kotlin           bool     `yaml:"kotlin"`
+	KotlinVersion    string   `yaml:"kotlin_version"`
 }
 
 // stripMissingFastIconNames applies the Rush icon rule (M8R4-02)
@@ -200,6 +207,16 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	if err := stripMissingFastIconNames(destProjectDir); err != nil {
 		return "", err
 	}
+	if err := FixupMigratedProguardRules(destProjectDir); err != nil {
+		return "", err
+	}
+	if notes, err := RewriteFastStyleAnnotationsInTree(filepath.Join(destProjectDir, "src")); err != nil {
+		return "", err
+	} else {
+		for _, n := range notes {
+			fmt.Fprintf(os.Stderr, "note: %s (Fast annotation style, rewritten during migration)\n", n)
+		}
+	}
 
 	// 2. Map dependencies
 	var projectDeps []string
@@ -265,27 +282,57 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		}
 	}
 
+	// Fast allows proguard: true and R8: true together (R8 is
+	// the shrinker that runs); Aixfy requires picking one, so a
+	// migrated project with both keeps R8 and drops proguard,
+	// with a note — carrying both over made the first build
+	// fail in Prepare (LabelView, 2026-12-23).
+	proguard := fastCfg.Proguard
+	if fastCfg.R8 != nil && *fastCfg.R8 && proguard != nil && *proguard {
+		off := false
+		proguard = &off
+		fmt.Fprintln(os.Stderr, "note: fast.yml had both proguard: true and R8: true — migrated with R8 only (Aixfy runs one shrinker)")
+	}
+
 	// 4. Scaffold configuration files
 	err = ScaffoldConfigs(
 		destProjectDir,
 		projectName,
 		[]string{fastCfg.Author},
-		"1.0.0",
+		fastVersion(fastCfg.Version),
 		minSdk,
 		isKotlin,
 		projectDeps,
 		providedDeps,
 		providedJars,
 		providedSources,
-		fastCfg.Proguard,
+		proguard,
 		fastCfg.Repositories,
 		fastCfg.Assets,
 		nil,
 		fastCfg.KotlinVersion,
+		&ScaffoldExtras{
+			R8:               fastCfg.R8,
+			DesugarDex:       fastCfg.DesugarDex,
+			GenDocs:          fastCfg.GenDocs,
+			ShadowBlocks:     fastCfg.ShadowBlocks,
+			AutoVersion:      fastCfg.AutoVersion,
+			Deannonate:       fastCfg.Deannonate,
+			FilterMitClasses: fastCfg.FilterMitClasses,
+		},
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)
 	}
 
 	return destProjectDir, nil
+}
+
+// fastVersion keeps the version fast.yml declared; Fast projects
+// that declare none keep the historical 1.0.0 scaffold default.
+func fastVersion(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "1.0.0"
+	}
+	return v
 }

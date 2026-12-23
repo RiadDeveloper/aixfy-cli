@@ -565,6 +565,17 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		return "", fmt.Errorf("failed to write main source file: %v", err)
 	}
 
+	if err := FixupMigratedProguardRules(destProjectDir); err != nil {
+		return "", err
+	}
+	if notes, err := RewriteFastStyleAnnotationsInTree(filepath.Join(destProjectDir, "src")); err != nil {
+		return "", err
+	} else {
+		for _, n := range notes {
+			fmt.Fprintf(os.Stderr, "note: %s (Fast annotation style, rewritten during migration)\n", n)
+		}
+	}
+
 	// 6. Gather dependencies
 	var projectDeps []string
 	seenDeps := make(map[string]bool)

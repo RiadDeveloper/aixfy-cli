@@ -1341,3 +1341,31 @@ output only surfaced on failure. Two fixes, both in `pkg/commands/deps.go`
   `-q`/`--parallel`/`--no-problems-report`, so `-q` never quieted
   anything; the silence was the capture, not the flag. Do not re-add
   console/quiet flags; the flags are pinned by `TestGradleResolverArgs`.
+
+## Fast/Rush migration completeness (2026-12-23, LabelView)
+
+A real Fast project (LabelView) failed its first migrated
+build three ways; all fixed, do not regress:
+- fast.yml settings were dropped/flipped: R8, gen_docs,
+  shadow_blocks, auto_version, filter_mit_classes, desugar_dex
+  never carried over, deannonate:true became false. FastConfig
+  now parses them as *bool and ScaffoldExtras carries them
+  (declared false stays false). Fast allows proguard+R8 both
+  true; migration keeps R8 only, with a note.
+- Fast's own template proguard-rules.pro contains the typo
+  -dontskipnonpubliclibraryclassmember (missing s).
+  utils.FixProguardRuleTypos corrects known typos at migration
+  (file rewritten, note printed) and at build time (gathered
+  rules corrected in memory, warning; author's file untouched).
+  The Fast %packageName% placeholder in rules resolves to the
+  project manifest package in gatherProguardRules.
+- Fast positional annotations @SimpleFunction("desc") and
+  @IsColor("white") do not compile against MIT annotations.
+  utils.RewriteFastStyleAnnotations rewrites them
+  (description = ..., @IsColor @Shadow("white")) at migration
+  and at build pre-compile checks with a warning, so projects
+  migrated by older Aixfy also build.
+- runtime/annotations.jar was missing Shadow, DefaultValue,
+  ShadowType, DefaultValueType entirely — @Shadow never
+  compiled. Added from the processor build classes (1980
+  timestamps); regenerate the tools manifest after jar edits.

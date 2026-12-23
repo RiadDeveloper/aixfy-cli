@@ -2722,6 +2722,16 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	if fpErr != nil {
 		bc.lgr.Warn(fmt.Sprintf("Could not compute the build fingerprint (%v); running the pre-compile source checks without it.", fpErr))
 	}
+	// Fast-style annotation arguments (@SimpleFunction("desc"),
+	// @IsColor("white")) do not compile against MIT annotations.
+	// Rewrite them in place with a warning, so a project
+	// migrated by an older Aixfy builds instead of failing in
+	// javac (LabelView, 2026-12-23).
+	if notes, err := utils.RewriteFastStyleAnnotationsInTree(bc.fs.SrcDir()); err == nil {
+		for _, n := range notes {
+			bc.lgr.Warn(n + " (Fast annotation style, rewritten so the project builds)")
+		}
+	}
 	// The author's own ProGuard rules fail fast here, before the
 	// whole compile+merge runs: a typo in src/proguard-rules.pro
 	// used to surface only as a raw shrinker error at the end of
@@ -2729,7 +2739,15 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// file is normal; an unreadable one fails loudly later in
 	// gatherProguardRules instead.
 	if content, err := os.ReadFile(filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")); err == nil {
-		if err := validateProguardRules(string(content), filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")); err != nil {
+		// Known Fast-template typos are corrected automatically
+		// (gatherProguardRules applies the same fix to the rules
+		// the shrinker sees) — a migrated project must not stop
+		// in Prepare over a typo its old tool shipped.
+		fixed, notes := utils.FixProguardRuleTypos(string(content))
+		for _, n := range notes {
+			bc.lgr.Warn("src/proguard-rules.pro " + n + " (known Fast template typo, corrected for this build)")
+		}
+		if err := validateProguardRules(fixed, filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")); err != nil {
 			bc.lgr.Err(err.Error())
 			return true
 		}
@@ -10686,6 +10704,18 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 			return nil, fmt.Errorf("failed to read %s (the project's own ProGuard keep rules): %w — refusing to run the shrinker without the author's keep rules", localRules, err)
 		}
 		localRulesContent = string(content)
+		// Known Fast-template typos corrected in the gathered
+		// rules (the author's file is untouched); the Fast
+		// %packageName% placeholder resolves to this project's
+		// manifest package, like Fast substituted it.
+		if fixed, _ := utils.FixProguardRuleTypos(localRulesContent); fixed != localRulesContent {
+			localRulesContent = fixed
+		}
+		if strings.Contains(localRulesContent, "%packageName%") {
+			if pkg := bc.projectManifestPackage(cfg); pkg != "" {
+				localRulesContent = strings.ReplaceAll(localRulesContent, "%packageName%", pkg)
+			}
+		}
 		// Backstop for gathers outside a build: a real build
 		// already failed fast on a bad local file in
 		// runPreCompileChecks, before compiling anything.

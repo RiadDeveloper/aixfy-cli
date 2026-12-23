@@ -823,7 +823,27 @@ func removeDirIfEmpty(dir string) error {
 }
 
 // ScaffoldConfigs creates standard project files (aixfy.yml, .gitignore, README.md, IntelliJ IDEA & Eclipse configurations)
-func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool, repositories []string, assets []string, xmls []string, kotlinVersion string) error {
+// ScaffoldExtras carries the build settings a source project
+// declared that the base scaffold has no parameter for (Fast's
+// R8/gen_docs/shadow_blocks/auto_version/deannonate/
+// filter_mit_classes/desugar_dex). Pointer bools: nil means the
+// source never declared it, so the scaffold default stands; a
+// declared false is carried over as false, never flipped.
+// Dropping these silently changed the migrated extension's
+// build (phone 2026-12-23: LabelView fast.yml had R8: true,
+// deannonate: true, gen_docs/shadow_blocks: true — the migrated
+// aixfy.yml lost all of them and flipped deannonate to false).
+type ScaffoldExtras struct {
+	R8               *bool
+	DesugarDex       *bool
+	GenDocs          *bool
+	ShadowBlocks     *bool
+	AutoVersion      *bool
+	Deannonate       *bool
+	FilterMitClasses *bool
+}
+
+func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool, repositories []string, assets []string, xmls []string, kotlinVersion string, extras ...*ScaffoldExtras) error {
 	paramName := ToParamCase(name)
 
 	// 1. .gitignore
@@ -914,16 +934,34 @@ func ScaffoldConfigs(projectDir string, name string, authors []string, version s
 			extraLines = append(extraLines, fmt.Sprintf("  - %s", yamlQuote(x)))
 		}
 	}
+	if len(extras) > 0 && extras[0] != nil {
+		ex := extras[0]
+		addBool := func(key string, v *bool) {
+			if v != nil {
+				extraLines = append(extraLines, fmt.Sprintf("%s: %t", key, *v))
+			}
+		}
+		addBool("R8", ex.R8)
+		addBool("desugar_dex", ex.DesugarDex)
+		addBool("gen_docs", ex.GenDocs)
+		addBool("shadow_blocks", ex.ShadowBlocks)
+		addBool("auto_version", ex.AutoVersion)
+		addBool("filter_mit_classes", ex.FilterMitClasses)
+	}
 	extra := ""
 	if len(extraLines) > 0 {
 		extra = strings.Join(extraLines, "\n") + "\n"
+	}
+	deannonateVal := false
+	if len(extras) > 0 && extras[0] != nil && extras[0].Deannonate != nil {
+		deannonateVal = *extras[0].Deannonate
 	}
 
 	aixfyYml := fmt.Sprintf(`version: %s
 min_sdk: %d
 desugar: true
 proguard: %t
-deannonate: false
+deannonate: %t
 authors:
 %s
 %s
@@ -931,7 +969,7 @@ authors:
 %s
 %s
 %s
-%s`, yamlQuote(version), minSdk, proguardVal, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), extra, ktPart)
+%s`, yamlQuote(version), minSdk, proguardVal, deannonateVal, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), extra, ktPart)
 
 	if err := writeScaffoldFile(filepath.Join(projectDir, "aixfy.yml"), []byte(aixfyYml)); err != nil {
 		return err

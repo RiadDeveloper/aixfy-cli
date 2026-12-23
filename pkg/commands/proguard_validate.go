@@ -19,7 +19,11 @@ package commands
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+
+	"aixfy/pkg/config"
 )
 
 // knownProguardDirectives is every top-level option ProGuard
@@ -233,4 +237,27 @@ func countShrinkerRules(rules []string) int {
 		}
 	}
 	return n
+}
+
+// projectManifestPackage resolves the package the Fast
+// %packageName% placeholder in src/proguard-rules.pro stands
+// for: aixfy.yml's package when set, else the src manifest's
+// package attribute. "" when neither names one — the placeholder
+// then stays and the shrinker error names it, as before.
+func (bc *BuildCommand) projectManifestPackage(cfg *config.Config) string {
+	if cfg != nil && cfg.Package != "" {
+		return cfg.Package
+	}
+	data, err := os.ReadFile(filepath.Join(bc.fs.SrcDir(), "AndroidManifest.xml"))
+	if err != nil {
+		return ""
+	}
+	m := manifestPackageRe.FindSubmatch(data)
+	if m == nil {
+		return ""
+	}
+	if len(m[1]) > 0 {
+		return string(m[1])
+	}
+	return string(m[2])
 }
