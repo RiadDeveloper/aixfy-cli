@@ -83,7 +83,7 @@ static void disable_heap_pointer_tagging(void) {
     if (fn) fn(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
 }
 
-static void die(const char *fmt, ...) {
+static _Noreturn void die(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     fprintf(stderr, "aixfy-jvm-runner: ");
@@ -869,8 +869,8 @@ static jstring new_java_string(const char *s) {
     size_t len = 0;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        unsigned long cp;
-        int adv;
+        unsigned long cp = 0;
+        int adv = 1;
         if (*p < 0x80) { cp = *p; adv = 1; }
         else if ((*p & 0xE0) == 0xC0) { cp = *p & 0x1F; adv = 2; }
         else if ((*p & 0xF0) == 0xE0) { cp = *p & 0x0F; adv = 3; }
