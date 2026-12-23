@@ -255,7 +255,10 @@ clang directly — documented CMakeLists subset parser
 (add_library SHARED/MODULE/STATIC/OBJECT with static-merge,
 target_* commands, set/find_library/file(GLOB), if(ANDROID);
 generator expressions/add_subdirectory/find_package/custom
-commands fail loudly), flags identical to desktop CMake
+commands fail loudly; relative include/link dirs and -I options
+resolve against cpp/ like CMake — storing them raw broke
+SoundTouch/SodiumCrypto on-device with header "not found",
+2026-12-23), flags identical to desktop CMake
 (-Oz -flto, section GC, hidden visibility, c++_static, 16 KB
 page flags every ABI), per-source parallel + depfile
 incremental under `.AIXFY/build/native/<abi>/direct/`, link

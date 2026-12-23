@@ -304,6 +304,34 @@ func (p *cmakeProject) expandCMakeVars(s, cppDir string) (string, error) {
 	return out, nil
 }
 
+// resolveCMakeDir makes a CMake path absolute the way CMake
+// does: relative paths are relative to the CMakeLists.txt
+// directory (the project's cpp/), never to the process cwd.
+// Sources were always resolved this way; include and link
+// directories were stored raw, so a project declaring
+// target_include_directories(x PRIVATE soundtouch/include)
+// compiled on desktop but failed on-device with the header
+// "not found" (the -I path resolved against the project root).
+func resolveCMakeDir(cppDir, v string) string {
+	if v == "" || filepath.IsAbs(v) {
+		return v
+	}
+	return filepath.Join(cppDir, v)
+}
+
+// resolveCMakeOptions rewrites relative -I<dir> compile
+// options against cpp/, same rule as resolveCMakeDir.
+func resolveCMakeOptions(cppDir string, opts []string) []string {
+	out := make([]string, len(opts))
+	for i, o := range opts {
+		if strings.HasPrefix(o, "-I") && len(o) > 2 {
+			o = "-I" + resolveCMakeDir(cppDir, o[2:])
+		}
+		out[i] = o
+	}
+	return out
+}
+
 func (p *cmakeProject) expandAll(args []string, cppDir string) ([]string, error) {
 	out := make([]string, 0, len(args))
 	for _, a := range args {
@@ -571,11 +599,16 @@ func parseCMakeSubset(projectDir, cmakeListsPath string) (*cmakeProject, error) 
 			case "target_sources":
 				t.sources = append(t.sources, vals...)
 			case "target_include_directories":
-				t.includes = append(t.includes, vals...)
+				for _, v := range vals {
+					if strings.EqualFold(v, "SYSTEM") {
+						continue
+					}
+					t.includes = append(t.includes, resolveCMakeDir(cppDir, v))
+				}
 			case "target_compile_definitions":
 				t.defines = append(t.defines, vals...)
 			case "target_compile_options":
-				t.options = append(t.options, vals...)
+				t.options = append(t.options, resolveCMakeOptions(cppDir, vals)...)
 			case "target_link_libraries":
 				t.linkLibs = append(t.linkLibs, vals...)
 			case "target_link_options":
@@ -588,9 +621,17 @@ func parseCMakeSubset(projectDir, cmakeListsPath string) (*cmakeProject, error) 
 			}
 			switch name {
 			case "include_directories":
-				globalIncludes = append(globalIncludes, expanded...)
+				var dirs []string
+				for _, v := range expanded {
+					switch strings.ToUpper(v) {
+					case "SYSTEM", "BEFORE", "AFTER":
+						continue
+					}
+					dirs = append(dirs, resolveCMakeDir(cppDir, v))
+				}
+				globalIncludes = append(globalIncludes, dirs...)
 				for _, t := range p.targets {
-					t.includes = append(t.includes, expanded...)
+					t.includes = append(t.includes, dirs...)
 				}
 			case "add_definitions":
 				globalDefines = append(globalDefines, expanded...)
@@ -598,14 +639,15 @@ func parseCMakeSubset(projectDir, cmakeListsPath string) (*cmakeProject, error) 
 					t.defines = append(t.defines, expanded...)
 				}
 			case "add_compile_options":
-				globalOptions = append(globalOptions, expanded...)
+				opts := resolveCMakeOptions(cppDir, expanded)
+				globalOptions = append(globalOptions, opts...)
 				for _, t := range p.targets {
-					t.options = append(t.options, expanded...)
+					t.options = append(t.options, opts...)
 				}
 			case "link_directories":
 				for _, t := range p.targets {
 					for _, d := range expanded {
-						t.linkOptions = append(t.linkOptions, "-L"+d)
+						t.linkOptions = append(t.linkOptions, "-L"+resolveCMakeDir(cppDir, d))
 					}
 				}
 			}

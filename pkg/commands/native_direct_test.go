@@ -95,6 +95,55 @@ endif()
 	}
 }
 
+// SoundTouch shape (phone report 2026-12-23): headers live in
+// cpp/soundtouch/include, sources in cpp/soundtouch/source, and
+// the CMakeLists declares both as relative include dirs. The
+// parser stored them raw, so clang resolved -Isoundtouch/include
+// against the project root and STTypes.h was "not found".
+// Relative include/link dirs must resolve against cpp/, like
+// CMake and like source paths already did.
+func TestParseCMakeSubsetRelativeIncludeDirs(t *testing.T) {
+	dir := writeDirectFixture(t, `
+cmake_minimum_required(VERSION 3.10)
+project(soundtouch)
+include_directories(global/inc)
+add_library(soundtouch SHARED
+  soundtouch/source/SoundTouch/AAFilter.cpp
+  jni_soundtouch.cpp)
+target_include_directories(soundtouch PRIVATE
+  soundtouch/include
+  soundtouch/source/SoundTouch)
+target_compile_options(soundtouch PRIVATE -Iextra/inc)
+link_directories(prebuilt)
+find_library(log-lib log)
+target_link_libraries(soundtouch ${log-lib})
+`, "soundtouch/source/SoundTouch/AAFilter.cpp", "jni_soundtouch.cpp")
+	proj, err := parseCMakeSubset(dir, filepath.Join(dir, "cpp", "CMakeLists.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tgt := proj.byName["soundtouch"]
+	want := []string{
+		filepath.Join(dir, "cpp", "global", "inc"),
+		filepath.Join(dir, "cpp", "soundtouch", "include"),
+		filepath.Join(dir, "cpp", "soundtouch", "source", "SoundTouch"),
+	}
+	if len(tgt.includes) != len(want) {
+		t.Fatalf("includes = %v, want %v", tgt.includes, want)
+	}
+	for i, w := range want {
+		if tgt.includes[i] != w {
+			t.Errorf("includes[%d] = %q, want %q", i, tgt.includes[i], w)
+		}
+	}
+	if len(tgt.options) != 1 || tgt.options[0] != "-I"+filepath.Join(dir, "cpp", "extra", "inc") {
+		t.Errorf("options = %v, want -I resolved against cpp/", tgt.options)
+	}
+	if len(tgt.linkOptions) != 1 || tgt.linkOptions[0] != "-L"+filepath.Join(dir, "cpp", "prebuilt") {
+		t.Errorf("linkOptions = %v, want -L resolved against cpp/", tgt.linkOptions)
+	}
+}
+
 func TestParseCMakeSubsetUnsupportedLoud(t *testing.T) {
 	for _, tc := range []struct{ name, cmake, want string }{
 		{"subdir", "project(x)\nadd_subdirectory(sub)\nadd_library(x SHARED x.cpp)\n", "add_subdirectory"},
