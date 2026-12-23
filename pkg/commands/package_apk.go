@@ -974,7 +974,7 @@ var shellMinSdkDenylist = []struct {
 	{regexp.MustCompile(`\.toPath\s*\(`), "File.toPath() (API 26+)"},
 	{regexp.MustCompile(`\bString\s*\.\s*join\s*\(`), "String.join (API 26+)"},
 	{regexp.MustCompile(`java\.time\.`), "java.time (API 26+)"},
-	{regexp.MustCompile(`java\.util\.Base64|\bBase64\s*\.`), "java.util.Base64 (API 26+; use android.util.Base64)"},
+	{regexp.MustCompile(`java\.util\.Base64|(?:^|[^.\w])Base64\s*\.`), "java.util.Base64 (API 26+; use android.util.Base64)"},
 	{regexp.MustCompile(`\b(?:List|Map|Set)\s*\.\s*(?:of|copyOf)\s*\(`), "List/Map/Set.of/copyOf (API 30+)"},
 	{regexp.MustCompile(`\.isBlank\s*\(|\.strip(?:Leading|Trailing)?\s*\(|\.repeat\s*\(|\.lines\s*\(`), "String.isBlank/strip/repeat/lines (API 33+)"},
 	{regexp.MustCompile(`requireNonNullElse`), "Objects.requireNonNullElse (API 30+)"},
