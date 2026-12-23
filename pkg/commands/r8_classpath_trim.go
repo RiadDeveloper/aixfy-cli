@@ -337,7 +337,8 @@ func rulesSupertypeNames(rules []string) []string {
 // cache key covers every scan input exactly — merged jar bytes,
 // android.jar, each library jar's path+bytes in order, the rules
 // (their extends/implements names feed the fixpoint), and the
-// aixfy binary (the scan logic itself) — so a hit is the same
+// pipeline logic version (the scan logic itself) — so a hit
+// is the same
 // list the scan would have produced, never an approximation. A
 // stored list that is not an in-order subset of this build's
 // library jars is a miss, and any key/store failure just rescans.
@@ -427,15 +428,7 @@ func (bc *BuildCommand) computeTrimCacheKey(programJar, androidJar string, libra
 		}
 		line("lib:%s:%s", jar, sha)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locating the aixfy binary for the trim cache key: %w", err)
-	}
-	binSHA, err := hc.Hash(self)
-	if err != nil {
-		return "", fmt.Errorf("hashing the aixfy binary for the trim cache key: %w", err)
-	}
-	line("bin:%s", binSHA)
+	line("logic:%d", buildstate.PipelineLogicVersion)
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 

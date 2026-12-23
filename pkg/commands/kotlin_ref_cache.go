@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/gob"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,7 +50,8 @@ import (
 // reference to kotlin/*, whose Utf8 entry would spell it out.
 //
 // Storage follows the trim-refs cache shape: one gob file,
-// header version + binary hash (a scan-logic change orphans
+// header version + pipeline logic version (a scan-logic
+// change orphans
 // it), entry cap with reset, every failure a miss, never a
 // build failure.
 
@@ -58,7 +60,7 @@ const maxKotlinRefCacheEntries = 4096
 
 type kotlinRefCacheData struct {
 	Version int
-	BinSHA  string
+	LogicID string
 	// Refs maps jar SHA-256 -> first kotlin-referencing class
 	// in that jar, "" when the jar references nothing.
 	Refs map[string]string
@@ -82,18 +84,11 @@ func (bc *BuildCommand) loadKotlinRefCache() *kotlinRefCache {
 	if path == "" {
 		return nil
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	binSHA, err := bc.fileHashCache().Hash(self)
-	if err != nil {
-		return nil
-	}
+	logicID := fmt.Sprintf("logic:%d", buildstate.PipelineLogicVersion)
 	c := &kotlinRefCache{path: path}
 	c.data = kotlinRefCacheData{
 		Version: kotlinRefCacheVersion,
-		BinSHA:  binSHA,
+		LogicID: logicID,
 		Refs:    make(map[string]string),
 	}
 	raw, err := os.ReadFile(path)
@@ -104,7 +99,7 @@ func (bc *BuildCommand) loadKotlinRefCache() *kotlinRefCache {
 	if gob.NewDecoder(bytes.NewReader(raw)).Decode(&stored) != nil {
 		return c
 	}
-	if stored.Version != kotlinRefCacheVersion || stored.BinSHA != binSHA {
+	if stored.Version != kotlinRefCacheVersion || stored.LogicID != logicID {
 		return c
 	}
 	if stored.Refs != nil {

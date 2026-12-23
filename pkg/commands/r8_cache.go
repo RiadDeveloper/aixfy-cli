@@ -57,8 +57,9 @@ import (
 // R8 jar, android.jar, every --classpath library jar in order,
 // the ASM strip tool (asm jar + StripDebug classes, or the
 // java-fallback marker), the ref-only jars the strip consults,
-// the aixfy binary itself (the strip/restore code lives in it),
-// and the JDK version string R8 runs on. Tool/library hashes come
+// the pipeline logic version (the strip/restore code is Go;
+// see buildstate.PipelineLogicVersion), and the JDK version
+// string R8 runs on. Tool/library hashes come
 // from the fingerprint cache (already hashed by the fingerprint
 // pass this build), so keying costs ~ms, not a ~90 MB re-hash.
 // If any part of the key cannot be computed, the build runs R8
@@ -200,7 +201,7 @@ func (bc *BuildCommand) computeR8CacheKey(mergedJarPath string, rulesBytes []byt
 	// The post-shrink strip tool: the ASM jar (both strip paths
 	// run on it) and the precompiled StripDebug classes when they
 	// exist — otherwise the embedded-source fallback, whose code
-	// lives in the aixfy binary (hashed below). A missing ASM jar
+	// lives in the aixfy binary (covered by the logic version). A missing ASM jar
 	// is an error, not a marker: runStripTool fails the build
 	// loudly without it, and an uncached run preserves that.
 	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.11.1.jar")
@@ -234,17 +235,11 @@ func (bc *BuildCommand) computeR8CacheKey(mergedJarPath string, rulesBytes []byt
 	}
 	line("refonly:%s", strings.Join(refSHAs, ","))
 
-	// The tool itself: the strip/restore code is Go in this
-	// binary, so a rebuilt aixfy must invalidate the cache.
-	self, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locating the aixfy binary for the R8 cache key: %w", err)
-	}
-	if sha, err := hashCached("aixfy binary", self); err != nil {
-		return "", err
-	} else {
-		line("bin:%s", sha)
-	}
+	// The pipeline logic itself: the strip/restore code is Go,
+	// keyed by logic version, not binary bytes, so an app
+	// update that does not touch output logic keeps the hit
+	// (see buildstate.PipelineLogicVersion).
+	line("logic:%d", buildstate.PipelineLogicVersion)
 
 	// The JDK R8 runs on, resolved by the caller.
 	line("jdk:%s", jdk)
@@ -260,7 +255,7 @@ func (bc *BuildCommand) computeR8CacheKey(mergedJarPath string, rulesBytes []byt
 // on Android does a missing class fail loudly, and there a
 // fallback-marker entry can never have been stored: the strip
 // fails before execR8 stores anything). The fallback's code lives
-// in the aixfy binary, which the key hashes separately, so the
+// in the aixfy binary, covered by the logic version, so the
 // marker is all the key needs. It never errors.
 func (bc *BuildCommand) r8CacheStripHashes(hc *buildstate.FileHashCache) ([]string, bool, error) {
 	classDir, err := bc.fs.ResolveFilePath("tools", "strip-debug")
@@ -313,6 +308,10 @@ func sha256File(path string) (string, error) {
 // hash to the recorded values. ANY failure is an error — the
 // caller treats it as a miss, never a build failure.
 func loadR8CacheEntry(dir, key string) (*r8CacheEntry, []byte, []byte, error) {
+	return loadShrinkCacheEntry(dir, key, r8CacheVersion, "R8")
+}
+
+func loadShrinkCacheEntry(dir, key, version, name string) (*r8CacheEntry, []byte, []byte, error) {
 	jarPath, mappingPath, metaPath := r8CacheFilePaths(dir, key)
 	rawMeta, err := os.ReadFile(metaPath)
 	if err != nil {
@@ -320,24 +319,24 @@ func loadR8CacheEntry(dir, key string) (*r8CacheEntry, []byte, []byte, error) {
 	}
 	var meta r8CacheEntry
 	if err := json.Unmarshal(rawMeta, &meta); err != nil {
-		return nil, nil, nil, fmt.Errorf("corrupt R8 cache metadata %s: %w", metaPath, err)
+		return nil, nil, nil, fmt.Errorf("corrupt %s cache metadata %s: %w", name, metaPath, err)
 	}
-	if meta.Version != r8CacheVersion {
-		return nil, nil, nil, fmt.Errorf("R8 cache entry %s is version %q, want %q", key, meta.Version, r8CacheVersion)
+	if meta.Version != version {
+		return nil, nil, nil, fmt.Errorf("%s cache entry %s is version %q, want %q", name, key, meta.Version, version)
 	}
 	jarBytes, err := os.ReadFile(jarPath)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if got := fmt.Sprintf("%x", sha256.Sum256(jarBytes)); got != meta.JarSHA256 {
-		return nil, nil, nil, fmt.Errorf("R8 cache jar %s hashes %s, metadata says %s", jarPath, got, meta.JarSHA256)
+		return nil, nil, nil, fmt.Errorf("%s cache jar %s hashes %s, metadata says %s", name, jarPath, got, meta.JarSHA256)
 	}
 	mappingBytes, err := os.ReadFile(mappingPath)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if got := fmt.Sprintf("%x", sha256.Sum256(mappingBytes)); got != meta.MappingSHA256 {
-		return nil, nil, nil, fmt.Errorf("R8 cache mapping %s hashes %s, metadata says %s", mappingPath, got, meta.MappingSHA256)
+		return nil, nil, nil, fmt.Errorf("%s cache mapping %s hashes %s, metadata says %s", name, mappingPath, got, meta.MappingSHA256)
 	}
 	return &meta, jarBytes, mappingBytes, nil
 }
@@ -372,11 +371,15 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 // crash between the three renames leaves a partial entry behind,
 // which loadR8CacheEntry rejects as a miss on the next build.
 func storeR8CacheEntry(dir, key string, jarBytes, mappingBytes []byte, meta *r8CacheEntry) error {
+	return storeShrinkCacheEntry(dir, key, r8CacheVersion, jarBytes, mappingBytes, meta)
+}
+
+func storeShrinkCacheEntry(dir, key, version string, jarBytes, mappingBytes []byte, meta *r8CacheEntry) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 	jarPath, mappingPath, metaPath := r8CacheFilePaths(dir, key)
-	meta.Version = r8CacheVersion
+	meta.Version = version
 	meta.JarSHA256 = fmt.Sprintf("%x", sha256.Sum256(jarBytes))
 	meta.MappingSHA256 = fmt.Sprintf("%x", sha256.Sum256(mappingBytes))
 	meta.CreatedUnix = time.Now().Unix()
@@ -465,33 +468,38 @@ func shortR8Key(key string) string {
 // diagnostic counts the end-of-build notes print, and reports
 // true. Any miss or failure reports false, never an error.
 func (bc *BuildCommand) tryR8CacheHit(key, artJarPath, mappingPath string) bool {
+	return bc.tryShrinkCacheHit("R8", r8CacheDir(bc.fs), r8CacheVersion, key, artJarPath, mappingPath)
+}
+
+// tryShrinkCacheHit is tryR8CacheHit for either shrinker: name
+// is the log label, dir/version the cache identity.
+func (bc *BuildCommand) tryShrinkCacheHit(name, dir, version, key, artJarPath, mappingPath string) bool {
 	if bc.forceRebuild {
 		return false // -f: rebuild from scratch, no cache reuse
 	}
-	dir := r8CacheDir(bc.fs)
 	if dir == "" {
 		return false
 	}
-	meta, jarBytes, mappingBytes, err := loadR8CacheEntry(dir, key)
+	meta, jarBytes, mappingBytes, err := loadShrinkCacheEntry(dir, key, version, name)
 	if err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("R8 cache miss (key %s): %v", shortR8Key(key), err))
+		bc.lgr.Dbg(fmt.Sprintf("%s cache miss (key %s): %v", name, shortR8Key(key), err))
 		return false
 	}
 	// Mapping first: if the jar install then fails, the merged
 	// jar is still intact for the R8 run that follows.
 	if err := writeFileAtomic(mappingPath, mappingBytes, 0644); err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("R8 cache hit for key %s but the mapping could not be installed (%v) — running R8", shortR8Key(key), err))
+		bc.lgr.Dbg(fmt.Sprintf("%s cache hit for key %s but the mapping could not be installed (%v) — running %s", name, shortR8Key(key), err, name))
 		return false
 	}
 	if err := writeFileAtomic(artJarPath, jarBytes, 0644); err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("R8 cache hit for key %s but the jar could not be installed (%v) — running R8", shortR8Key(key), err))
+		bc.lgr.Dbg(fmt.Sprintf("%s cache hit for key %s but the jar could not be installed (%v) — running %s", name, shortR8Key(key), err, name))
 		return false
 	}
 	bc.shrinkMapping = mappingPath
 	bc.r8UnmatchedRules = meta.R8UnmatchedRules
 	bc.r8MalformedInner = meta.R8MalformedInner
-	bc.lgr.Info("R8 cache reused — shrink inputs unchanged since the last build")
-	bc.lgr.Dbg(fmt.Sprintf("R8 cache key %s", shortR8Key(key)))
+	bc.lgr.Info(name + " cache reused — shrink inputs unchanged since the last build")
+	bc.lgr.Dbg(fmt.Sprintf("%s cache key %s", name, shortR8Key(key)))
 	return true
 }
 
@@ -499,25 +507,30 @@ func (bc *BuildCommand) tryR8CacheHit(key, artJarPath, mappingPath string) bool 
 // artJarPath bytes plus the mapping) under key. Best-effort: a
 // failure is logged at debug level and the build is unaffected.
 func (bc *BuildCommand) storeR8CacheResult(key, artJarPath, mappingPath string) {
-	dir := r8CacheDir(bc.fs)
+	bc.storeShrinkCacheResult("R8", r8CacheDir(bc.fs), r8CacheVersion, key, artJarPath, mappingPath)
+}
+
+// storeShrinkCacheResult is storeR8CacheResult for either
+// shrinker.
+func (bc *BuildCommand) storeShrinkCacheResult(name, dir, version, key, artJarPath, mappingPath string) {
 	if dir == "" {
 		return
 	}
 	jarBytes, err := os.ReadFile(artJarPath)
 	if err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("R8 cache store skipped: cannot read %s: %v", artJarPath, err))
+		bc.lgr.Dbg(fmt.Sprintf("%s cache store skipped: cannot read %s: %v", name, artJarPath, err))
 		return
 	}
 	mappingBytes, err := os.ReadFile(mappingPath)
 	if err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("R8 cache store skipped: cannot read %s: %v", mappingPath, err))
+		bc.lgr.Dbg(fmt.Sprintf("%s cache store skipped: cannot read %s: %v", name, mappingPath, err))
 		return
 	}
 	meta := &r8CacheEntry{
 		R8UnmatchedRules: bc.r8UnmatchedRules,
 		R8MalformedInner: bc.r8MalformedInner,
 	}
-	if err := storeR8CacheEntry(dir, key, jarBytes, mappingBytes, meta); err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("R8 cache store failed (%v) — the build is unaffected, the next build just re-runs R8", err))
+	if err := storeShrinkCacheEntry(dir, key, version, jarBytes, mappingBytes, meta); err != nil {
+		bc.lgr.Dbg(fmt.Sprintf("%s cache store failed (%v) — the build is unaffected, the next build just re-runs %s", name, err, name))
 	}
 }

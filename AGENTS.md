@@ -114,6 +114,24 @@ migration. Tests: `TestResolveLibPathNewLayout`,
 (`tmpDir/lib`), `TestInstallLibRoot` (cwd `lib/`), the
 aarrename fixture (`lib/appinventor/`).
 
+## Pipeline logic version, not binary hash (2026-12-23)
+
+The build fingerprint and every phase-output cache (R8,
+ProGuard, dex, strip, classpath trim, trim-refs, kotlin-ref)
+key on `buildstate.PipelineLogicVersion`, NOT the aixfy
+binary's hash. Binary-hash keying meant every replace release
+invalidated everything: an unchanged project's first build
+after an app update re-ran all phases and re-shrank
+byte-identical inputs (phone: compile cache reused, then
+Shrink "Still working (45s elapsed)"). Now that build is a
+fingerprint skip, or a phase-cache hit when the .aix is gone.
+**Bump PipelineLogicVersion whenever a Go change can alter
+build output or a cached phase result** (merge/relocation,
+keep rules, shrinker/dex flags, strip/restore, trim,
+packaging); when in doubt bump — it costs one full rebuild.
+ProGuard got its output cache the same round
+(`pkg/commands/proguard_cache.go`, R8-cache machinery shared).
+
 ## Gradle resolver in this sandbox (C5, audit 2026-11-23)
 
 In this sandbox, `aixfy sync` with the Gradle resolver only works for

@@ -24,7 +24,8 @@ import (
 // function of its inputs — the merged jar bytes, the ref-only
 // jars (they decide whether kotlin-reflect keeps the metadata),
 // the ASM jar + StripDebug classes (or the embedded-source
-// fallback in this binary), the aixfy binary and the JDK — so
+// fallback in this binary), the pipeline logic version and
+// the JDK — so
 // its output jar is cached in the shared per-install cache, the
 // same shape as the R8 output cache (r8_cache.go): keyed by a
 // SHA-256 of every input, verified on load, atomic per file,
@@ -118,7 +119,7 @@ func (bc *BuildCommand) computeStripCacheKey(jarPath, jdk string) (string, error
 
 	// The tool: ASM jar + StripDebug classes, or the
 	// embedded-source fallback marker (its code lives in the
-	// aixfy binary, hashed below). A missing ASM jar is an
+	// aixfy binary, covered by the logic version). A missing ASM jar is an
 	// error, not a marker: runStripTool fails the build loudly
 	// without it, and an uncached run preserves that.
 	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.11.1.jar")
@@ -140,15 +141,7 @@ func (bc *BuildCommand) computeStripCacheKey(jarPath, jdk string) (string, error
 		line("strip:%s", strings.Join(stripSHAs, ","))
 	}
 
-	self, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locating the aixfy binary for the strip cache key: %w", err)
-	}
-	if sha, err := hashCached("aixfy binary", self); err != nil {
-		return "", err
-	} else {
-		line("bin:%s", sha)
-	}
+	line("logic:%d", buildstate.PipelineLogicVersion)
 	line("jdk:%s", jdk)
 
 	return hex.EncodeToString(h.Sum(nil)), nil

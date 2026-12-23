@@ -72,8 +72,8 @@ import (
 // The key deliberately does NOT hash the aixfy binary: the
 // compiler/processor jar hashes already cover the tools that
 // produce the bytes, so entries survive an Aixfy release (the
-// R8/dex/strip caches hash the binary because their transform
-// code lives in it; here the Go side only orchestrates). The
+// R8/dex/strip caches key on buildstate.PipelineLogicVersion
+// for the same reason; here the Go side only orchestrates). The
 // trade-off is the pipeline-version constant below: a Go-side
 // change to how the compilers are invoked (new flags, a new
 // stage, a different output set) MUST bump it, or a stale entry

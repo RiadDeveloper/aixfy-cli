@@ -5775,6 +5775,22 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
+	// ProGuard output cache (proguard_cache.go): unchanged
+	// shrink inputs reuse the exact jar + mapping the last full
+	// run produced, like the R8 cache. A hit replays the Kotlin
+	// metadata-loss warning against the installed jar and the
+	// snapshot above, so it warns exactly like a full run.
+	pgCacheKey := ""
+	if key, kerr := bc.computeProguardCacheKey(artJarPath, rules, dictPath, pgJars, libraryJars, bc.r8CacheJDKString()); kerr != nil {
+		bc.lgr.Dbg(fmt.Sprintf("ProGuard cache disabled for this build (%v) — running ProGuard", kerr))
+	} else {
+		pgCacheKey = key
+		if bc.tryProguardCacheHit(pgCacheKey, artJarPath, mappingPath) {
+			bc.warnIfShrinkerLostKotlinMetadata(artJarPath, snap, "ProGuard")
+			return nil
+		}
+	}
+
 	var pgLines []string
 	pr := &utils.ProcessRunner{LogCallback: func(line string) {
 		pgLines = append(pgLines, line)
@@ -5827,6 +5843,9 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 	bc.warnIfShrinkerLostKotlinMetadata(artJarPath, snap, "ProGuard")
+	if pgCacheKey != "" {
+		bc.storeProguardCacheResult(pgCacheKey, artJarPath, mappingPath)
+	}
 	return nil
 }
 

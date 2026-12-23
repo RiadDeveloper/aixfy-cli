@@ -26,6 +26,30 @@ import (
 	"time"
 )
 
+// PipelineLogicVersion identifies the Go build-pipeline logic
+// itself: everything that can change build output but is not
+// already hashed as an input file (sources, config, dependency
+// and tool jars are all hashed individually). The fingerprint
+// and every phase-output cache (R8, ProGuard, dex, strip, trim)
+// key on this number instead of the aixfy binary's hash.
+//
+// Why not the binary hash (2026-12-23 phone report): every
+// replace release changes the binary bytes, so an unchanged
+// project's first build after an app update missed the
+// fingerprint AND every phase cache and re-ran the whole
+// pipeline — compile cache reused, then Shrink sat at
+// "Still working (45s elapsed)" re-shrinking byte-identical
+// inputs. A logic version survives updates that do not touch
+// output logic, so that build is a skip / cache hit again.
+//
+// BUMP THIS whenever a Go change can alter build output or a
+// cached phase result: merge/relocation, keep-rule generation,
+// shrinker/dex flag construction, strip/restore passes,
+// classpath trim, packaging. Forgetting the bump serves the
+// previous logic's cached output for unchanged inputs; when in
+// doubt, bump — it costs one full rebuild per project.
+const PipelineLogicVersion = 1
+
 // LastBuild records the inputs of the last successful build. It lives in
 // .AIXFY/build/last-build.json and powers two round-6 features:
 //
@@ -1485,15 +1509,10 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 			cfg.Relocate, cfg.JavaHome, cfg.Resolver, cfg.AutoVersion)
 	}
 
-	// The tool itself: a new aixfy binary means a new build pipeline.
-	// Hashed through the fingerprint cache like every other tool
-	// file: the binary is 20 MB and never changes between builds
-	// of the same install.
-	if exe, err := os.Executable(); err == nil {
-		if _, sha, err := fc.hashFile(exe); err == nil {
-			fmt.Fprintf(h, "aixfy:%s\n", sha)
-		}
-	}
+	// The pipeline logic itself (see PipelineLogicVersion): a
+	// logic change means a new build pipeline, but a mere binary
+	// rebuild/update must not invalidate an unchanged project.
+	fmt.Fprintf(h, "pipeline:%d\n", PipelineLogicVersion)
 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/gob"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,7 +38,8 @@ import (
 // Storage is one gob file in the shared cache: gob decodes the
 // few-thousand-entry maps several times faster than the JSON
 // the other caches use, and this file is parsed on every R8
-// edit build. The header carries the aixfy binary's hash, so a
+// edit build. The header carries the pipeline logic version,
+// so a
 // scan-logic change orphans the file instead of serving refs
 // extracted by older logic. Any failure — missing, corrupt,
 // unwritable — is a miss, never a build failure. Over the
@@ -49,7 +51,7 @@ const maxTrimRefsCacheEntries = 40000
 
 type trimRefsCacheData struct {
 	Version int
-	BinSHA  string
+	LogicID string
 	Refs    map[string][]string
 	Supers  map[string][]string
 }
@@ -67,27 +69,19 @@ func trimRefsCacheFile(fs *services.FileService) string {
 	return filepath.Join(buildstate.SharedCacheDir(fs), "trim-refs-cache.gob")
 }
 
-// loadTrimRefsCache reads the cache for this binary. A nil
-// return disables caching for the build (no file service, or
-// the binary cannot be hashed — the scan then runs exactly as
-// before, uncached).
+// loadTrimRefsCache reads the cache for this logic version.
+// A nil return disables caching for the build (no file
+// service — the scan then runs exactly as before, uncached).
 func (bc *BuildCommand) loadTrimRefsCache() *trimRefsCache {
 	path := trimRefsCacheFile(bc.fs)
 	if path == "" {
 		return nil
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	binSHA, err := bc.fileHashCache().Hash(self)
-	if err != nil {
-		return nil
-	}
+	logicID := fmt.Sprintf("logic:%d", buildstate.PipelineLogicVersion)
 	c := &trimRefsCache{path: path}
 	c.data = trimRefsCacheData{
 		Version: trimRefsCacheVersion,
-		BinSHA:  binSHA,
+		LogicID: logicID,
 		Refs:    make(map[string][]string),
 		Supers:  make(map[string][]string),
 	}
@@ -99,7 +93,7 @@ func (bc *BuildCommand) loadTrimRefsCache() *trimRefsCache {
 	if gob.NewDecoder(bytes.NewReader(raw)).Decode(&stored) != nil {
 		return c
 	}
-	if stored.Version != trimRefsCacheVersion || stored.BinSHA != binSHA {
+	if stored.Version != trimRefsCacheVersion || stored.LogicID != logicID {
 		return c
 	}
 	if stored.Refs != nil {

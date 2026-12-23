@@ -53,8 +53,8 @@ import (
 // warm daemon runs D8 in-process through it; the cold spawn
 // runs the same D8 jar's main class — both paths are proven
 // byte-identical, and hashing the daemon jar means a daemon
-// change still misses), the aixfy binary itself (the flag
-// construction lives in it — the R8/strip convention), and
+// change still misses), the pipeline logic version (the flag
+// construction is Go — see buildstate.PipelineLogicVersion), and
 // the JDK version string D8 runs on. Tool/library hashes come
 // from the fingerprint cache, so keying costs ~ms plus one
 // hash of the program jar.
@@ -114,8 +114,8 @@ func (bc *BuildCommand) computeDexCacheKey(artJarPath string, minSDK int, d8Jar,
 	line(dexCacheVersion)
 
 	// The exact D8 flags execD8 passes, spelled out so a flag
-	// change in a future binary misses even before the binary
-	// hash below is considered: --release (no debug info),
+	// change in a future binary misses even before the logic
+	// version below is considered: --release (no debug info),
 	// desugaring left on (no --no-desugaring, no
 	// --desugared-lib — see the execD8 comment), and the fixed
 	// classes.jar output name.
@@ -171,18 +171,10 @@ func (bc *BuildCommand) computeDexCacheKey(artJarPath string, minSDK int, d8Jar,
 		line("daemon-tools:%s", sha)
 	}
 
-	// The tool itself: the D8 flag construction is Go in this
-	// binary, so a rebuilt aixfy must invalidate the cache
-	// (the R8/strip convention).
-	self, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locating the aixfy binary for the dex cache key: %w", err)
-	}
-	if sha, err := hashCached("aixfy binary", self); err != nil {
-		return "", err
-	} else {
-		line("bin:%s", sha)
-	}
+	// The pipeline logic itself: the D8 flag construction is Go,
+	// keyed by logic version, not binary bytes, so an app
+	// update that does not touch output logic keeps the hit.
+	line("logic:%d", buildstate.PipelineLogicVersion)
 	line("jdk:%s", jdk)
 
 	return hex.EncodeToString(h.Sum(nil)), nil
