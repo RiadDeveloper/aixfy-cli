@@ -3605,7 +3605,7 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 	if onlyBundledRoots(compileCoords, providedCoords) {
 		dc.lgr.Info("Bundled runtime libraries resolve from the install tree — no download, no Gradle.")
 		if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, true); err != nil {
-			return fmt.Errorf("Failed to sync the bundled runtime libraries offline: %v — the Aixfy install is incomplete (compilers/xtend-runtime or compilers/kotlin-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
+			return fmt.Errorf("Failed to sync the bundled runtime libraries offline: %v — the Aixfy install is incomplete (compilers/xtend-runtime, compilers/kotlin-runtime or compilers/common-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
 		}
 		return nil
 	}
@@ -3618,7 +3618,7 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 	// loudly before any resolver runs.
 	if bundled := bundledRootsAmong(compileCoords, providedCoords); len(bundled) > 0 {
 		if err := dc.verifyBundledClosure(bundled); err != nil {
-			return fmt.Errorf("the bundled runtime closure is incomplete: %v — the Aixfy install is incomplete (compilers/xtend-runtime or compilers/kotlin-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
+			return fmt.Errorf("the bundled runtime closure is incomplete: %v — the Aixfy install is incomplete (compilers/xtend-runtime, compilers/kotlin-runtime or compilers/common-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
 		}
 	}
 	if cfg.Resolver == "gradle" {
@@ -3659,6 +3659,15 @@ func bundledRootCoords() map[string]bool {
 		services.XbaseLibCoord: true,
 		"org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion: true,
 		"org.jetbrains:annotations:13.0":                               true,
+		// Common libraries (compilers/common-runtime, 2026-12-23):
+		// the versions the create templates and most extensions
+		// declare. Bundling their whole closure means a fresh
+		// Kotlin/Xtend/Java project using them never launches
+		// Gradle and never downloads — everything was set up once
+		// at install. Any other version is a real dependency and
+		// keeps the configured resolver.
+		"com.squareup.okhttp3:okhttp:4.12.0": true,
+		"com.google.code.gson:gson:2.10.1":   true,
 	}
 }
 
@@ -3709,7 +3718,7 @@ func bundledRootsAmong(compileCoords, providedCoords []string) []string {
 // duplicated.
 func (dc *DepsCommand) addBundledRepositories(res *resolver.ArtifactResolver) {
 	res.SetBundledRepository("")
-	for _, name := range []string{"xtend-runtime", "kotlin-runtime"} {
+	for _, name := range []string{"xtend-runtime", "kotlin-runtime", "common-runtime"} {
 		if bundledDir, ok := dc.fs.ResolveLibPath("compilers", name); ok {
 			res.AddBundledRepository(bundledDir)
 		}
@@ -4431,7 +4440,7 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	}
 
 	var bundledDirs []string
-	for _, name := range []string{"xtend-runtime", "kotlin-runtime"} {
+	for _, name := range []string{"xtend-runtime", "kotlin-runtime", "common-runtime"} {
 		if bundledDir, ok := dc.fs.ResolveLibPath("compilers", name); ok {
 			bundledDirs = append(bundledDirs, bundledDir)
 		}

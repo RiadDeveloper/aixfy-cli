@@ -24,6 +24,18 @@ installed tree exactly:
   compiler jars themselves are still NOT in the repo; a
   runtime-only lib dir must never count as a compiler, see
   `kotlinLibDirHasCompiler` in `pkg/services/lib_service.go`).
+- `compilers/common-runtime/` (2026-12-23) — same read-only
+  Maven-layout bundled closure for the common libraries most
+  projects declare: okhttp 4.12.0 (+ okio 3.6.0, kotlin-stdlib
+  jdk7/jdk8/common at BOTH 1.8.21 and 1.9.10 — the resolver
+  walks every POM version before dedup, so a missing superseded
+  POM breaks the offline walk) and gson 2.10.1 (+ gson-parent
+  POM). Roots in `bundledRootCoords` (`pkg/commands/deps.go`);
+  a project whose roots are only bundled coordinates (e.g.
+  kotlin-stdlib + okhttp, the phone report that prompted this)
+  syncs offline with no Gradle launch and no download. Any
+  other version keeps the configured resolver. Ships
+  automatically: packaging copies the whole `compilers/` tree.
 - `compilers/xtend-runtime/` + `compilers/kotlin-runtime/` —
   read-only Maven-layout bundled closures (Xtend runtime pair
   + transitives; kotlin-stdlib at the bundled version +

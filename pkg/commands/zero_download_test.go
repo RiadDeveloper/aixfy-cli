@@ -41,11 +41,23 @@ func TestOnlyBundledRoots(t *testing.T) {
 	if onlyBundledRoots(nil, nil) {
 		t.Fatal("no roots is the empty-project path, not the bundled path")
 	}
-	if onlyBundledRoots(append(append([]string(nil), pair...), "com.google.code.gson:gson:2.10.1"), nil) {
+	if onlyBundledRoots(append(append([]string(nil), pair...), "com.squareup.retrofit2:retrofit:2.11.0"), nil) {
 		t.Fatal("a real user dependency must keep the configured resolver")
 	}
-	if onlyBundledRoots(pair, []string{"com.google.code.gson:gson:2.10.1"}) {
+	if onlyBundledRoots(pair, []string{"com.squareup.retrofit2:retrofit:2.11.0"}) {
 		t.Fatal("a provided user dependency must keep the configured resolver")
+	}
+	// Common libraries bundled in compilers/common-runtime
+	// (2026-12-23): the exact versions most projects declare
+	// resolve offline; any other version is a real dependency.
+	if !onlyBundledRoots([]string{stdlib, "com.squareup.okhttp3:okhttp:4.12.0"}, nil) {
+		t.Fatal("stdlib + bundled okhttp must count as bundled-only roots")
+	}
+	if !onlyBundledRoots([]string{"com.google.code.gson:gson:2.10.1"}, nil) {
+		t.Fatal("bundled gson must count as a bundled-only root")
+	}
+	if onlyBundledRoots([]string{"com.squareup.okhttp3:okhttp:4.11.0"}, nil) {
+		t.Fatal("another okhttp version is a real dependency, not the bundled one")
 	}
 	if onlyBundledRoots([]string{"org.eclipse.xtend:org.eclipse.xtend.lib:2.37.0"}, nil) {
 		t.Fatal("another Xtend version is not the bundled pair")
@@ -401,6 +413,71 @@ func TestFreshTreeCreateBuildZeroDownload(t *testing.T) {
 				}
 				return nil
 			})
+		})
+	}
+}
+
+// A fresh project declaring the bundled common libraries
+// (kotlin-stdlib + okhttp, or gson alone, or okhttp alone in a
+// Java project) syncs offline from compilers/common-runtime:
+// no Gradle spawn, no download (phone report 2026-12-23: the
+// embedded Gradle launch wasted a long wait on exactly this
+// root set).
+func TestSyncBundledCommonLibrariesOfflineNoGradle(t *testing.T) {
+	stdlib := "org.jetbrains.kotlin:kotlin-stdlib:" + utils.DefaultKtVersion
+	for _, tc := range []struct {
+		name  string
+		roots []string
+	}{
+		{"stdlib+okhttp", []string{stdlib, "com.squareup.okhttp3:okhttp:4.12.0"}},
+		{"okhttp alone", []string{"com.squareup.okhttp3:okhttp:4.12.0"}},
+		{"gson alone", []string{"com.google.code.gson:gson:2.10.1"}},
+		{"xtend pair+okhttp+gson", append(services.XtendRuntimeLibCoords(),
+			"com.squareup.okhttp3:okhttp:4.12.0", "com.google.code.gson:gson:2.10.1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			home := t.TempDir()
+			root := ideRepoRoot(t)
+			symlinkRepoToolTree(t, root, dir)
+			t.Setenv("HOME", home)
+			t.Setenv("AIXFY_HOME", dir)
+			deadProxyEnv(t)
+			if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: CommonLibs\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fs, err := services.NewFileService(dir, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lib, err := services.NewLibService(fs, services.NewLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dc := NewDepsCommand(fs, services.NewLogger(), lib)
+			cfg := config.NewDefaultConfig()
+			cfg.Resolver = "gradle" // the default: must not spawn Gradle
+			if err := dc.syncProjectDeps(cfg, nil, tc.roots, false, false); err != nil {
+				t.Fatalf("bundled common-libraries sync (offline, dead proxy): %v", err)
+			}
+			if len(lib.ExtensionDepsBox.Keys()) == 0 {
+				t.Fatal("bundled common-libraries sync resolved nothing")
+			}
+			for _, k := range lib.ExtensionDepsBox.Keys() {
+				art, err := lib.ExtensionDepsBox.Get(k)
+				if err != nil || art == nil {
+					t.Fatalf("box entry %s: art=%v err=%v", k, art, err)
+				}
+				p := filepath.ToSlash(art.ArtifactFile)
+				if !strings.Contains(p, "compilers/common-runtime/") &&
+					!strings.Contains(p, "compilers/kotlin-runtime/") &&
+					!strings.Contains(p, "compilers/xtend-runtime/") {
+					t.Errorf("artifact %s resolved outside the bundled trees: %s", k, art.ArtifactFile)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(home, ".aixfy-gradle")); !os.IsNotExist(err) {
+				t.Fatal("bundled common-libraries sync extracted the Gradle distribution (~/.aixfy-gradle exists)")
+			}
 		})
 	}
 }

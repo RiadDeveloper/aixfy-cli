@@ -164,6 +164,7 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 	// nothing there and the resolver behaves as before.
 	ar.AddBundledRepository(bundledRuntimeDir(local.RepositoryPath, "xtend-runtime"))
 	ar.AddBundledRepository(bundledRuntimeDir(local.RepositoryPath, "kotlin-runtime"))
+	ar.AddBundledRepository(bundledRuntimeDir(local.RepositoryPath, "common-runtime"))
 	// Forward each remote repo's fetch progress into the resolver's
 	// own progress hook: the repo reports by path, the resolver
 	// translates the path to the downloading artifact's coordinate
@@ -454,7 +455,7 @@ func (ar *ArtifactResolver) IsBundledArtifact(art Artifact) bool {
 // written to the real store.
 func (ar *ArtifactResolver) VerifyBundledClosure(coords []string) error {
 	if len(ar.bundledRepos) == 0 {
-		return fmt.Errorf("no bundled repository (compilers/xtend-runtime, compilers/kotlin-runtime) was found in the install tree")
+		return fmt.Errorf("no bundled repository (compilers/xtend-runtime, compilers/kotlin-runtime, compilers/common-runtime) was found in the install tree")
 	}
 	empty, err := os.MkdirTemp("", "aixfy-bundled-verify-")
 	if err != nil {
@@ -478,7 +479,7 @@ func (ar *ArtifactResolver) VerifyBundledClosure(coords []string) error {
 				continue
 			}
 			if !probe.IsBundledArtifact(art) {
-				return fmt.Errorf("bundled artifact %s is missing from the bundled runtime trees (compilers/xtend-runtime, compilers/kotlin-runtime)", art.Coordinate)
+				return fmt.Errorf("bundled artifact %s is missing from the bundled runtime trees (compilers/xtend-runtime, compilers/kotlin-runtime, compilers/common-runtime)", art.Coordinate)
 			}
 		}
 	}
