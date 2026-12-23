@@ -314,7 +314,22 @@ func (bc *BuildCommand) tryDexCacheHit(key, outputPath string) bool {
 	if dir == "" {
 		return false
 	}
-	meta, jarBytes, err := loadDexCacheEntry(dir, key)
+	var meta *dexCacheEntry
+	var jarBytes []byte
+	var err error
+	dirs := phaseCacheDirs(bc.fs, dir)
+	for _, d := range dirs {
+		meta, jarBytes, err = loadDexCacheEntry(d, key)
+		if err == nil {
+			for _, other := range dirs {
+				if other != d {
+					m := *meta
+					_ = storeDexCacheEntry(other, key, jarBytes, &m)
+				}
+			}
+			break
+		}
+	}
 	if err != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Dex cache miss (key %s): %v", shortR8Key(key), err))
 		return false
@@ -349,8 +364,10 @@ func (bc *BuildCommand) storeDexCacheResult(key, outputPath string, lines []stri
 		bc.lgr.Dbg(fmt.Sprintf("Dex cache store skipped: %s holds no classes.dex", outputPath))
 		return
 	}
-	meta := &dexCacheEntry{LogLines: lines}
-	if err := storeDexCacheEntry(dir, key, jarBytes, meta); err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("Dex cache store failed (%v) — the build is unaffected, the next build just re-runs D8", err))
+	for _, d := range phaseCacheDirs(bc.fs, dir) {
+		meta := &dexCacheEntry{LogLines: lines}
+		if err := storeDexCacheEntry(d, key, jarBytes, meta); err != nil {
+			bc.lgr.Dbg(fmt.Sprintf("Dex cache store failed (%v) — the build is unaffected, the next build just re-runs D8", err))
+		}
 	}
 }

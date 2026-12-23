@@ -111,6 +111,24 @@ func r8CacheDir(fs *services.FileService) string {
 	return filepath.Join(buildstate.SharedCacheDir(fs), "r8-cache")
 }
 
+// phaseCacheDirs returns where a phase-output cache entry may
+// live: the shared per-install cache first, then a project-local
+// mirror under .AIXFY/cache/. The shared cache is app-private
+// storage on Android — an uninstall/reinstall (how a replace
+// release often gets installed) wipes it together with the
+// dependency store, so an unchanged project's first build after
+// reinstall re-ran Shrink/Dex/compile in full (phone 2026-12-23:
+// Shrink 53.46s on byte-identical inputs). The project lives in
+// shared storage and survives, so entries are stored in both
+// places and looked up in both; keys are content hashes, so a
+// mirror hit is exactly as sound as a shared hit.
+func phaseCacheDirs(fs *services.FileService, sharedDir string) []string {
+	if sharedDir == "" || fs == nil {
+		return nil
+	}
+	return []string{sharedDir, filepath.Join(fs.DotAIXFYDir(), "cache", filepath.Base(sharedDir))}
+}
+
 // r8CacheFilePaths names the three files of one entry.
 func r8CacheFilePaths(dir, key string) (jar, mapping, meta string) {
 	return filepath.Join(dir, key+".jar"),
@@ -480,7 +498,25 @@ func (bc *BuildCommand) tryShrinkCacheHit(name, dir, version, key, artJarPath, m
 	if dir == "" {
 		return false
 	}
-	meta, jarBytes, mappingBytes, err := loadShrinkCacheEntry(dir, key, version, name)
+	var meta *r8CacheEntry
+	var jarBytes, mappingBytes []byte
+	var err error
+	dirs := phaseCacheDirs(bc.fs, dir)
+	for _, d := range dirs {
+		meta, jarBytes, mappingBytes, err = loadShrinkCacheEntry(d, key, version, name)
+		if err == nil {
+			// Backfill the other copy: a shared-cache hit must
+			// also land in the project mirror, or a reinstall
+			// that wipes the shared cache loses it anyway.
+			for _, other := range dirs {
+				if other != d {
+					m := *meta
+					_ = storeShrinkCacheEntry(other, key, version, jarBytes, mappingBytes, &m)
+				}
+			}
+			break
+		}
+	}
 	if err != nil {
 		bc.lgr.Dbg(fmt.Sprintf("%s cache miss (key %s): %v", name, shortR8Key(key), err))
 		return false
@@ -526,11 +562,13 @@ func (bc *BuildCommand) storeShrinkCacheResult(name, dir, version, key, artJarPa
 		bc.lgr.Dbg(fmt.Sprintf("%s cache store skipped: cannot read %s: %v", name, mappingPath, err))
 		return
 	}
-	meta := &r8CacheEntry{
-		R8UnmatchedRules: bc.r8UnmatchedRules,
-		R8MalformedInner: bc.r8MalformedInner,
-	}
-	if err := storeShrinkCacheEntry(dir, key, version, jarBytes, mappingBytes, meta); err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("%s cache store failed (%v) — the build is unaffected, the next build just re-runs %s", name, err, name))
+	for _, d := range phaseCacheDirs(bc.fs, dir) {
+		meta := &r8CacheEntry{
+			R8UnmatchedRules: bc.r8UnmatchedRules,
+			R8MalformedInner: bc.r8MalformedInner,
+		}
+		if err := storeShrinkCacheEntry(d, key, version, jarBytes, mappingBytes, meta); err != nil {
+			bc.lgr.Dbg(fmt.Sprintf("%s cache store failed (%v) — the build is unaffected, the next build just re-runs %s", name, err, name))
+		}
 	}
 }

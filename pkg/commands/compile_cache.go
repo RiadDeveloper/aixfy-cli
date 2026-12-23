@@ -846,7 +846,24 @@ func (bc *BuildCommand) tryCompileCacheHit(key string) bool {
 		return false
 	}
 	t0 := time.Now()
-	meta, zipBytes, err := loadCompileCacheEntry(dir, key)
+	var meta *compileCacheEntry
+	var zipBytes []byte
+	var err error
+	hitDir := dir
+	dirs := phaseCacheDirs(bc.fs, dir)
+	for _, d := range dirs {
+		meta, zipBytes, err = loadCompileCacheEntry(d, key)
+		if err == nil {
+			hitDir = d
+			for _, other := range dirs {
+				if other != d {
+					m := *meta
+					_ = storeCompileCacheEntry(other, key, zipBytes, &m)
+				}
+			}
+			break
+		}
+	}
 	if err != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Compile cache miss (key %s): %v", shortR8Key(key), err))
 		return false
@@ -855,7 +872,7 @@ func (bc *BuildCommand) tryCompileCacheHit(key string) bool {
 		bc.lgr.Dbg(fmt.Sprintf("Compile cache hit for key %s but the bundle could not be restored (%v) — compiling", shortR8Key(key), err))
 		return false
 	}
-	touchCompileCacheEntry(dir, key, meta)
+	touchCompileCacheEntry(hitDir, key, meta)
 	for _, line := range meta.LogLines {
 		bc.logLine(line)
 	}
@@ -887,9 +904,11 @@ func (bc *BuildCommand) storeCompileCacheResult(key string, logLines []string) {
 		bc.lgr.Dbg(fmt.Sprintf("Compile cache store skipped: cannot pack the compile outputs: %v", err))
 		return
 	}
-	meta := &compileCacheEntry{LogLines: logLines}
-	if err := storeCompileCacheEntry(dir, key, zipBytes, meta); err != nil {
-		bc.lgr.Dbg(fmt.Sprintf("Compile cache store failed (%v) — the build is unaffected, the next build just recompiles", err))
+	for _, d := range phaseCacheDirs(bc.fs, dir) {
+		meta := &compileCacheEntry{LogLines: logLines}
+		if err := storeCompileCacheEntry(d, key, zipBytes, meta); err != nil {
+			bc.lgr.Dbg(fmt.Sprintf("Compile cache store failed (%v) — the build is unaffected, the next build just recompiles", err))
+		}
 	}
 }
 
@@ -978,12 +997,15 @@ func (bc *BuildCommand) compileCacheHitPredicted(cfg *config.Config, classpath [
 	if dir == "" {
 		return false
 	}
-	zipPath, metaPath := compileCacheFilePaths(dir, key)
-	if _, err := os.Stat(metaPath); err != nil {
-		return false
+	for _, d := range phaseCacheDirs(bc.fs, dir) {
+		zipPath, metaPath := compileCacheFilePaths(d, key)
+		if _, err := os.Stat(metaPath); err != nil {
+			continue
+		}
+		if _, err := os.Stat(zipPath); err != nil {
+			continue
+		}
+		return true
 	}
-	if _, err := os.Stat(zipPath); err != nil {
-		return false
-	}
-	return true
+	return false
 }

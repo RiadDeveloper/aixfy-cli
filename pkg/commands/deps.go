@@ -3630,6 +3630,13 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 	if !force && dc.applyResolutionSnapshot(cfg, providedCoords, compileCoords, noSources) {
 		return nil
 	}
+	// Project-local snapshot restore: the shared snapshot and the
+	// store were wiped (app reinstall) but this project already
+	// knows its exact resolution — download the missing artifact
+	// files directly instead of launching Gradle to re-derive it.
+	if !force && dc.restoreProjectResolution(cfg, providedCoords, compileCoords, noSources) {
+		return nil
+	}
 	if cfg.Resolver == "gradle" {
 		if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, providedCoords, compileCoords, noSources, force); err != nil {
 			// The jar-unavailable Maven fallback is a desktop

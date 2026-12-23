@@ -443,7 +443,22 @@ func loadTrimCacheEntry(fs *services.FileService, key string, libraryJars []stri
 	if dir == "" {
 		return nil, 0, false
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, key+".json"))
+	var raw []byte
+	var err error
+	dirs := phaseCacheDirs(fs, dir)
+	for _, d := range dirs {
+		raw, err = os.ReadFile(filepath.Join(d, key+".json"))
+		if err == nil {
+			for _, other := range dirs {
+				if other != d {
+					if os.MkdirAll(other, 0755) == nil {
+						_ = writeFileAtomic(filepath.Join(other, key+".json"), raw, 0644)
+					}
+				}
+			}
+			break
+		}
+	}
 	if err != nil {
 		return nil, 0, false
 	}
@@ -483,13 +498,15 @@ func storeTrimCacheEntry(fs *services.FileService, key string, kept []string, re
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return
+	for _, d := range phaseCacheDirs(fs, dir) {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			continue
+		}
+		if err := writeFileAtomic(filepath.Join(d, key+".json"), data, 0644); err != nil {
+			continue
+		}
+		pruneTrimCache(d)
 	}
-	if err := writeFileAtomic(filepath.Join(dir, key+".json"), data, 0644); err != nil {
-		return
-	}
-	pruneTrimCache(dir)
 }
 
 func pruneTrimCache(dir string) {

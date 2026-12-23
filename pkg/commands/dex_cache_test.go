@@ -181,7 +181,7 @@ func TestDexCacheCorruptEntryIsMiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	bc.storeDexCacheResult(key, output, nil)
-	jarPath, metaPath := dexCacheFilePaths(dexCacheDir(bc.fs), key)
+	_ = dexCacheDir(bc.fs) // entries live in shared + project mirror (phaseCacheDirs)
 
 	assertMiss := func(what string) {
 		t.Helper()
@@ -202,22 +202,31 @@ func TestDexCacheCorruptEntryIsMiss(t *testing.T) {
 	}
 
 	// Tampered jar bytes (hash mismatch).
-	if err := os.WriteFile(jarPath, fakeDexJar(t, "tampered dex bytes"), 0644); err != nil {
-		t.Fatal(err)
+	for _, d := range phaseCacheDirs(bc.fs, dexCacheDir(bc.fs)) {
+		jarPath, _ := dexCacheFilePaths(d, key)
+		if err := os.WriteFile(jarPath, fakeDexJar(t, "tampered dex bytes"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertMiss("tampered jar")
 
 	// Corrupt metadata.
 	bc.storeDexCacheResult(key, output, nil)
-	if err := os.WriteFile(metaPath, []byte("{not json"), 0644); err != nil {
-		t.Fatal(err)
+	for _, d := range phaseCacheDirs(bc.fs, dexCacheDir(bc.fs)) {
+		_, metaPath := dexCacheFilePaths(d, key)
+		if err := os.WriteFile(metaPath, []byte("{not json"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertMiss("corrupt metadata")
 
 	// Missing jar (partial entry).
 	bc.storeDexCacheResult(key, output, nil)
-	if err := os.Remove(jarPath); err != nil {
-		t.Fatal(err)
+	for _, d := range phaseCacheDirs(bc.fs, dexCacheDir(bc.fs)) {
+		jarPath, _ := dexCacheFilePaths(d, key)
+		if err := os.Remove(jarPath); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertMiss("missing jar")
 
@@ -225,8 +234,10 @@ func TestDexCacheCorruptEntryIsMiss(t *testing.T) {
 	// (stored directly, bypassing storeDexCacheResult's sanity
 	// gate) is still a miss on load.
 	insane := []byte("not a zip at all")
-	if err := storeDexCacheEntry(dexCacheDir(bc.fs), key, insane, &dexCacheEntry{}); err != nil {
-		t.Fatal(err)
+	for _, d := range phaseCacheDirs(bc.fs, dexCacheDir(bc.fs)) {
+		if err := storeDexCacheEntry(d, key, insane, &dexCacheEntry{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertMiss("insane jar")
 }

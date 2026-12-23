@@ -216,17 +216,24 @@ func TestCompileCacheCorruptEntryIsMiss(t *testing.T) {
 	write(filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json"), "[]")
 	bc.storeCompileCacheResult(key, nil)
 
-	zipPath, metaPath := compileCacheFilePaths(compileCacheDir(bc.fs), key)
-	if err := os.WriteFile(zipPath, []byte("tampered"), 0644); err != nil {
-		t.Fatal(err)
+	// Entries live in the shared cache AND the project mirror
+	// (phaseCacheDirs): tamper every copy.
+	for _, d := range phaseCacheDirs(bc.fs, compileCacheDir(bc.fs)) {
+		zipPath, _ := compileCacheFilePaths(d, key)
+		if err := os.WriteFile(zipPath, []byte("tampered"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if bc.tryCompileCacheHit(key) {
 		t.Fatal("tampered zip reported as hit")
 	}
 	// Restore the zip, corrupt the metadata instead.
 	bc.storeCompileCacheResult(key, nil)
-	if err := os.WriteFile(metaPath, []byte("{not json"), 0644); err != nil {
-		t.Fatal(err)
+	for _, d := range phaseCacheDirs(bc.fs, compileCacheDir(bc.fs)) {
+		_, metaPath := compileCacheFilePaths(d, key)
+		if err := os.WriteFile(metaPath, []byte("{not json"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if bc.tryCompileCacheHit(key) {
 		t.Fatal("corrupt metadata reported as hit")

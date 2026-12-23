@@ -132,6 +132,33 @@ packaging); when in doubt bump — it costs one full rebuild.
 ProGuard got its output cache the same round
 (`pkg/commands/proguard_cache.go`, R8-cache machinery shared).
 
+## Reinstall survival: project-local mirrors (2026-12-23 evening)
+
+The dependency store, resolution snapshots, embedded Gradle
+home and every phase cache live in app-private storage on
+Android. Update-over preserves them; uninstall/reinstall (how
+a replace release often gets installed) wipes them all, while
+the project in shared storage keeps `.AIXFY/`. Phone proof:
+AdMob first build after reinstall re-ran embedded Gradle
+(distribution re-extract + 116 files re-downloaded) and Shrink
+53.46s on byte-identical inputs. Fixes, do not regress:
+- Project-local resolution snapshot
+  (`.AIXFY/resolution-snapshot.json`, recorded on every
+  successful sync; seeded from box + last_sync match for
+  projects synced before it existed). A sync whose shared
+  snapshot misses restores the exact recorded artifact set by
+  direct parallel download — no Gradle launch, no distribution
+  prepare, no metadata re-walk (`restoreProjectResolution`).
+- Phase caches (R8, ProGuard, dex, compile, classpath trim)
+  store + look up in BOTH the shared cache and a project
+  mirror `.AIXFY/cache/<name>` (`phaseCacheDirs`). Keys are
+  content hashes, so a mirror hit is as sound as a shared hit.
+- Legacy binary-keyed cache entries carry no input record in
+  their metadata, so they cannot be migrated/matched — that
+  one transition rerun was unavoidable; logic-version keys +
+  project mirrors make every later update/reinstall a
+  fingerprint skip or cache hit for an unchanged project.
+
 ## Gradle resolver in this sandbox (C5, audit 2026-11-23)
 
 In this sandbox, `aixfy sync` with the Gradle resolver only works for
