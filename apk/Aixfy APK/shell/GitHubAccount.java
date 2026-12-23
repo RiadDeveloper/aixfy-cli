@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
-import android.util.Base64;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -64,8 +63,8 @@ public final class GitHubAccount {
                     .putString(KEY_USER, user)
                     .putString(KEY_NAME, name)
                     .putString(KEY_EMAIL, email)
-                    .putString(KEY_TOKEN, Base64.encodeToString(enc, Base64.NO_WRAP))
-                    .putString(KEY_IV, Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
+                    .putString(KEY_TOKEN, android.util.Base64.encodeToString(enc, android.util.Base64.NO_WRAP))
+                    .putString(KEY_IV, android.util.Base64.encodeToString(cipher.getIV(), android.util.Base64.NO_WRAP))
                     .apply();
             return true;
         } catch (Exception e) {
@@ -88,8 +87,8 @@ public final class GitHubAccount {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, secretKey(),
-                    new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
-            byte[] plain = cipher.doFinal(Base64.decode(enc, Base64.NO_WRAP));
+                    new GCMParameterSpec(128, android.util.Base64.decode(iv, android.util.Base64.NO_WRAP)));
+            byte[] plain = cipher.doFinal(android.util.Base64.decode(enc, android.util.Base64.NO_WRAP));
             return new String(plain, StandardCharsets.UTF_8);
         } catch (Exception e) {
             return null;
