@@ -197,10 +197,12 @@ func TestCycle1B_GroovyDoubleQuotedControlChars(t *testing.T) {
 			t.Fatalf("tab in repo URL was not escaped, line %d: %q", i, line)
 		}
 	}
-	// 4 default lines + 3 custom lines, and no raw newline leaked
-	// out of any entry: each escaped \n is two characters, not a
-	// line break.
-	if n := strings.Count(block, "\n"); n != 7 {
+	// 3 custom lines + the default repositories (the mirror and
+	// Central each carry a multi-line content-exclusion block
+	// since the Google-Maven-only groups fix), and no raw newline
+	// leaked out of any entry: each escaped \n is two characters,
+	// not a line break.
+	if n := strings.Count(block, "\n"); n != 24 {
 		t.Fatalf("repositories block has %d raw newlines, want 7 (one per line):\n%s", n, block)
 	}
 }

@@ -36,8 +36,11 @@ func TestCycle8R8B_AddOmitsIconNameWhenProjectHasNoIcon(t *testing.T) {
 				t.Fatalf("create returned %d, want 0", code)
 			}
 			proj := filepath.Join(dir, "NoIcon")
-			if _, err := os.Stat(filepath.Join(proj, "assets", "icon.png")); !os.IsNotExist(err) {
-				t.Fatalf("assets/icon.png unexpectedly present (err=%v)", err)
+			// Create ships the embedded default icon since
+			// 2026-12-21; remove it to reach the icon-less
+			// project this test is about.
+			if err := os.Remove(filepath.Join(proj, "assets", "icon.png")); err != nil {
+				t.Fatalf("remove embedded icon: %v", err)
 			}
 			pfs, err := services.NewFileService(proj, services.NewLogger())
 			if err != nil {

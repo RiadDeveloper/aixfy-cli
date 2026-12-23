@@ -173,8 +173,11 @@ func TestCycle8R5B_CreateOmitsIconNameWhenIconMissing(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("create returned %d, want 0: %q", code, out)
 			}
-			if !strings.Contains(out, "Could not copy default icon.png") {
-				t.Errorf("no warning that the default icon could not be copied: %q", out)
+			// Since the embedded default icon (2026-12-21), a
+			// missing AIXFY_HOME/icon.png is no longer a failure:
+			// create writes the embedded icon instead.
+			if strings.Contains(out, "Could not copy default icon.png") {
+				t.Errorf("unexpected icon-copy warning with the embedded fallback: %q", out)
 			}
 			proj := filepath.Join(dir, "NoIcon")
 			ext := map[string]string{"java": "java", "kotlin": "kt", "xtend": "xtend"}[lang]
@@ -183,11 +186,11 @@ func TestCycle8R5B_CreateOmitsIconNameWhenIconMissing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s: %v", srcPath, err)
 			}
-			if strings.Contains(string(src), "iconName") {
-				t.Errorf("scaffolded source still declares iconName with no icon file:\n%s", src)
+			if !strings.Contains(string(src), `iconName = "icon.png"`) {
+				t.Errorf("scaffolded source lost iconName although the embedded icon ships:\n%s", src)
 			}
-			if _, err := os.Stat(filepath.Join(proj, "assets", "icon.png")); !os.IsNotExist(err) {
-				t.Errorf("assets/icon.png unexpectedly present (err=%v)", err)
+			if _, err := os.Stat(filepath.Join(proj, "assets", "icon.png")); err != nil {
+				t.Errorf("embedded assets/icon.png was not written: %v", err)
 			}
 		})
 	}

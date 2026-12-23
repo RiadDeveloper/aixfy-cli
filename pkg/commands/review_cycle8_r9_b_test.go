@@ -75,8 +75,10 @@ func TestCycle8R9B_AddOmitsIconNameWhenIconPathIsDirectory(t *testing.T) {
 	for _, lang := range []string{"java", "kotlin", "xtend"} {
 		t.Run(lang, func(t *testing.T) {
 			proj := setupR9BProject(t, lang, "DirIcon", "com.example", false)
-			if _, err := os.Stat(filepath.Join(proj, "assets", "icon.png")); !os.IsNotExist(err) {
-				t.Fatalf("assets/icon.png unexpectedly present (err=%v)", err)
+			// Create ships the embedded default icon since
+			// 2026-12-21; remove it before planting the directory.
+			if err := os.Remove(filepath.Join(proj, "assets", "icon.png")); err != nil {
+				t.Fatalf("remove embedded icon: %v", err)
 			}
 			if err := os.Mkdir(filepath.Join(proj, "assets", "icon.png"), 0755); err != nil {
 				t.Fatal(err)
