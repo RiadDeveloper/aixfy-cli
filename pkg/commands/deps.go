@@ -3621,6 +3621,15 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 			return fmt.Errorf("the bundled runtime closure is incomplete: %v — the Aixfy install is incomplete (compilers/xtend-runtime, compilers/kotlin-runtime or compilers/common-runtime is missing or damaged); reinstall Aixfy. Nothing was downloaded.", err)
 		}
 	}
+	// Cross-project resolution snapshot (resolution_cache.go):
+	// the same roots resolved before on this machine, with every
+	// artifact file still cached, populate the box directly —
+	// no Gradle launch, no download, exactly the resolution the
+	// configured resolver produced last time. --force always
+	// re-resolves for real.
+	if !force && dc.applyResolutionSnapshot(cfg, providedCoords, compileCoords, noSources) {
+		return nil
+	}
 	if cfg.Resolver == "gradle" {
 		if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, providedCoords, compileCoords, noSources, force); err != nil {
 			// The jar-unavailable Maven fallback is a desktop
@@ -3634,15 +3643,18 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 				if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, false); err != nil {
 					return fmt.Errorf("Failed to sync project dependencies using Maven fallback: %v", err)
 				}
+				dc.recordResolutionSnapshot(cfg, providedCoords, compileCoords, noSources)
 				return nil
 			}
 			return fmt.Errorf("Failed to sync project dependencies using Gradle: %v", err)
 		}
+		dc.recordResolutionSnapshot(cfg, providedCoords, compileCoords, noSources)
 		return nil
 	}
 	if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources, force, false); err != nil {
 		return fmt.Errorf("Failed to sync project dependencies: %v", err)
 	}
+	dc.recordResolutionSnapshot(cfg, providedCoords, compileCoords, noSources)
 	return nil
 }
 

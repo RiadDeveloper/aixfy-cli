@@ -24,6 +24,19 @@ installed tree exactly:
   compiler jars themselves are still NOT in the repo; a
   runtime-only lib dir must never count as a compiler, see
   `kotlinLibDirHasCompiler` in `pkg/services/lib_service.go`).
+- Cross-project resolution snapshot cache (2026-12-23,
+  `pkg/commands/resolution_cache.go`): the box + last_sync.json
+  are per-project, so a new project with already-resolved
+  libraries used to re-launch embedded Gradle just to re-derive
+  the same result. After a successful project sync the exact
+  resolved set is recorded under
+  `dependencies/.aixfy-resolutions/<sha256>.json`, keyed by
+  roots+scopes, excludes, repositories, resolver, noSources.
+  A later sync with the same key and every artifact file still
+  on disk at its recorded size populates the box from the
+  snapshot — no Gradle, no download, no resolver switch.
+  Dynamic roots (1.+, ranges, SNAPSHOT) and `--force` always
+  re-resolve for real.
 - `compilers/common-runtime/` (2026-12-23) — same read-only
   Maven-layout bundled closure for the common libraries most
   projects declare: okhttp 4.12.0 (+ okio 3.6.0, kotlin-stdlib
