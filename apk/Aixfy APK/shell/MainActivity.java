@@ -115,6 +115,10 @@ public class MainActivity extends Activity {
         projectList.setAdapter(adapter);
         projectList.setOnItemClickListener((parent, view, position, id) -> {
             ProjectInfo info = displayed.get(position);
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putLong("last_opened:" + info.dir.getAbsolutePath(),
+                            System.currentTimeMillis())
+                    .apply();
             try {
                 EditorActivity.start(MainActivity.this, info.dir);
             } catch (Throwable e) {
@@ -132,8 +136,8 @@ public class MainActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             }
         });
-        // Long-press: Git view and terminal for this project (the tap
-        // itself opens the editor, as before).
+        // Long-press: Git view, terminal, rename and delete for this
+        // project (the tap itself opens the editor, as before).
         projectList.setOnItemLongClickListener((parent, view, position, id) -> {
             ProjectInfo info = displayed.get(position);
             showProjectMenu(view, info);
@@ -440,6 +444,16 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        // Recently opened projects first, then the rest by name.
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        projects.sort((a, b) -> {
+            long ta = prefs.getLong("last_opened:" + a.dir.getAbsolutePath(), 0);
+            long tb = prefs.getLong("last_opened:" + b.dir.getAbsolutePath(), 0);
+            if (ta != tb) {
+                return Long.compare(tb, ta);
+            }
+            return a.dir.getName().compareToIgnoreCase(b.dir.getName());
+        });
         projectCountView.setText(String.valueOf(projects.size()));
         applyFilter(searchInput == null ? "" : searchInput.getText().toString());
     }
@@ -472,31 +486,253 @@ public class MainActivity extends Activity {
         MigrateActivity.start(this, projectsDir);
     }
 
-    /** Long-press menu on a project row: Git view / terminal. */
+    private static final int MENU_PROJECT_GIT = 1;
+    private static final int MENU_PROJECT_TERMINAL = 2;
+    private static final int MENU_PROJECT_RENAME = 3;
+    private static final int MENU_PROJECT_DELETE = 4;
+
+    /** Long-press menu on a project row: Git / terminal / rename / delete. */
     private void showProjectMenu(View anchor, ProjectInfo info) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(R.string.home_git);
-        menu.getMenu().add(R.string.home_terminal);
+        menu.getMenu().add(0, MENU_PROJECT_GIT, 0, R.string.home_git);
+        menu.getMenu().add(0, MENU_PROJECT_TERMINAL, 1, R.string.home_terminal);
+        menu.getMenu().add(0, MENU_PROJECT_RENAME, 2, R.string.home_rename);
+        menu.getMenu().add(0, MENU_PROJECT_DELETE, 3, R.string.home_delete);
         menu.setOnMenuItemClickListener((MenuItem item) -> {
-            if (item.getTitle().equals(getString(R.string.home_git))) {
-                GitActivity.start(this, info.dir);
-                return true;
+            switch (item.getItemId()) {
+                case MENU_PROJECT_GIT:
+                    GitActivity.start(this, info.dir);
+                    return true;
+                case MENU_PROJECT_TERMINAL:
+                    TerminalActivity.start(this, info.dir, null);
+                    return true;
+                case MENU_PROJECT_RENAME:
+                    showRenameProjectDialog(info);
+                    return true;
+                case MENU_PROJECT_DELETE:
+                    showDeleteProjectDialog(info);
+                    return true;
+                default:
+                    return false;
             }
-            if (item.getTitle().equals(getString(R.string.home_terminal))) {
-                TerminalActivity.start(this, info.dir, null);
-                return true;
-            }
-            return false;
         });
         menu.show();
     }
 
+    /**
+     * Rename: the shared input dialog, prefilled with the current
+     * name. The name must follow the same rule as a new project
+     * (letters, digits, underscore, starting with a letter), which
+     * also keeps it a plain folder name — no path separators, no
+     * "..". The folder itself is renamed on disk and the list
+     * reloads; an existing folder with the new name, or a failed
+     * rename, is a Toast and nothing changes.
+     */
+    private void showRenameProjectDialog(ProjectInfo info) {
+        String oldName = info.dir.getName();
+        Dialogs.showTextInput(this, R.string.project_rename_title,
+                R.string.project_rename_hint, oldName,
+                text -> {
+                    if (!isValidProjectName(text)) {
+                        return getString(R.string.name_invalid);
+                    }
+                    if (text.equals(oldName)) {
+                        return getString(R.string.project_rename_same);
+                    }
+                    return null;
+                },
+                text -> renameProject(info, text));
+    }
+
+    private void renameProject(ProjectInfo info, String newName) {
+        File parent = info.dir.getParentFile();
+        if (parent == null || !info.dir.isDirectory()) {
+            Toast.makeText(this, getString(R.string.project_rename_failed,
+                    info.dir.getName()), Toast.LENGTH_LONG).show();
+            loadProjects();
+            return;
+        }
+        File target = new File(parent, newName);
+        // A case-only rename ("myapp" -> "MyApp") targets the same
+        // folder on a case-insensitive filesystem — that is not a
+        // clash. Any other existing folder with the name is.
+        boolean sameFolder = false;
+        try {
+            sameFolder = target.getCanonicalPath()
+                    .equalsIgnoreCase(info.dir.getCanonicalPath());
+        } catch (IOException ignored) {
+            // Fall through: the exists() check below still applies.
+        }
+        if (target.exists() && !sameFolder) {
+            Toast.makeText(this, getString(R.string.project_rename_exists, newName),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!info.dir.renameTo(target)) {
+            Toast.makeText(this, getString(R.string.project_rename_failed,
+                    info.dir.getName()), Toast.LENGTH_LONG).show();
+            loadProjects();
+            return;
+        }
+        moveBuildStatus(info.dir, target);
+        Toast.makeText(this, getString(R.string.project_renamed, newName),
+                Toast.LENGTH_SHORT).show();
+        loadProjects();
+    }
+
+    /**
+     * The last-build badge is stored per project path (see
+     * BuildStatus); carry it over a rename so the badge does not
+     * vanish, and drop it when the project is deleted.
+     */
+    private void moveBuildStatus(File from, File to) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String keyFrom = "last_build|" + from.getAbsolutePath();
+        String value = prefs.getString(keyFrom, null);
+        if (value == null) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit().remove(keyFrom);
+        if (to != null) {
+            editor.putString("last_build|" + to.getAbsolutePath(), value);
+        }
+        editor.apply();
+    }
+
+    /**
+     * Delete: a confirmation naming the project first — this removes
+     * the whole folder and cannot be undone. The recursive delete
+     * runs off the UI thread (a project with build output and a .git
+     * can hold thousands of files); the list reloads when it ends.
+     */
+    private void showDeleteProjectDialog(ProjectInfo info) {
+        String name = info.dir.getName();
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.project_delete_title, name))
+                .setMessage(getString(R.string.project_delete_body, name))
+                .setPositiveButton(R.string.project_delete_confirm,
+                        (d, which) -> deleteProject(info))
+                .setNegativeButton(R.string.cancel, null)
+                .create();
+        dialog.setOnShowListener(d -> dialog
+                .getButton(AlertDialog.BUTTON_POSITIVE)
+                .setTextColor(getColor(R.color.aixfy_error)));
+        dialog.show();
+    }
+
+    private void deleteProject(ProjectInfo info) {
+        String name = info.dir.getName();
+        // Safety: only ever delete a direct child of the projects
+        // folder — never the projects folder itself, never anything
+        // outside it, whatever the list happened to hold.
+        if (!isDirectChildOfProjectsDir(info.dir)) {
+            Toast.makeText(this, getString(R.string.project_delete_failed, name),
+                    Toast.LENGTH_LONG).show();
+            loadProjects();
+            return;
+        }
+        AlertDialog progress = new AlertDialog.Builder(this)
+                .setMessage(getString(R.string.project_deleting, name))
+                .setCancelable(false)
+                .create();
+        progress.show();
+        new Thread(() -> {
+            boolean deleted;
+            try {
+                deleted = deleteRecursively(info.dir, info.dir.getCanonicalPath());
+            } catch (IOException e) {
+                deleted = false;
+            }
+            final boolean success = deleted && !info.dir.exists();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                progress.dismiss();
+                if (success) {
+                    moveBuildStatus(info.dir, null);
+                    Toast.makeText(this, getString(R.string.project_deleted, name),
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this,
+                            getString(R.string.project_delete_failed, name),
+                            Toast.LENGTH_LONG).show();
+                }
+                loadProjects();
+            });
+        }, "aixfy-delete-project").start();
+    }
+
+    private boolean isDirectChildOfProjectsDir(File dir) {
+        if (projectsDir == null || dir == null) {
+            return false;
+        }
+        try {
+            File parent = dir.getCanonicalFile().getParentFile();
+            return parent != null
+                    && parent.getPath().equals(projectsDir.getCanonicalPath());
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Deletes a folder tree, children first. A symlink inside the
+     * project is deleted as a link, never followed into its target:
+     * anything whose real path leaves the project folder is removed
+     * with a plain delete() (which unlinks the link itself).
+     * Read-only files (git objects) are made writable so the delete
+     * can proceed. Returns false when anything could not be removed.
+     */
+    private static boolean deleteRecursively(File file, String rootCanonicalPath) {
+        try {
+            String canonical = file.getCanonicalPath();
+            boolean insideRoot = canonical.equals(rootCanonicalPath)
+                    || canonical.startsWith(rootCanonicalPath + File.separator);
+            if (!insideRoot) {
+                file.setWritable(true);
+                return file.delete() || !file.exists();
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        boolean ok = true;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children == null) {
+                ok = false;
+            } else {
+                for (File child : children) {
+                    if (!deleteRecursively(child, rootCanonicalPath)) {
+                        ok = false;
+                    }
+                }
+            }
+        }
+        file.setWritable(true);
+        if (!file.delete() && file.exists()) {
+            ok = false;
+        }
+        return ok;
+    }
+
     private void showOverflowMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(R.string.home_github);
+        menu.getMenu().add(R.string.home_clone);
         menu.getMenu().add(R.string.home_settings);
         menu.getMenu().add(R.string.home_change_folder);
         menu.getMenu().add(R.string.home_about);
         menu.setOnMenuItemClickListener((MenuItem item) -> {
+            if (item.getTitle().equals(getString(R.string.home_github))
+                    || item.getTitle().equals(getString(R.string.home_clone))) {
+                // The source-control screen holds the account
+                // connection and clone (my repos / URL).
+                if (projectsDir != null) {
+                    GitActivity.start(this, projectsDir);
+                }
+                return true;
+            }
             if (item.getTitle().equals(getString(R.string.home_settings))) {
                 SettingsActivity.start(this);
                 return true;

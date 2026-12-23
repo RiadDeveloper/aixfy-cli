@@ -273,6 +273,11 @@ public class EditorActivity extends Activity {
                 } else {
                     collapsedDirs.add(path);
                 }
+                persistCollapsedDirs();
+                // Smooth open/close: fade the tree in after the
+                // toggle instead of a hard jump.
+                fileList.setAlpha(0.35f);
+                fileList.animate().alpha(1f).setDuration(160).start();
                 selectedDir = entry.file;
                 deleteButton.setVisibility(View.VISIBLE);
                 refreshTree();
@@ -334,6 +339,7 @@ public class EditorActivity extends Activity {
         updateTerminalPanelText();
 
         applyEditorSettings();
+        restoreCollapsedDirs();
         refreshTree();
         restoreTabs();
         refreshTabs();
@@ -739,6 +745,36 @@ public class EditorActivity extends Activity {
         editor.putString(PREF_ACTIVE_TAB + projectDir.getAbsolutePath(),
                 activeTab != null ? activeTab.file.getAbsolutePath() : "");
         editor.apply();
+    }
+
+    /** Folder open/close state survives leaving the project. */
+    private void persistCollapsedDirs() {
+        StringBuilder joined = new StringBuilder();
+        for (String path : collapsedDirs) {
+            if (joined.length() > 0) {
+                joined.append('\n');
+            }
+            joined.append(path);
+        }
+        getSharedPreferences(AppSettings.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("collapsed_dirs:" + projectDir.getAbsolutePath(),
+                        joined.toString())
+                .apply();
+    }
+
+    private void restoreCollapsedDirs() {
+        String saved = getSharedPreferences(
+                AppSettings.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString("collapsed_dirs:" + projectDir.getAbsolutePath(), "");
+        collapsedDirs.clear();
+        if (saved != null && !saved.isEmpty()) {
+            for (String path : saved.split("\n")) {
+                if (new File(path).isDirectory()) {
+                    collapsedDirs.add(path);
+                }
+            }
+        }
     }
 
     private void restoreTabs() {

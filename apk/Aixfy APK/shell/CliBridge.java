@@ -374,7 +374,7 @@ public final class CliBridge {
      */
     public static Process runCli(Context ctx, String[] args, File workDir,
                                  Map<String, String> extraEnv) throws IOException {
-        return runCli(ctx, args, workDir, extraEnv, null);
+        return runCli(ctx, args, workDir, extraEnv, (TermuxSetup.ProgressListener) null);
     }
 
     /**
@@ -546,12 +546,21 @@ public final class CliBridge {
      */
     public static void runCli(final Context ctx, final String[] args,
                               final File workDir, final CliListener listener) {
+        runCli(ctx, args, workDir, null, listener);
+    }
+
+    /** As above, with extra environment (e.g. the GitHub token for
+     *  one git run — env only, never written to disk). */
+    public static void runCli(final Context ctx, final String[] args,
+                              final File workDir,
+                              final Map<String, String> extraEnv,
+                              final CliListener listener) {
         new Thread(new Runnable() {
             @Override
             public void run() {
                 Process proc;
                 try {
-                    proc = runCli(ctx, args, workDir, (Map<String, String>) null,
+                    proc = runCli(ctx, args, workDir, extraEnv,
                             new TermuxSetup.ProgressListener() {
                                 @Override
                                 public void onProgress(String line) {

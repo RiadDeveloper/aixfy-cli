@@ -190,29 +190,63 @@ public class SettingsActivity extends Activity {
         currentCard = card;
     }
 
+    /** Divider above the next row in the current card, when needed. */
+    private void addDividerIfNeeded() {
+        if (currentCard.getChildCount() == 0) {
+            return;
+        }
+        View divider = new View(this);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        params.leftMargin = dp(16);
+        params.rightMargin = dp(16);
+        divider.setLayoutParams(params);
+        divider.setBackgroundColor(getColor(R.color.aixfy_outline_variant));
+        currentCard.addView(divider);
+    }
+
     /** A row inside the current card, with a divider above it when needed. */
     private LinearLayout newRow() {
-        if (currentCard.getChildCount() > 0) {
-            View divider = new View(this);
-            divider.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-            divider.setBackgroundColor(getColor(R.color.aixfy_outline_variant));
-            LinearLayout.LayoutParams divParams =
-                    (LinearLayout.LayoutParams) divider.getLayoutParams();
-            divParams.leftMargin = dp(16);
-            divParams.rightMargin = dp(16);
-            divider.setLayoutParams(divParams);
-            currentCard.addView(divider);
-        }
+        addDividerIfNeeded();
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        row.setPadding(dp(16), dp(4), dp(16), dp(4));
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.setMinimumHeight(dp(56));
         currentCard.addView(row);
         return row;
+    }
+
+    /**
+     * Width cap for a value sitting on the right of a row, as a share
+     * of the screen width. Without a cap a long value (a folder path,
+     * "Dark (VS Code)") is measured at its full intrinsic width first
+     * and the weighted label side gets whatever is left — on a phone
+     * that squeezed "Projects folder" into a narrow column of broken
+     * lines. Capping the value (it ellipsizes instead) always leaves
+     * the label a readable width, at any phone width.
+     */
+    private int trailingValueMaxWidth(float screenShare, int minDp, int maxDp) {
+        float density = getResources().getDisplayMetrics().density;
+        int screenWidthDp = Math.round(
+                getResources().getDisplayMetrics().widthPixels / density);
+        int shareDp = Math.round(screenWidthDp * screenShare);
+        return dp(Math.max(minDp, Math.min(maxDp, shareDp)));
+    }
+
+    /** Right-side value text: one line, ellipsized, never squeezing the label. */
+    private void styleTrailingValue(TextView valueView, float screenShare,
+                                    int minDp, int maxDp) {
+        valueView.setSingleLine(true);
+        valueView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        valueView.setGravity(android.view.Gravity.END);
+        valueView.setMaxWidth(trailingValueMaxWidth(screenShare, minDp, maxDp));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.leftMargin = dp(12);
+        valueView.setLayoutParams(params);
     }
 
     /** Leading icon for a row (20dp, tinted). */
@@ -239,11 +273,15 @@ public class SettingsActivity extends Activity {
         title.setText(titleRes);
         title.setTextAppearance(this, R.style.Text_Aixfy_Body);
         title.setTextColor(getColor(R.color.aixfy_on_surface));
+        // Wrap at word boundaries over as many lines as the width
+        // allows — never one broken fragment per line.
+        title.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
         texts.addView(title);
         if (subtitleRes != 0) {
             TextView subtitle = new TextView(this);
             subtitle.setText(subtitleRes);
             subtitle.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+            subtitle.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
             subtitle.setPadding(0, dp(2), 0, 0);
             texts.addView(subtitle);
         }
@@ -272,6 +310,10 @@ public class SettingsActivity extends Activity {
         addIcon(row, iconRes, iconTintRes);
         addTextSide(row, titleRes, subtitleRes);
         Switch toggle = new Switch(this);
+        LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        toggleParams.leftMargin = dp(12);
+        toggle.setLayoutParams(toggleParams);
         toggle.setChecked(initial);
         int teal = getColor(R.color.aixfy_primary);
         toggle.setTrackTintList(ColorStateList.valueOf(teal));
@@ -294,6 +336,7 @@ public class SettingsActivity extends Activity {
         valueView.setText(options[selected]);
         valueView.setTextAppearance(this, R.style.Text_Aixfy_Body);
         valueView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        styleTrailingValue(valueView, 0.38f, 88, 150);
         row.addView(valueView);
         addChevron(row);
         row.setOnClickListener(v -> new AlertDialog.Builder(SettingsActivity.this)
@@ -340,6 +383,7 @@ public class SettingsActivity extends Activity {
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         badge.setTypeface(android.graphics.Typeface.MONOSPACE);
         badge.setPadding(dp(8), dp(4), dp(8), dp(4));
+        styleTrailingValue(badge, 0.34f, 80, 132);
         row.addView(badge);
     }
 
@@ -391,18 +435,7 @@ public class SettingsActivity extends Activity {
         row.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         row.setPadding(dp(16), dp(12), dp(16), dp(12));
-        if (currentCard.getChildCount() > 0) {
-            View divider = new View(this);
-            divider.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-            divider.setBackgroundColor(getColor(R.color.aixfy_outline_variant));
-            LinearLayout.LayoutParams divParams =
-                    (LinearLayout.LayoutParams) divider.getLayoutParams();
-            divParams.leftMargin = dp(16);
-            divParams.rightMargin = dp(16);
-            divider.setLayoutParams(divParams);
-            currentCard.addView(divider);
-        }
+        addDividerIfNeeded();
         currentCard.addView(row);
 
         LinearLayout top = new LinearLayout(this);
@@ -420,6 +453,7 @@ public class SettingsActivity extends Activity {
         valueView.setTextColor(getColor(R.color.aixfy_primary));
         valueView.setBackgroundResource(R.drawable.bg_chip);
         valueView.setPadding(dp(8), dp(4), dp(8), dp(4));
+        styleTrailingValue(valueView, 0.30f, 64, 110);
         top.addView(valueView);
 
         SeekBar seek = new SeekBar(this);
@@ -510,21 +544,63 @@ public class SettingsActivity extends Activity {
                 getString(R.string.settings_crash_log_share)));
     }
 
+    /**
+     * Read-only info row (projects folder, versions). The value goes
+     * UNDER the label at the full row width, not on the right: a long
+     * value like /storage/emulated/0/Download/Aixfy measured at its
+     * intrinsic width on the right left the label only a sliver, so
+     * "Projects folder" broke into narrow fragments. Below the label
+     * the value wraps over up to two lines (then ellipsizes) and the
+     * label always keeps the whole width.
+     */
     private void addInfoRow(int titleRes, String value, int hintRes, int iconRes) {
-        LinearLayout row = newRow();
-        addIcon(row, iconRes, R.color.aixfy_on_surface_variant);
-        addTextSide(row, titleRes, hintRes);
+        addDividerIfNeeded();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.setPadding(dp(16), dp(12), dp(16), dp(12));
+        row.setMinimumHeight(dp(56));
+        currentCard.addView(row);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        top.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(top);
+        addIcon(top, iconRes, R.color.aixfy_on_surface_variant);
+        addTextSide(top, titleRes, 0);
+
+        // Indented to line up with the label text (icon 20dp + 12dp gap).
+        int indent = iconRes != 0 ? dp(32) : 0;
         TextView valueView = new TextView(this);
         valueView.setText(value);
         valueView.setTextAppearance(this, R.style.Text_Aixfy_Body);
         valueView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
-        valueView.setSingleLine(true);
-        valueView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.leftMargin = dp(16);
-        valueView.setLayoutParams(params);
+        valueView.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+        valueView.setMaxLines(2);
+        valueView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        valueView.setTextIsSelectable(true);
+        LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        valueParams.leftMargin = indent;
+        valueParams.topMargin = dp(4);
+        valueView.setLayoutParams(valueParams);
         row.addView(valueView);
+
+        if (hintRes != 0) {
+            TextView hint = new TextView(this);
+            hint.setText(hintRes);
+            hint.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+            hint.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+            LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hintParams.leftMargin = indent;
+            hintParams.topMargin = dp(2);
+            hint.setLayoutParams(hintParams);
+            row.addView(hint);
+        }
     }
 
     private void addNoteRow(int textRes) {

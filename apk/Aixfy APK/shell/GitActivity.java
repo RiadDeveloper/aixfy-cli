@@ -4,33 +4,32 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Basic git view for one project: changed files, recent commits,
- * commit / push / pull / clone / init. Driven by the {@code git}
- * binary in the Termux environment through {@link GitBridge}.
+ * Source control for one project, VS Code style: the app-level
+ * GitHub account at the top, branch, changed files (tap for diff),
+ * commit, push, pull, branches, history, clone from your repos.
  *
- * <p>Rules the view follows, none of them optional:
- * <ul>
- *   <li>git missing or the project not a repo is a clear message,
- *       never a crash — Init and Clone stay available then;</li>
- *   <li>no credentials are ever stored: push/pull run with
- *       {@code GIT_TERMINAL_PROMPT=0} (see GitBridge), and an auth
- *       failure shows the token-in-URL guidance instead of a raw
- *       git error;</li>
- *   <li>no diff viewer, no conflict resolution — a later round.</li>
- * </ul>
+ * <p>All git work runs through the CLI's built-in go-git
+ * ({@code aixfy git ...}) — no git binary needed on the phone.
+ * The token comes from {@link GitHubAccount} (Keystore-encrypted)
+ * and reaches the CLI only in the process environment.</p>
  */
 public class GitActivity extends Activity {
 
@@ -38,20 +37,14 @@ public class GitActivity extends Activity {
 
     private File projectDir;
     private String themeAtCreate;
-    private TextView headerView;
-    private TextView statusView;
-    private TextView logView;
+    private TextView accountView;
+    private TextView branchView;
+    private LinearLayout filesBox;
+    private LinearLayout logBox;
     private TextView outputView;
-    private Button refreshButton;
-    private Button commitButton;
-    private Button pushButton;
-    private Button pullButton;
-    private Button cloneButton;
-    private Button initButton;
-    /** True while a git command is running (buttons stay disabled). */
+    private final List<Button> buttons = new ArrayList<>();
     private volatile boolean busy;
 
-    /** Opens the Git view for {@code projectDir}. */
     public static void start(Context ctx, File projectDir) {
         Intent intent = new Intent(ctx, GitActivity.class);
         if (projectDir != null) {
@@ -72,40 +65,40 @@ public class GitActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         themeAtCreate = AppSettings.getTheme(this);
-
         String dir = getIntent().getStringExtra(EXTRA_PROJECT_DIR);
         projectDir = dir != null ? new File(dir) : getFilesDir();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setBackgroundColor(getColor(R.color.aixfy_surface));
         int pad = dp(16);
         root.setPadding(pad, pad, pad, pad);
 
-        TextView title = new TextView(this);
-        title.setText(getString(R.string.git_title, projectDir.getName()));
-        title.setTextSize(20);
+        TextView title = text(getString(R.string.git_title, projectDir.getName()), 20, true);
         root.addView(title);
 
-        headerView = new TextView(this);
-        headerView.setPadding(0, dp(8), 0, dp(4));
-        root.addView(headerView);
+        accountView = text("", 14, false);
+        accountView.setTextColor(getColor(R.color.aixfy_primary));
+        accountView.setPadding(0, dp(6), 0, dp(2));
+        accountView.setOnClickListener(v -> accountTapped());
+        root.addView(accountView);
 
-        // Action rows: Refresh / Commit / Push / Pull, then Clone / Init.
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        refreshButton = addButton(row1, R.string.git_refresh, v -> refresh());
-        commitButton = addButton(row1, R.string.git_commit, v -> askCommitMessage());
-        pushButton = addButton(row1, R.string.git_push, v -> runPushPull(true));
-        pullButton = addButton(row1, R.string.git_pull, v -> runPushPull(false));
+        branchView = text("", 14, false);
+        branchView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        branchView.setOnClickListener(v -> showBranches());
+        root.addView(branchView);
+
+        LinearLayout row1 = row();
+        addButton(row1, R.string.git_refresh, v -> refresh());
+        addButton(row1, R.string.git_commit, v -> askCommit());
+        addButton(row1, R.string.git_push, v -> runGit(new String[]{"git", "push"}, true));
+        addButton(row1, R.string.git_pull, v -> runGit(new String[]{"git", "pull"}, true));
         root.addView(row1);
 
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        cloneButton = addButton(row2, R.string.git_clone, v -> askCloneUrl());
-        initButton = addButton(row2, R.string.git_init, v -> runInit());
+        LinearLayout row2 = row();
+        addButton(row2, R.string.git_clone, v -> cloneMenu());
+        addButton(row2, R.string.git_init, v -> runGit(new String[]{"git", "init"}, true));
+        addButton(row2, R.string.git_branch_new, v -> askNewBranch());
         root.addView(row2);
 
         ScrollView scroll = new ScrollView(this);
@@ -114,29 +107,24 @@ public class GitActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        TextView statusTitle = new TextView(this);
-        statusTitle.setText(R.string.git_status_title);
-        statusTitle.setTextSize(16);
-        statusTitle.setPadding(0, dp(12), 0, dp(4));
-        body.addView(statusTitle);
-        statusView = new TextView(this);
-        body.addView(statusView);
+        body.addView(sectionTitle(R.string.git_status_title));
+        filesBox = new LinearLayout(this);
+        filesBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(filesBox);
 
-        TextView logTitle = new TextView(this);
-        logTitle.setText(R.string.git_log_title);
-        logTitle.setTextSize(16);
-        logTitle.setPadding(0, dp(12), 0, dp(4));
-        body.addView(logTitle);
-        logView = new TextView(this);
-        body.addView(logView);
+        body.addView(sectionTitle(R.string.git_log_title));
+        logBox = new LinearLayout(this);
+        logBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(logBox);
 
-        outputView = new TextView(this);
+        outputView = text("", 12, false);
+        outputView.setTypeface(Typeface.MONOSPACE);
+        outputView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
         outputView.setPadding(0, dp(12), 0, 0);
         body.addView(outputView);
 
         scroll.addView(body);
         root.addView(scroll);
-
         setContentView(root);
         refresh();
     }
@@ -145,261 +133,399 @@ public class GitActivity extends Activity {
     protected void onResume() {
         super.onResume();
         AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+        updateAccountLine();
     }
 
     // ------------------------------------------------------------------
-    // Refresh — status + log
+    // Account
     // ------------------------------------------------------------------
 
-    /** Re-reads the repo state and redraws the view. */
-    private void refresh() {
-        if (!GitBridge.isGitAvailable(this)) {
-            setHeader(getString(R.string.git_no_git));
-            setStatus("");
-            setLog("");
-            setOutput("");
-            setRepoButtonsEnabled(false);
-            return;
+    private void updateAccountLine() {
+        if (GitHubAccount.isConnected(this)) {
+            accountView.setText(getString(R.string.git_connected_as,
+                    GitHubAccount.displayName(this)));
+        } else {
+            accountView.setText(R.string.git_connect);
         }
-        if (!GitBridge.isRepo(projectDir)) {
-            setHeader(getString(R.string.git_not_repo));
-            setStatus("");
-            setLog("");
-            setOutput("");
-            setRepoButtonsEnabled(false);
-            initButton.setEnabled(true);
-            return;
+    }
+
+    private void accountTapped() {
+        if (GitHubAccount.isConnected(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle(GitHubAccount.displayName(this))
+                    .setItems(new CharSequence[]{
+                            getString(R.string.git_my_repos),
+                            getString(R.string.git_disconnect)}, (d, which) -> {
+                        if (which == 0) {
+                            showMyRepos();
+                        } else {
+                            GitHubAccount.disconnect(this);
+                            updateAccountLine();
+                            Toast.makeText(this, R.string.git_disconnected,
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    })
+                    .show();
+        } else {
+            askConnect();
         }
-        setRepoButtonsEnabled(true);
-        setHeader("");
-        setStatus(getString(R.string.git_loading));
-        setLog("");
-        setOutput("");
-        runInBackground(() -> {
-            GitBridge.GitResult branch =
-                    GitBridge.runGitSync(this, new String[]{"branch", "--show-current"}, projectDir);
-            GitBridge.GitResult status =
-                    GitBridge.runGitSync(this, new String[]{"status", "--porcelain"}, projectDir);
-            GitBridge.GitResult log = GitBridge.runGitSync(this,
-                    new String[]{"log", "--oneline", "-" + GitBridge.LOG_LIMIT}, projectDir);
-            final String branchName = branch.ok() ? branch.output.trim() : "";
-            final List<GitBridge.GitFile> files = GitBridge.parseStatus(status.output);
-            final List<GitBridge.GitCommit> commits = GitBridge.parseLog(log.output);
-            runOnUiThread(() -> {
-                setHeader(branchName.isEmpty()
-                        ? ""
-                        : getString(R.string.git_branch, branchName));
-                if (files.isEmpty()) {
-                    setStatus(getString(R.string.git_clean));
-                } else {
-                    StringBuilder sb = new StringBuilder();
-                    for (GitBridge.GitFile file : files) {
-                        if (sb.length() > 0) {
-                            sb.append('\n');
-                        }
-                        sb.append(file.code).append(' ').append(file.path);
+    }
+
+    /** Token entry, verified against GitHub before it is saved. */
+    private void askConnect() {
+        EditText input = new EditText(this);
+        input.setHint(R.string.git_token_hint);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        int pad = dp(16);
+        input.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.git_connect_title)
+                .setMessage(R.string.git_connect_help)
+                .setView(input)
+                .setPositiveButton(R.string.git_connect, (d, which) -> {
+                    String token = input.getText().toString().trim();
+                    if (!token.isEmpty()) {
+                        verifyAndConnect(token);
                     }
-                    setStatus(sb.toString());
-                }
-                if (commits.isEmpty()) {
-                    setLog(getString(R.string.git_no_commits));
-                } else {
-                    StringBuilder sb = new StringBuilder();
-                    for (GitBridge.GitCommit commit : commits) {
-                        if (sb.length() > 0) {
-                            sb.append('\n');
-                        }
-                        sb.append(commit.hash).append(' ').append(commit.subject);
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private void verifyAndConnect(final String token) {
+        setBusy(true);
+        outputView.setText(R.string.git_loading);
+        java.util.Map<String, String> env = new java.util.HashMap<>();
+        env.put("AIXFY_GIT_TOKEN", token);
+        CliBridge.runCli(this, new String[]{"git", "whoami"}, projectDir, env,
+                new CliBridge.CliListener() {
+                    private final StringBuilder out = new StringBuilder();
+
+                    @Override public void onOutput(String line) {
+                        out.append(line).append('\n');
                     }
-                    setLog(sb.toString());
+
+                    @Override public void onExit(int code) {
+                        runOnUiThread(() -> {
+                            setBusy(false);
+                            String user = null;
+                            String name = null;
+                            for (String line : out.toString().split("\n")) {
+                                if (line.startsWith("USER ")) {
+                                    String rest = line.substring(5).trim();
+                                    int sp = rest.indexOf(' ');
+                                    user = sp > 0 ? rest.substring(0, sp) : rest;
+                                    name = sp > 0 ? rest.substring(sp + 1).trim() : null;
+                                }
+                            }
+                            if (code == 0 && user != null && !user.isEmpty()) {
+                                if (GitHubAccount.connect(GitActivity.this,
+                                        user, name, null, token)) {
+                                    updateAccountLine();
+                                    Toast.makeText(GitActivity.this,
+                                            getString(R.string.git_connected_as, "@" + user),
+                                            Toast.LENGTH_SHORT).show();
+                                    refresh();
+                                } else {
+                                    outputView.setText(R.string.git_connect_failed);
+                                }
+                            } else {
+                                outputView.setText(out.toString().trim());
+                                Toast.makeText(GitActivity.this,
+                                        R.string.git_connect_failed,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
+    }
+
+    private void showMyRepos() {
+        runGitCapture(new String[]{"git", "repos"}, lines -> {
+            List<String> names = new ArrayList<>();
+            List<String> urls = new ArrayList<>();
+            for (String line : lines) {
+                if (line.startsWith("REPO ")) {
+                    String[] parts = line.split(" ");
+                    if (parts.length >= 3) {
+                        names.add(parts[1] + ("private".equals(parts[3]) ? "  (private)" : ""));
+                        urls.add(parts[2]);
+                    }
                 }
-            });
+            }
+            if (names.isEmpty()) {
+                Toast.makeText(this, R.string.git_no_repos, Toast.LENGTH_LONG).show();
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.git_my_repos)
+                    .setItems(names.toArray(new CharSequence[0]),
+                            (d, which) -> cloneUrl(urls.get(which)))
+                    .show();
         });
     }
 
     // ------------------------------------------------------------------
-    // Actions
+    // Refresh / actions
     // ------------------------------------------------------------------
 
-    /** Asks for the commit message, then stages everything and commits. */
-    private void askCommitMessage() {
+    private void refresh() {
+        updateAccountLine();
+        if (!GitBridge.isRepo(projectDir)) {
+            branchView.setText(R.string.git_not_repo);
+            filesBox.removeAllViews();
+            logBox.removeAllViews();
+            return;
+        }
+        runGitCapture(new String[]{"git", "status"}, lines -> {
+            filesBox.removeAllViews();
+            boolean clean = false;
+            for (String line : lines) {
+                if (line.startsWith("BRANCH ")) {
+                    branchView.setText(getString(R.string.git_branch,
+                            line.substring(7).trim()) + "  ▾");
+                } else if (line.startsWith("FILE ")) {
+                    String rest = line.substring(5);
+                    char code = rest.length() > 0 ? rest.charAt(0) : '?';
+                    String path = rest.length() > 2 ? rest.substring(2) : rest;
+                    filesBox.addView(fileRow(code, path));
+                } else if (line.equals("CLEAN")) {
+                    clean = true;
+                }
+            }
+            if (clean || filesBox.getChildCount() == 0) {
+                filesBox.addView(text(getString(R.string.git_clean), 14, false));
+            }
+        });
+        runGitCapture(new String[]{"git", "log"}, lines -> {
+            logBox.removeAllViews();
+            for (String line : lines) {
+                if (line.startsWith("COMMIT ")) {
+                    TextView row = text(line.substring(7), 13, false);
+                    row.setTypeface(Typeface.MONOSPACE);
+                    row.setPadding(0, dp(3), 0, dp(3));
+                    logBox.addView(row);
+                } else if (line.equals("NOCOMMITS")) {
+                    logBox.addView(text(getString(R.string.git_no_commits), 14, false));
+                }
+            }
+        });
+    }
+
+    private View fileRow(char code, final String path) {
+        LinearLayout row = row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(6));
+        TextView badge = text(String.valueOf(code), 13, true);
+        badge.setTextColor(getColor(code == 'D' ? R.color.aixfy_error
+                : code == '?' ? R.color.aixfy_on_surface_variant
+                : R.color.aixfy_success));
+        badge.setPadding(0, 0, dp(10), 0);
+        row.addView(badge);
+        TextView name = text(path, 14, false);
+        name.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(name);
+        row.setOnClickListener(v -> showDiff(path));
+        return row;
+    }
+
+    private void showDiff(final String path) {
+        runGitCapture(new String[]{"git", "diff", path}, lines -> {
+            StringBuilder sb = new StringBuilder();
+            for (String line : lines) {
+                if (!line.startsWith("DIFFFILE")) {
+                    sb.append(line).append('\n');
+                }
+            }
+            TextView view = text(sb.length() == 0
+                    ? getString(R.string.git_no_diff) : sb.toString(), 12, false);
+            view.setTypeface(Typeface.MONOSPACE);
+            int pad = dp(16);
+            view.setPadding(pad, pad, pad, pad);
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(view);
+            new AlertDialog.Builder(this)
+                    .setTitle(path)
+                    .setView(scroll)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+        });
+    }
+
+    private void showBranches() {
+        if (!GitBridge.isRepo(projectDir)) {
+            return;
+        }
+        runGitCapture(new String[]{"git", "branch"}, lines -> {
+            List<String> names = new ArrayList<>();
+            for (String line : lines) {
+                if (line.startsWith("BRANCHLINE ")) {
+                    names.add(line.substring(11).trim());
+                }
+            }
+            if (names.isEmpty()) {
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.git_branches)
+                    .setItems(names.toArray(new CharSequence[0]), (d, which) -> {
+                        String name = names.get(which).replace("* ", "").trim();
+                        runGit(new String[]{"git", "checkout", name}, true);
+                    })
+                    .show();
+        });
+    }
+
+    private void askNewBranch() {
+        Dialogs.showTextInput(this, R.string.git_branch_new, R.string.git_branch_hint,
+                null,
+                text -> text.isEmpty() || text.contains(" ")
+                        ? getString(R.string.git_branch_invalid) : null,
+                name -> runGit(new String[]{"git", "branch-create", name}, true));
+    }
+
+    private void askCommit() {
         Dialogs.showTextInput(this, R.string.git_commit_title, R.string.git_commit_hint,
                 null,
                 text -> text.isEmpty() ? getString(R.string.git_commit_empty) : null,
-                message -> runInBackground(() -> {
-                    GitBridge.GitResult add = GitBridge.runGitSync(
-                            this, new String[]{"add", "-A"}, projectDir);
-                    if (!add.ok()) {
-                        showResult(add);
-                        return;
-                    }
-                    GitBridge.GitResult commit = GitBridge.runGitSync(
-                            this, new String[]{"commit", "-m", message}, projectDir);
-                    showResult(commit);
-                    if (commit.ok()) {
-                        runOnUiThread(this::refresh);
-                    }
-                }));
+                message -> runGit(new String[]{"git", "commit", "-m", message}, true));
     }
 
-    /** Push or pull; an auth failure shows the token guidance. */
-    private void runPushPull(final boolean push) {
-        runInBackground(() -> {
-            GitBridge.GitResult result = GitBridge.runGitSync(
-                    this, new String[]{push ? "push" : "pull"}, projectDir);
-            if (!result.ok() && GitBridge.isAuthFailure(result.output)) {
-                runOnUiThread(() -> new AlertDialog.Builder(GitActivity.this)
-                        .setTitle(R.string.git_auth_title)
-                        .setMessage(R.string.git_auth_help)
-                        .setPositiveButton(android.R.string.ok, null)
-                        .show());
-                return;
-            }
-            showResult(result);
-            if (result.ok()) {
-                runOnUiThread(this::refresh);
-            }
-        });
+    private void cloneMenu() {
+        if (GitHubAccount.isConnected(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.git_clone)
+                    .setItems(new CharSequence[]{
+                            getString(R.string.git_my_repos),
+                            getString(R.string.git_clone_url)}, (d, which) -> {
+                        if (which == 0) {
+                            showMyRepos();
+                        } else {
+                            askCloneUrl();
+                        }
+                    })
+                    .show();
+        } else {
+            askCloneUrl();
+        }
     }
 
-    /** Turns the project into a repo, then refreshes. */
-    private void runInit() {
-        runInBackground(() -> {
-            GitBridge.GitResult result = GitBridge.runGitSync(
-                    this, new String[]{"init"}, projectDir);
-            showResult(result);
-            if (result.ok()) {
-                runOnUiThread(this::refresh);
-            }
-        });
-    }
-
-    /** Asks for the remote URL, then clones it next to this project. */
     private void askCloneUrl() {
         Dialogs.showTextInput(this, R.string.git_clone_title, R.string.git_clone_hint,
                 null,
-                text -> {
-                    if (text.contains("://") || text.startsWith("git@")) {
-                        return null;
-                    }
-                    return getString(R.string.git_clone_invalid);
-                },
-                url -> runInBackground(() -> {
-                    String name = GitBridge.deriveCloneName(url);
-                    if (name == null) {
-                        showToastOnUi(getString(R.string.git_clone_invalid));
-                        return;
-                    }
-                    File parent = projectDir.getParentFile();
-                    if (parent == null) {
-                        showToastOnUi(getString(R.string.git_clone_invalid));
-                        return;
-                    }
-                    File target = new File(parent, name);
-                    if (target.exists()) {
-                        showToastOnUi(getString(R.string.git_clone_exists));
-                        return;
-                    }
-                    GitBridge.GitResult result = GitBridge.runGitSync(
-                            this, new String[]{"clone", url, target.getAbsolutePath()}, parent);
-                    showResult(result);
-                    if (result.ok()) {
-                        showToastOnUi(getString(R.string.git_clone_done, name));
-                        runOnUiThread(this::finish);
-                    }
-                }));
+                text -> text.contains("://") || text.startsWith("git@")
+                        ? null : getString(R.string.git_clone_invalid),
+                this::cloneUrl);
+    }
+
+    private void cloneUrl(String url) {
+        String name = GitBridge.deriveCloneName(url);
+        File parent = projectDir.getParentFile();
+        if (name == null || parent == null) {
+            Toast.makeText(this, R.string.git_clone_invalid, Toast.LENGTH_LONG).show();
+            return;
+        }
+        File target = new File(parent, name);
+        if (target.exists()) {
+            Toast.makeText(this, R.string.git_clone_exists, Toast.LENGTH_LONG).show();
+            return;
+        }
+        runGit(new String[]{"git", "clone", url, target.getAbsolutePath()}, false);
     }
 
     // ------------------------------------------------------------------
-    // Helpers
+    // CLI plumbing
     // ------------------------------------------------------------------
 
-    /** Runs work on a background thread while the buttons stay disabled. */
-    private void runInBackground(final Runnable work) {
+    private interface LinesCallback {
+        void onLines(List<String> lines);
+    }
+
+    private void runGitCapture(String[] args, LinesCallback callback) {
+        CliBridge.runCli(this, args, projectDir, GitHubAccount.env(this),
+                new CliBridge.CliListener() {
+                    private final List<String> lines = new ArrayList<>();
+
+                    @Override public void onOutput(String line) {
+                        lines.add(line);
+                    }
+
+                    @Override public void onExit(int code) {
+                        runOnUiThread(() -> callback.onLines(lines));
+                    }
+                });
+    }
+
+    private void runGit(String[] args, boolean refreshAfter) {
         if (busy) {
             Toast.makeText(this, R.string.git_running, Toast.LENGTH_SHORT).show();
             return;
         }
-        busy = true;
-        setAllButtonsEnabled(false);
-        new Thread(() -> {
-            try {
-                work.run();
-            } finally {
-                busy = false;
-                runOnUiThread(() -> setAllButtonsEnabled(true));
-            }
-        }, "aixfy-git").start();
+        setBusy(true);
+        outputView.setText(R.string.git_loading);
+        CliBridge.runCli(this, args, projectDir, GitHubAccount.env(this),
+                new CliBridge.CliListener() {
+                    private final StringBuilder out = new StringBuilder();
+
+                    @Override public void onOutput(String line) {
+                        out.append(line).append('\n');
+                        final String snapshot = out.toString();
+                        runOnUiThread(() -> outputView.setText(snapshot));
+                    }
+
+                    @Override public void onExit(int code) {
+                        runOnUiThread(() -> {
+                            setBusy(false);
+                            if (code != 0) {
+                                Toast.makeText(GitActivity.this,
+                                        R.string.git_failed_short,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                            if (refreshAfter) {
+                                refresh();
+                            }
+                        });
+                    }
+                });
     }
 
-    /** Shows a finished command's output (or its error) in the output area. */
-    private void showResult(final GitBridge.GitResult result) {
-        runOnUiThread(() -> {
-            String text = result.output.trim();
-            if (text.isEmpty()) {
-                text = result.ok() ? getString(R.string.git_done)
-                        : getString(R.string.git_failed, result.code);
-            }
-            setOutput(text);
-            if (!result.ok()) {
-                Toast.makeText(GitActivity.this,
-                        getString(R.string.git_failed, result.code),
-                        Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private void showToastOnUi(final String message) {
-        runOnUiThread(() -> Toast.makeText(GitActivity.this,
-                message, Toast.LENGTH_LONG).show());
-    }
-
-    private void setHeader(String text) {
-        headerView.setText(text);
-    }
-
-    private void setStatus(String text) {
-        statusView.setText(text);
-    }
-
-    private void setLog(String text) {
-        logView.setText(text);
-    }
-
-    private void setOutput(String text) {
-        outputView.setText(text);
-    }
-
-    /** Repo actions (refresh/commit/push/pull) need a repo; clone works anywhere. */
-    private void setRepoButtonsEnabled(boolean enabled) {
-        refreshButton.setEnabled(enabled);
-        commitButton.setEnabled(enabled);
-        pushButton.setEnabled(enabled);
-        pullButton.setEnabled(enabled);
-        initButton.setEnabled(!enabled);
-        cloneButton.setEnabled(true);
-    }
-
-    private void setAllButtonsEnabled(boolean enabled) {
-        refreshButton.setEnabled(enabled);
-        commitButton.setEnabled(enabled);
-        pushButton.setEnabled(enabled);
-        pullButton.setEnabled(enabled);
-        cloneButton.setEnabled(enabled);
-        initButton.setEnabled(enabled);
-        if (enabled) {
-            // Re-apply the repo/not-a-repo state after the run.
-            boolean repo = GitBridge.isGitAvailable(GitActivity.this)
-                    && GitBridge.isRepo(projectDir);
-            refreshButton.setEnabled(repo);
-            commitButton.setEnabled(repo);
-            pushButton.setEnabled(repo);
-            pullButton.setEnabled(repo);
-            initButton.setEnabled(!repo);
+    private void setBusy(boolean value) {
+        busy = value;
+        for (Button button : buttons) {
+            button.setEnabled(!value);
         }
     }
 
-    private Button addButton(LinearLayout row, int textRes, View.OnClickListener onClick) {
+    // ------------------------------------------------------------------
+    // Small view helpers
+    // ------------------------------------------------------------------
+
+    private LinearLayout row() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        return row;
+    }
+
+    private TextView text(String value, int sp, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(sp);
+        view.setTextColor(getColor(R.color.aixfy_on_surface));
+        if (bold) {
+            view.setTypeface(null, Typeface.BOLD);
+        }
+        return view;
+    }
+
+    private TextView sectionTitle(int res) {
+        TextView view = text(getString(res), 16, true);
+        view.setPadding(0, dp(14), 0, dp(4));
+        return view;
+    }
+
+    private void addButton(LinearLayout row, int textRes, View.OnClickListener onClick) {
         Button button = new Button(this);
         button.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -408,12 +534,11 @@ public class GitActivity extends Activity {
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setOnClickListener(onClick);
+        buttons.add(button);
         row.addView(button);
-        return button;
     }
 
     private int dp(int value) {
-        float density = getResources().getDisplayMetrics().density;
-        return Math.round(value * density);
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }
