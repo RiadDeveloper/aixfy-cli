@@ -180,7 +180,7 @@
     <string name="git_failed">Git failed (exit %1$d) — see the output below.</string>
     <string name="git_running">Git is already running…</string>
     <string name="git_commit_title">Commit message</string>
-    <string name="git_commit_hint">What changed?</string>
+    <string name="git_commit_hint">Commit message — what changed?</string>
     <string name="git_commit_empty">Write a commit message first.</string>
     <string name="git_clone_title">Clone a repository</string>
     <string name="git_clone_hint">https://github.com/user/repo.git</string>
@@ -336,6 +336,7 @@ Binary file — viewable here, not editable as text.</string>
     <string name="git_branch_invalid">Use letters, digits, - _ / with no spaces.</string>
     <string name="git_branches">Branches</string>
     <string name="git_no_diff">No changes in this file.</string>
+    <string name="git_binary_diff">Binary file — no text diff to show.</string>
     <string name="git_failed_short">Git failed. See the output below.</string>
     <string name="git_signin">Sign in with GitHub</string>
     <string name="git_signin_help">No token to copy. You get a short code, enter it on GitHub in your browser, and approve — Aixfy connects by itself.</string>

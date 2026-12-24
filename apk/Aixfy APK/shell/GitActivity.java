@@ -8,12 +8,17 @@ import android.net.Uri;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -46,6 +51,7 @@ public class GitActivity extends Activity {
     private LinearLayout filesBox;
     private LinearLayout logBox;
     private TextView outputView;
+    private EditText commitInput;
     private final List<Button> buttons = new ArrayList<>();
     private volatile boolean busy;
 
@@ -92,14 +98,35 @@ public class GitActivity extends Activity {
         branchView.setOnClickListener(v -> showBranches());
         root.addView(branchView);
 
+        // The commit message lives on the screen itself, big
+        // enough to write properly — not a one-line dialog.
+        commitInput = new EditText(this);
+        commitInput.setHint(R.string.git_commit_hint);
+        commitInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        commitInput.setMinLines(2);
+        commitInput.setMaxLines(4);
+        commitInput.setGravity(Gravity.TOP | Gravity.START);
+        commitInput.setBackgroundResource(R.drawable.bg_text_field);
+        commitInput.setTextColor(getColor(R.color.aixfy_on_surface));
+        commitInput.setHintTextColor(getColor(R.color.aixfy_outline));
+        commitInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams commitParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        commitParams.topMargin = dp(10);
+        commitInput.setLayoutParams(commitParams);
+        root.addView(commitInput);
+
         LinearLayout row1 = row();
-        addButton(row1, R.string.git_refresh, v -> refresh());
-        addButton(row1, R.string.git_commit, v -> askCommit());
+        addButton(row1, R.string.git_commit, v -> doCommit());
         addButton(row1, R.string.git_push, v -> runGit(new String[]{"git", "push"}, true));
         addButton(row1, R.string.git_pull, v -> runGit(new String[]{"git", "pull"}, true));
         root.addView(row1);
 
         LinearLayout row2 = row();
+        addButton(row2, R.string.git_refresh, v -> refresh());
         addButton(row2, R.string.git_clone, v -> cloneMenu());
         addButton(row2, R.string.git_init, v -> runGit(new String[]{"git", "init"}, true));
         addButton(row2, R.string.git_branch_new, v -> askNewBranch());
@@ -539,21 +566,86 @@ public class GitActivity extends Activity {
         return row;
     }
 
+    /**
+     * The diff, VS Code style: added lines green, removed red,
+     * old/new line numbers in a muted gutter, hunk headers
+     * muted. The CLI sends the structured protocol (see
+     * git_diff.go); this only paints it.
+     */
     private void showDiff(final String path) {
         runGitCapture(new String[]{"git", "diff", path}, lines -> {
-            StringBuilder sb = new StringBuilder();
+            SpannableStringBuilder sb = new SpannableStringBuilder();
+            boolean any = false;
             for (String line : lines) {
-                if (!line.startsWith("DIFFFILE")) {
-                    sb.append(line).append('\n');
+                if (line.startsWith("DIFFFILE") || line.equals("NODIFF")) {
+                    continue;
                 }
+                any = true;
+                int start = sb.length();
+                if (line.equals("BINARY")) {
+                    sb.append(getString(R.string.git_binary_diff));
+                } else if (line.startsWith("@@")) {
+                    sb.append(line);
+                    sb.setSpan(new ForegroundColorSpan(
+                                    getColor(R.color.aixfy_on_surface_variant)),
+                            start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else if (line.startsWith("...")) {
+                    sb.append(line);
+                    sb.setSpan(new ForegroundColorSpan(
+                                    getColor(R.color.aixfy_on_surface_variant)),
+                            start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else if (line.length() > 2
+                        && (line.charAt(0) == '+' || line.charAt(0) == '-'
+                        || line.charAt(0) == ' ')) {
+                    char kind = line.charAt(0);
+                    String[] parts = line.substring(2).split(" ", kind == ' ' ? 3 : 2);
+                    String gutter;
+                    String text;
+                    if (kind == ' ' && parts.length >= 2) {
+                        gutter = String.format(java.util.Locale.ROOT,
+                                "%4s %4s  ", parts[0], parts[1]);
+                        text = parts.length == 3 ? parts[2] : "";
+                    } else if (kind != ' ' && parts.length >= 1) {
+                        gutter = kind == '+'
+                                ? String.format(java.util.Locale.ROOT,
+                                        "%4s %4s+ ", "", parts[0])
+                                : String.format(java.util.Locale.ROOT,
+                                        "%4s %4s- ", parts[0], "");
+                        text = parts.length == 2 ? parts[1] : "";
+                    } else {
+                        gutter = "";
+                        text = line;
+                    }
+                    sb.append(gutter);
+                    sb.setSpan(new ForegroundColorSpan(
+                                    getColor(R.color.aixfy_on_surface_variant)),
+                            start, start + gutter.length(),
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.append(text);
+                    if (kind == '+' || kind == '-') {
+                        sb.setSpan(new BackgroundColorSpan(getColor(kind == '+'
+                                        ? R.color.aixfy_success_container
+                                        : R.color.aixfy_error_container)),
+                                start, sb.length(),
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                } else {
+                    sb.append(line);
+                }
+                sb.append('\n');
             }
-            TextView view = text(sb.length() == 0
-                    ? getString(R.string.git_no_diff) : sb.toString(), 12, false);
+            TextView view = new TextView(this);
+            view.setText(any ? sb : getString(R.string.git_no_diff));
+            view.setTextSize(12);
             view.setTypeface(Typeface.MONOSPACE);
-            int pad = dp(16);
+            view.setTextColor(getColor(R.color.aixfy_on_surface));
+            view.setTextIsSelectable(true);
+            int pad = dp(12);
             view.setPadding(pad, pad, pad, pad);
+            HorizontalScrollView hScroll = new HorizontalScrollView(this);
+            hScroll.addView(view);
             ScrollView scroll = new ScrollView(this);
-            scroll.addView(view);
+            scroll.addView(hScroll);
             new AlertDialog.Builder(this)
                     .setTitle(path)
                     .setView(scroll)
@@ -594,11 +686,16 @@ public class GitActivity extends Activity {
                 name -> runGit(new String[]{"git", "branch-create", name}, true));
     }
 
-    private void askCommit() {
-        Dialogs.showTextInput(this, R.string.git_commit_title, R.string.git_commit_hint,
-                null,
-                text -> text.isEmpty() ? getString(R.string.git_commit_empty) : null,
-                message -> runGit(new String[]{"git", "commit", "-m", message}, true));
+    private void doCommit() {
+        String message = commitInput.getText().toString().trim();
+        if (message.isEmpty()) {
+            commitInput.setError(getString(R.string.git_commit_empty));
+            commitInput.requestFocus();
+            return;
+        }
+        commitInput.setError(null);
+        runGit(new String[]{"git", "commit", "-m", message}, true,
+                () -> commitInput.setText(""));
     }
 
     private void cloneMenu() {
@@ -667,6 +764,10 @@ public class GitActivity extends Activity {
     }
 
     private void runGit(String[] args, boolean refreshAfter) {
+        runGit(args, refreshAfter, null);
+    }
+
+    private void runGit(String[] args, boolean refreshAfter, Runnable onSuccess) {
         if (busy) {
             Toast.makeText(this, R.string.git_running, Toast.LENGTH_SHORT).show();
             return;
@@ -690,6 +791,8 @@ public class GitActivity extends Activity {
                                 Toast.makeText(GitActivity.this,
                                         R.string.git_failed_short,
                                         Toast.LENGTH_LONG).show();
+                            } else if (onSuccess != null) {
+                                onSuccess.run();
                             }
                             if (refreshAfter) {
                                 refresh();

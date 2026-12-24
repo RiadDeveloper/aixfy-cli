@@ -451,7 +451,7 @@ func newGitCmd() *cobra.Command {
 					}
 				}
 				newBytes, _ := os.ReadFile(filepath.Join(root, p))
-				printLineDiff(oldText, string(newBytes))
+				printLineDiff(os.Stdout, oldText, string(newBytes))
 			}
 		},
 	}
@@ -565,43 +565,4 @@ func githubAPI(path string, parse func([]byte) (string, error)) (string, error) 
 		return "", fmt.Errorf("GitHub API error %d", resp.StatusCode)
 	}
 	return parse(body)
-}
-
-// printLineDiff prints a simple line diff (removed lines with -,
-// added with +), capped so a huge file cannot flood the app.
-func printLineDiff(oldText, newText string) {
-	oldLines := strings.Split(oldText, "\n")
-	newLines := strings.Split(newText, "\n")
-	oldSet := map[string]int{}
-	for _, l := range oldLines {
-		oldSet[l]++
-	}
-	newSet := map[string]int{}
-	for _, l := range newLines {
-		newSet[l]++
-	}
-	shown := 0
-	for _, l := range oldLines {
-		if newSet[l] > 0 {
-			newSet[l]--
-			continue
-		}
-		if shown < 400 {
-			fmt.Println("-" + l)
-		}
-		shown++
-	}
-	for _, l := range newLines {
-		if oldSet[l] > 0 {
-			oldSet[l]--
-			continue
-		}
-		if shown < 400 {
-			fmt.Println("+" + l)
-		}
-		shown++
-	}
-	if shown > 400 {
-		fmt.Printf("... %d more changed lines\n", shown-400)
-	}
 }
