@@ -34,7 +34,7 @@ public final class SyntaxHighlighter {
     private SyntaxHighlighter() {}
 
     /** Above this many characters the editor stays plain (perf guard). */
-    public static final int MAX_HIGHLIGHT_CHARS = 150_000;
+    public static final int MAX_HIGHLIGHT_CHARS = 80_000;
 
     // --- span types: distinct classes so each pass can clear only its own
     static final class SyntaxSpan extends ForegroundColorSpan {

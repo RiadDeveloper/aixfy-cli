@@ -6,6 +6,13 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -111,6 +118,227 @@ public final class GitBridge {
                     }
                 })
                 .show();
+    }
+
+
+    public interface RepoPickListener {
+        void onPick(String cloneUrl);
+    }
+
+    /**
+     * My Repositories picker: skeleton cards shimmer while the
+     * account's repositories load, then each repository is a card
+     * (initial avatar, name, owner, Private/Public pill). Tapping
+     * a card hands its clone URL to the caller (clone or connect).
+     */
+    public static void showRepoPicker(Activity activity, File workDir,
+                                      RepoPickListener listener) {
+        int pad = dp(activity, 16);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(pad, pad, pad, pad);
+
+        TextView loading = new TextView(activity);
+        loading.setText(R.string.git_repos_loading);
+        loading.setTextSize(14);
+        loading.setTextColor(activity.getColor(
+                R.color.aixfy_on_surface_variant));
+        loading.setPadding(0, 0, 0, dp(activity, 12));
+        body.addView(loading);
+
+        LinearLayout skeleton = new LinearLayout(activity);
+        skeleton.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < 5; i++) {
+            skeleton.addView(skeletonCard(activity));
+        }
+        AlphaAnimation pulse = new AlphaAnimation(0.35f, 1f);
+        pulse.setDuration(650);
+        pulse.setRepeatMode(Animation.REVERSE);
+        pulse.setRepeatCount(Animation.INFINITE);
+        skeleton.startAnimation(pulse);
+        body.addView(skeleton);
+
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        body.addView(list);
+
+        ScrollView scroll = new ScrollView(activity);
+        scroll.addView(body);
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle(R.string.git_my_repos)
+                .setView(scroll)
+                .setNegativeButton(R.string.cancel, null)
+                .create();
+        dialog.show();
+
+        CliBridge.runCli(activity, new String[]{"git", "repos"}, workDir,
+                GitHubAccount.env(activity), new CliBridge.CliListener() {
+                    private final java.util.List<String[]> repos =
+                            new java.util.ArrayList<>();
+                    private final StringBuilder out = new StringBuilder();
+
+                    @Override public void onOutput(String line) {
+                        out.append(line).append('\n');
+                        if (line.startsWith("REPO ")) {
+                            String[] parts = line.split(" ");
+                            if (parts.length >= 4) {
+                                repos.add(parts);
+                            }
+                        }
+                    }
+
+                    @Override public void onExit(int code) {
+                        activity.runOnUiThread(() -> {
+                            skeleton.clearAnimation();
+                            skeleton.setVisibility(View.GONE);
+                            loading.setVisibility(View.GONE);
+                            if (code != 0) {
+                                dialog.dismiss();
+                                showGitError(activity, out.toString());
+                                return;
+                            }
+                            if (repos.isEmpty()) {
+                                TextView empty = new TextView(activity);
+                                empty.setText(R.string.git_no_repos);
+                                empty.setTextSize(14);
+                                list.addView(empty);
+                                return;
+                            }
+                            for (String[] repo : repos) {
+                                list.addView(repoCard(activity, repo,
+                                        url -> {
+                                            dialog.dismiss();
+                                            listener.onPick(url);
+                                        }));
+                            }
+                        });
+                    }
+                });
+    }
+
+    private static View skeletonCard(Activity activity) {
+        LinearLayout card = card(activity);
+        View avatar = new View(activity);
+        avatar.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(activity, 40), dp(activity, 40)));
+        avatar.setBackground(skeletonShape(activity, 20));
+        card.addView(avatar);
+        LinearLayout lines = new LinearLayout(activity);
+        lines.setOrientation(LinearLayout.VERTICAL);
+        lines.setPadding(dp(activity, 12), 0, 0, 0);
+        lines.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        View title = new View(activity);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(activity, 150), dp(activity, 14)));
+        title.setBackground(skeletonShape(activity, 7));
+        lines.addView(title);
+        View sub = new View(activity);
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(
+                dp(activity, 90), dp(activity, 11));
+        subParams.topMargin = dp(activity, 8);
+        sub.setLayoutParams(subParams);
+        sub.setBackground(skeletonShape(activity, 6));
+        lines.addView(sub);
+        card.addView(lines);
+        return card;
+    }
+
+    private static View repoCard(Activity activity, String[] repo,
+                                 RepoPickListener listener) {
+        String fullName = repo[1];
+        String url = repo[2];
+        boolean priv = "private".equals(repo[3]);
+        String name = fullName.contains("/")
+                ? fullName.substring(fullName.indexOf('/') + 1) : fullName;
+        String owner = fullName.contains("/")
+                ? fullName.substring(0, fullName.indexOf('/')) : "";
+
+        LinearLayout card = card(activity);
+        card.setOnClickListener(v -> listener.onPick(url));
+
+        TextView avatar = new TextView(activity);
+        avatar.setText(name.isEmpty() ? "?"
+                : name.substring(0, 1).toUpperCase(java.util.Locale.ROOT));
+        avatar.setTextSize(17);
+        avatar.setTypeface(null, Typeface.BOLD);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setTextColor(activity.getColor(R.color.aixfy_on_primary));
+        avatar.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(activity, 40), dp(activity, 40)));
+        GradientDrawable avatarBg = new GradientDrawable();
+        avatarBg.setShape(GradientDrawable.OVAL);
+        avatarBg.setColor(activity.getColor(R.color.aixfy_primary));
+        avatar.setBackground(avatarBg);
+        card.addView(avatar);
+
+        LinearLayout texts = new LinearLayout(activity);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(activity, 12), 0, dp(activity, 8), 0);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView nameView = new TextView(activity);
+        nameView.setText(name);
+        nameView.setTextSize(15);
+        nameView.setTypeface(null, Typeface.BOLD);
+        nameView.setTextColor(activity.getColor(R.color.aixfy_on_surface));
+        nameView.setSingleLine(true);
+        texts.addView(nameView);
+        TextView ownerView = new TextView(activity);
+        ownerView.setText(owner);
+        ownerView.setTextSize(13);
+        ownerView.setTextColor(activity.getColor(
+                R.color.aixfy_on_surface_variant));
+        ownerView.setSingleLine(true);
+        texts.addView(ownerView);
+        card.addView(texts);
+
+        TextView pill = new TextView(activity);
+        pill.setText(priv ? R.string.git_repo_private_pill
+                : R.string.git_repo_public_pill);
+        pill.setTextSize(11);
+        pill.setTypeface(null, Typeface.BOLD);
+        pill.setTextColor(activity.getColor(priv
+                ? R.color.aixfy_on_primary_container
+                : R.color.aixfy_success));
+        pill.setPadding(dp(activity, 9), dp(activity, 4),
+                dp(activity, 9), dp(activity, 4));
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setCornerRadius(dp(activity, 20));
+        pillBg.setColor(activity.getColor(priv
+                ? R.color.aixfy_primary_container
+                : R.color.aixfy_success_container));
+        pill.setBackground(pillBg);
+        card.addView(pill);
+        return card;
+    }
+
+    private static LinearLayout card(Activity activity) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(activity, 12), dp(activity, 10),
+                dp(activity, 12), dp(activity, 10));
+        card.setBackgroundResource(R.drawable.bg_card);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(activity, 8);
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    private static GradientDrawable skeletonShape(Activity activity,
+                                                  int radiusDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(activity, radiusDp));
+        shape.setColor(activity.getColor(R.color.aixfy_surface_container_high));
+        return shape;
+    }
+
+    private static int dp(Activity activity, int value) {
+        return Math.round(value * activity.getResources()
+                .getDisplayMetrics().density);
     }
 
     /** True when {@code dir} is (or is inside) a git working tree. */

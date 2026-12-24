@@ -156,6 +156,9 @@ public class GitActivity extends Activity {
         addButton(row1, R.string.git_commit, v -> doCommit());
         addButton(row1, R.string.git_push, v -> runGit(new String[]{"git", "push"}, true));
         addButton(row1, R.string.git_pull, v -> runGit(new String[]{"git", "pull"}, true));
+        addButton(row1, R.string.git_sync, v -> runGit(
+                new String[]{"git", "pull"}, false,
+                () -> runGit(new String[]{"git", "push"}, true)));
         root.addView(row1);
 
         LinearLayout row2 = row();
@@ -517,28 +520,7 @@ public class GitActivity extends Activity {
     }
 
     private void showMyRepos() {
-        runGitCapture(new String[]{"git", "repos"}, lines -> {
-            List<String> names = new ArrayList<>();
-            List<String> urls = new ArrayList<>();
-            for (String line : lines) {
-                if (line.startsWith("REPO ")) {
-                    String[] parts = line.split(" ");
-                    if (parts.length >= 3) {
-                        names.add(parts[1] + ("private".equals(parts[3]) ? "  (private)" : ""));
-                        urls.add(parts[2]);
-                    }
-                }
-            }
-            if (names.isEmpty()) {
-                Toast.makeText(this, R.string.git_no_repos, Toast.LENGTH_LONG).show();
-                return;
-            }
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.git_my_repos)
-                    .setItems(names.toArray(new CharSequence[0]),
-                            (d, which) -> cloneUrl(urls.get(which)))
-                    .show();
-        });
+        GitBridge.showRepoPicker(this, projectDir, this::cloneUrl);
     }
 
     // ------------------------------------------------------------------
@@ -875,30 +857,7 @@ public class GitActivity extends Activity {
     }
 
     private void showMyReposForConnect() {
-        runGitCapture(new String[]{"git", "repos"}, lines -> {
-            List<String> names = new ArrayList<>();
-            List<String> urls = new ArrayList<>();
-            for (String line : lines) {
-                if (line.startsWith("REPO ")) {
-                    String[] parts = line.split(" ");
-                    if (parts.length >= 4) {
-                        names.add(parts[1]
-                                + ("private".equals(parts[3]) ? "  (private)" : ""));
-                        urls.add(parts[2]);
-                    }
-                }
-            }
-            if (names.isEmpty()) {
-                Toast.makeText(this, R.string.git_no_repos,
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.git_my_repos)
-                    .setItems(names.toArray(new CharSequence[0]),
-                            (d, which) -> connectRemote(urls.get(which)))
-                    .show();
-        });
+        GitBridge.showRepoPicker(this, projectDir, this::connectRemote);
     }
 
     private void connectRemote(String url) {

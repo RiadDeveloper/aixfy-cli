@@ -439,10 +439,36 @@ public class EditorActivity extends Activity {
     // File tree (collapsible, nested, rename/delete via long-press)
     // ------------------------------------------------------------------
 
+    private int treeGeneration;
+
+    /** Explorer refresh off the UI thread: big trees never freeze taps. */
     private void refreshTree() {
-        entries.clear();
-        collectEntries(projectDir, 0, entries);
-        adapter.notifyDataSetChanged();
+        final int generation = ++treeGeneration;
+        final java.util.Set<String> collapsed =
+                new java.util.HashSet<>(collapsedDirs);
+        if (entries.isEmpty() && fileList != null) {
+            fileList.setAlpha(0.4f);
+        }
+        new Thread(() -> {
+            List<FileEntry> fresh = new ArrayList<>();
+            List<FileTree.Entry> walked = new ArrayList<>();
+            FileTree.walk(projectDir, new HashSet<>(HIDDEN_DIRS),
+                    FileTree.DEFAULT_MAX_DEPTH,
+                    child -> !collapsed.contains(child.getAbsolutePath()),
+                    walked);
+            for (FileTree.Entry entry : walked) {
+                fresh.add(new FileEntry(entry.file, entry.depth));
+            }
+            runOnUiThread(() -> {
+                if (generation != treeGeneration || isFinishing()) {
+                    return;
+                }
+                entries.clear();
+                entries.addAll(fresh);
+                adapter.notifyDataSetChanged();
+                fileList.animate().alpha(1f).setDuration(160).start();
+            });
+        }, "aixfy-tree").start();
     }
 
     /** Depth-first tree walk, via {@link FileTree} (cycle/depth-safe). */
@@ -504,20 +530,34 @@ public class EditorActivity extends Activity {
             showViewer(file);
             return;
         }
-        String text;
-        try {
-            text = new String(FileIo.readFileBytes(file), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
-            return;
-        }
-        OpenTab tab = new OpenTab(file);
-        tab.text = text;
-        tabs.add(tab);
-        switchTab(tab);
-        selectedDir = file.getParentFile();
-        deleteButton.setVisibility(View.VISIBLE);
-        persistTabs();
+        // Read off the UI thread: a big file must never freeze
+        // the tap that opened it. The tab appears when ready.
+        Toast.makeText(this, getString(R.string.editor_loading_file,
+                file.getName()), Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final String text;
+            try {
+                text = new String(FileIo.readFileBytes(file),
+                        StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                runOnUiThread(() -> Toast.makeText(this,
+                        R.string.editor_open_failed,
+                        Toast.LENGTH_LONG).show());
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || tabFor(file) != null) {
+                    return;
+                }
+                OpenTab tab = new OpenTab(file);
+                tab.text = text;
+                tabs.add(tab);
+                switchTab(tab);
+                selectedDir = file.getParentFile();
+                deleteButton.setVisibility(View.VISIBLE);
+                persistTabs();
+            });
+        }, "aixfy-open").start();
     }
 
     private void switchTab(OpenTab tab) {
@@ -864,6 +904,10 @@ public class EditorActivity extends Activity {
             if (loading || applyingEdit) {
                 return;
             }
+            if (s.length() > EditHistory.MAX_TEXT_CHARS) {
+                pendingHistoryText = null;
+                return;
+            }
             pendingHistoryText = s.toString();
             pendingHistorySel = codeEdit.getSelectionStart();
         }
@@ -984,12 +1028,25 @@ public class EditorActivity extends Activity {
         return text.subSequence(start, end).toString();
     }
 
+    private int gutterLines = -1;
+
     private void updateGutter() {
         if (gutter.getVisibility() != View.VISIBLE) {
             return;
         }
         Editable text = codeEdit.getText();
-        int lines = text == null ? 1 : text.toString().split("\n", -1).length;
+        int lines = 1;
+        if (text != null) {
+            for (int i = 0; i < text.length(); i++) {
+                if (text.charAt(i) == '\n') {
+                    lines++;
+                }
+            }
+        }
+        if (lines == gutterLines) {
+            return;
+        }
+        gutterLines = lines;
         StringBuilder numbers = new StringBuilder(lines * 3);
         for (int i = 1; i <= lines; i++) {
             numbers.append(i).append('\n');
@@ -999,7 +1056,10 @@ public class EditorActivity extends Activity {
 
     private void scheduleHighlight() {
         uiHandler.removeCallbacks(highlightRunnable);
-        uiHandler.postDelayed(highlightRunnable, HIGHLIGHT_DELAY_MS);
+        Editable text = codeEdit == null ? null : codeEdit.getText();
+        long delay = text != null && text.length() > 40_000
+                ? 700 : HIGHLIGHT_DELAY_MS;
+        uiHandler.postDelayed(highlightRunnable, delay);
     }
 
     private void refreshCursorSpans() {

@@ -168,6 +168,7 @@
     <string name="git_commit">Commit</string>
     <string name="git_push">Push</string>
     <string name="git_pull">Pull</string>
+    <string name="git_sync">Sync</string>
     <string name="git_clone">Clone</string>
     <string name="git_init">Init</string>
     <string name="git_loading">Loading…</string>
@@ -269,6 +270,7 @@
     <string name="editor_image_info">%1$s · %2$s</string>
     <string name="editor_binary_info">%1$s · %2$s
 Binary file — viewable here, not editable as text.</string>
+    <string name="editor_loading_file">Opening %1$s…</string>
     <string name="editor_file_too_big">That file is over 1 MB — too big to open here.</string>
 
     <!-- Terminal (Stitch redesign) -->
@@ -372,4 +374,7 @@ Binary file — viewable here, not editable as text.</string>
     <string name="git_remote_connected">Connected to %1$s</string>
     <string name="git_connect_existing_url">Connect by URL</string>
     <string name="git_source_control">SOURCE CONTROL</string>
+    <string name="git_repos_loading">Loading your repositories…</string>
+    <string name="git_repo_private_pill">Private</string>
+    <string name="git_repo_public_pill">Public</string>
 </resources>

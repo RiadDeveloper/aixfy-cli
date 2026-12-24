@@ -544,39 +544,7 @@ public class MainActivity extends Activity {
 
     /** My repositories, picked one clones into the projects folder. */
     private void showMyReposForClone() {
-        CliBridge.runCli(this, new String[]{"git", "repos"}, projectsDir,
-                GitHubAccount.env(this), new CliBridge.CliListener() {
-                    private final List<String> names = new ArrayList<>();
-                    private final List<String> urls = new ArrayList<>();
-
-                    @Override public void onOutput(String line) {
-                        if (line.startsWith("REPO ")) {
-                            String[] parts = line.split(" ");
-                            if (parts.length >= 4) {
-                                names.add(parts[1]
-                                        + ("private".equals(parts[3])
-                                        ? "  (private)" : ""));
-                                urls.add(parts[2]);
-                            }
-                        }
-                    }
-
-                    @Override public void onExit(int code) {
-                        runOnUiThread(() -> {
-                            if (names.isEmpty()) {
-                                Toast.makeText(MainActivity.this,
-                                        R.string.git_no_repos,
-                                        Toast.LENGTH_LONG).show();
-                                return;
-                            }
-                            new AlertDialog.Builder(MainActivity.this)
-                                    .setTitle(R.string.git_my_repos)
-                                    .setItems(names.toArray(new CharSequence[0]),
-                                            (d, which) -> cloneFromHome(urls.get(which)))
-                                    .show();
-                        });
-                    }
-                });
+        GitBridge.showRepoPicker(this, projectsDir, this::cloneFromHome);
     }
 
     private void cloneFromHome(String url) {
