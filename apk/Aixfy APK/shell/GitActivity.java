@@ -48,7 +48,12 @@ public class GitActivity extends Activity {
     private String themeAtCreate;
     private TextView accountView;
     private TextView branchView;
-    private LinearLayout filesBox;
+    private TextView remoteView;
+    private LinearLayout publishBox;
+    private TextView stagedTitle;
+    private LinearLayout stagedBox;
+    private TextView changesTitle;
+    private LinearLayout changesBox;
     private LinearLayout logBox;
     private TextView outputView;
     private EditText commitInput;
@@ -84,6 +89,11 @@ public class GitActivity extends Activity {
         int pad = dp(16);
         root.setPadding(pad, pad, pad, pad);
 
+        TextView eyebrow = text(getString(R.string.git_source_control), 11, true);
+        eyebrow.setTextColor(getColor(R.color.aixfy_primary));
+        eyebrow.setLetterSpacing(0.18f);
+        root.addView(eyebrow);
+
         TextView title = text(getString(R.string.git_title, projectDir.getName()), 20, true);
         root.addView(title);
 
@@ -97,6 +107,29 @@ public class GitActivity extends Activity {
         branchView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
         branchView.setOnClickListener(v -> showBranches());
         root.addView(branchView);
+
+        remoteView = text("", 13, false);
+        remoteView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        root.addView(remoteView);
+
+        // Publish card: shown when the project has no GitHub
+        // remote yet (VS Code's "Publish to GitHub").
+        publishBox = new LinearLayout(this);
+        publishBox.setOrientation(LinearLayout.VERTICAL);
+        publishBox.setBackgroundResource(R.drawable.bg_card);
+        publishBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams publishParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        publishParams.topMargin = dp(10);
+        publishBox.setLayoutParams(publishParams);
+        TextView publishHelp = text(getString(R.string.git_publish_help), 14, false);
+        publishBox.addView(publishHelp);
+        LinearLayout publishRow = row();
+        addButton(publishRow, R.string.git_publish, v -> publishMenu());
+        publishBox.addView(publishRow);
+        publishBox.setVisibility(View.GONE);
+        root.addView(publishBox);
 
         // The commit message lives on the screen itself, big
         // enough to write properly — not a one-line dialog.
@@ -138,10 +171,17 @@ public class GitActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        body.addView(sectionTitle(R.string.git_status_title));
-        filesBox = new LinearLayout(this);
-        filesBox.setOrientation(LinearLayout.VERTICAL);
-        body.addView(filesBox);
+        stagedTitle = sectionTitle(R.string.git_staged_title);
+        body.addView(stagedTitle);
+        stagedBox = new LinearLayout(this);
+        stagedBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(stagedBox);
+
+        changesTitle = sectionTitle(R.string.git_changes_title);
+        body.addView(changesTitle);
+        changesBox = new LinearLayout(this);
+        changesBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(changesBox);
 
         body.addView(sectionTitle(R.string.git_log_title));
         logBox = new LinearLayout(this);
@@ -509,28 +549,62 @@ public class GitActivity extends Activity {
         updateAccountLine();
         if (!GitBridge.isRepo(projectDir)) {
             branchView.setText(R.string.git_not_repo);
-            filesBox.removeAllViews();
+            remoteView.setText("");
+            publishBox.setVisibility(View.VISIBLE);
+            stagedBox.removeAllViews();
+            changesBox.removeAllViews();
+            stagedTitle.setText(R.string.git_staged_title);
+            changesTitle.setText(R.string.git_changes_title);
             logBox.removeAllViews();
             return;
         }
         runGitCapture(new String[]{"git", "status"}, lines -> {
-            filesBox.removeAllViews();
+            stagedBox.removeAllViews();
+            changesBox.removeAllViews();
+            int stagedCount = 0;
+            int changesCount = 0;
             boolean clean = false;
             for (String line : lines) {
                 if (line.startsWith("BRANCH ")) {
                     branchView.setText(getString(R.string.git_branch,
-                            line.substring(7).trim()) + "  ▾");
-                } else if (line.startsWith("FILE ")) {
-                    String rest = line.substring(5);
-                    char code = rest.length() > 0 ? rest.charAt(0) : '?';
-                    String path = rest.length() > 2 ? rest.substring(2) : rest;
-                    filesBox.addView(fileRow(code, path));
+                            line.substring(7).trim()) + "  \u25be");
+                } else if (line.startsWith("REMOTE ")) {
+                    remoteView.setText(getString(R.string.git_remote_connected,
+                            line.substring(7).trim()));
+                    publishBox.setVisibility(View.GONE);
+                } else if (line.equals("NOREMOTE")) {
+                    remoteView.setText("");
+                    publishBox.setVisibility(View.VISIBLE);
+                } else if (line.startsWith("FILE ") && line.length() > 8) {
+                    char staged = line.charAt(5);
+                    char work = line.charAt(6);
+                    String path = line.substring(8);
+                    if (staged != '.' && staged != '?') {
+                        stagedBox.addView(fileRow(staged, path, true));
+                        stagedCount++;
+                    }
+                    if (work != '.') {
+                        changesBox.addView(fileRow(work, path, false));
+                        changesCount++;
+                    }
                 } else if (line.equals("CLEAN")) {
                     clean = true;
                 }
             }
-            if (clean || filesBox.getChildCount() == 0) {
-                filesBox.addView(text(getString(R.string.git_clean), 14, false));
+            stagedTitle.setText(getString(R.string.git_staged_title)
+                    + (stagedCount > 0 ? "  " + stagedCount : ""));
+            changesTitle.setText(getString(R.string.git_changes_title)
+                    + (changesCount > 0 ? "  " + changesCount : ""));
+            if (stagedCount > 0) {
+                stagedBox.addView(sectionAction(R.string.git_unstage_all,
+                        v -> runGit(new String[]{"git", "unstage"}, true)));
+            }
+            if (changesCount > 0) {
+                changesBox.addView(sectionAction(R.string.git_stage_all,
+                        v -> runGit(new String[]{"git", "add"}, true)));
+            }
+            if (clean || (stagedCount == 0 && changesCount == 0)) {
+                changesBox.addView(text(getString(R.string.git_clean), 14, false));
             }
         });
         runGitCapture(new String[]{"git", "log"}, lines -> {
@@ -548,20 +622,56 @@ public class GitActivity extends Activity {
         });
     }
 
-    private View fileRow(char code, final String path) {
+    private TextView sectionAction(int textRes, View.OnClickListener onClick) {
+        TextView action = text(getString(textRes), 13, true);
+        action.setTextColor(getColor(R.color.aixfy_primary));
+        action.setPadding(0, dp(6), 0, dp(6));
+        action.setOnClickListener(onClick);
+        return action;
+    }
+
+    private View fileRow(char code, final String path, final boolean staged) {
         LinearLayout row = row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(6), 0, dp(6));
+        row.setPadding(dp(8), dp(7), dp(8), dp(7));
+        row.setBackgroundResource(R.drawable.bg_card);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.bottomMargin = dp(6);
+        row.setLayoutParams(rowParams);
         TextView badge = text(String.valueOf(code), 13, true);
         badge.setTextColor(getColor(code == 'D' ? R.color.aixfy_error
                 : code == '?' ? R.color.aixfy_on_surface_variant
-                : R.color.aixfy_success));
+                : staged ? R.color.aixfy_success
+                : R.color.aixfy_primary));
         badge.setPadding(0, 0, dp(10), 0);
         row.addView(badge);
         TextView name = text(path, 14, false);
         name.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(name);
+        TextView action = text(getString(staged
+                ? R.string.git_unstage : R.string.git_stage), 13, true);
+        action.setTextColor(getColor(R.color.aixfy_primary));
+        action.setPadding(dp(8), dp(4), dp(4), dp(4));
+        action.setOnClickListener(v -> runGit(staged
+                ? new String[]{"git", "unstage", path}
+                : new String[]{"git", "add", path}, true));
+        row.addView(action);
+        if (!staged) {
+            TextView discard = text(getString(R.string.git_discard), 13, true);
+            discard.setTextColor(getColor(R.color.aixfy_error));
+            discard.setPadding(dp(8), dp(4), dp(4), dp(4));
+            discard.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setMessage(getString(R.string.git_discard_confirm, path))
+                    .setPositiveButton(R.string.git_discard,
+                            (d, which) -> runGit(
+                                    new String[]{"git", "discard", path}, true))
+                    .setNegativeButton(R.string.cancel, null)
+                    .show());
+            row.addView(discard);
+        }
         row.setOnClickListener(v -> showDiff(path));
         return row;
     }
@@ -698,6 +808,108 @@ public class GitActivity extends Activity {
                 () -> commitInput.setText(""));
     }
 
+    /** Publish to GitHub: new repository, or connect an existing one. */
+    private void publishMenu() {
+        if (!GitHubAccount.isConnected(this)) {
+            askConnect();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.git_publish)
+                .setItems(new CharSequence[]{
+                        getString(R.string.git_publish_new),
+                        getString(R.string.git_publish_existing)}, (d, which) -> {
+                    if (which == 0) {
+                        askPublishName();
+                    } else {
+                        connectExistingMenu();
+                    }
+                })
+                .show();
+    }
+
+    private void askPublishName() {
+        Dialogs.showTextInput(this, R.string.git_publish_new,
+                R.string.git_repo_name_hint, projectDir.getName(),
+                text -> text.isEmpty() || text.contains(" ")
+                        ? getString(R.string.git_branch_invalid) : null,
+                name -> new AlertDialog.Builder(this)
+                        .setTitle(name)
+                        .setItems(new CharSequence[]{
+                                getString(R.string.git_repo_private),
+                                getString(R.string.git_repo_public)}, (d, which) -> {
+                            if (!GitBridge.isRepo(projectDir)) {
+                                runGit(new String[]{"git", "init"}, false,
+                                        () -> publish(name, which == 0));
+                            } else {
+                                publish(name, which == 0);
+                            }
+                        })
+                        .show());
+    }
+
+    private void publish(String name, boolean priv) {
+        runGit(new String[]{"git", "publish", "--name", name,
+                "--private=" + priv}, true);
+    }
+
+    private void connectExistingMenu() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.git_publish_existing)
+                .setItems(new CharSequence[]{
+                        getString(R.string.git_my_repos),
+                        getString(R.string.git_connect_existing_url)}, (d, which) -> {
+                    if (which == 0) {
+                        showMyReposForConnect();
+                    } else {
+                        Dialogs.showTextInput(this,
+                                R.string.git_connect_existing_url,
+                                R.string.git_clone_hint, null,
+                                text -> GitBridge.isCloneInput(text)
+                                        ? null
+                                        : getString(R.string.git_clone_invalid),
+                                this::connectRemote);
+                    }
+                })
+                .show();
+    }
+
+    private void showMyReposForConnect() {
+        runGitCapture(new String[]{"git", "repos"}, lines -> {
+            List<String> names = new ArrayList<>();
+            List<String> urls = new ArrayList<>();
+            for (String line : lines) {
+                if (line.startsWith("REPO ")) {
+                    String[] parts = line.split(" ");
+                    if (parts.length >= 4) {
+                        names.add(parts[1]
+                                + ("private".equals(parts[3]) ? "  (private)" : ""));
+                        urls.add(parts[2]);
+                    }
+                }
+            }
+            if (names.isEmpty()) {
+                Toast.makeText(this, R.string.git_no_repos,
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.git_my_repos)
+                    .setItems(names.toArray(new CharSequence[0]),
+                            (d, which) -> connectRemote(urls.get(which)))
+                    .show();
+        });
+    }
+
+    private void connectRemote(String url) {
+        if (!GitBridge.isRepo(projectDir)) {
+            runGit(new String[]{"git", "init"}, false,
+                    () -> runGit(new String[]{"git", "remote", url}, true));
+        } else {
+            runGit(new String[]{"git", "remote", url}, true);
+        }
+    }
+
     private void cloneMenu() {
         if (GitHubAccount.isConnected(this)) {
             new AlertDialog.Builder(this)
@@ -720,7 +932,7 @@ public class GitActivity extends Activity {
     private void askCloneUrl() {
         Dialogs.showTextInput(this, R.string.git_clone_title, R.string.git_clone_hint,
                 null,
-                text -> text.contains("://") || text.startsWith("git@")
+                text -> GitBridge.isCloneInput(text)
                         ? null : getString(R.string.git_clone_invalid),
                 this::cloneUrl);
     }
@@ -788,9 +1000,8 @@ public class GitActivity extends Activity {
                         runOnUiThread(() -> {
                             setBusy(false);
                             if (code != 0) {
-                                Toast.makeText(GitActivity.this,
-                                        R.string.git_failed_short,
-                                        Toast.LENGTH_LONG).show();
+                                GitBridge.showGitError(GitActivity.this,
+                                        out.toString());
                             } else if (onSuccess != null) {
                                 onSuccess.run();
                             }

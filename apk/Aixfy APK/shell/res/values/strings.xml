@@ -351,4 +351,25 @@ Binary file — viewable here, not editable as text.</string>
     <string name="git_clone_running">Cloning %1$s…</string>
     <string name="git_clone_connect_first">This repository needs GitHub sign-in (it may be private). Connect your GitHub account first, then clone again.</string>
     <string name="git_clone_no_access">GitHub sign-in did not give access to this repository. Check the URL and that your account can open it.</string>
+    <string name="git_failed_title">Git failed</string>
+    <string name="git_copy_output">Copy</string>
+    <string name="git_copied">Copied</string>
+    <string name="git_staged_title">Staged Changes</string>
+    <string name="git_changes_title">Changes</string>
+    <string name="git_stage_all">Stage all</string>
+    <string name="git_unstage_all">Unstage all</string>
+    <string name="git_stage">Stage</string>
+    <string name="git_unstage">Unstage</string>
+    <string name="git_discard">Discard</string>
+    <string name="git_discard_confirm">Discard changes to %1$s? This cannot be undone.</string>
+    <string name="git_publish">Publish to GitHub</string>
+    <string name="git_publish_help">This project is not connected to GitHub yet.</string>
+    <string name="git_publish_new">Create a new repository</string>
+    <string name="git_publish_existing">Connect an existing repository</string>
+    <string name="git_repo_name_hint">Repository name</string>
+    <string name="git_repo_private">Private</string>
+    <string name="git_repo_public">Public</string>
+    <string name="git_remote_connected">Connected to %1$s</string>
+    <string name="git_connect_existing_url">Connect by URL</string>
+    <string name="git_source_control">SOURCE CONTROL</string>
 </resources>

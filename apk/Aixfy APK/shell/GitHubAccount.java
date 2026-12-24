@@ -74,6 +74,18 @@ public final class GitHubAccount {
 
     public static void disconnect(Context ctx) {
         prefs(ctx).edit().clear().apply();
+        // Destroy the Keystore key too: any ciphertext copy left
+        // anywhere becomes permanently unreadable, not just
+        // forgotten. The key itself never leaves the Keystore
+        // (hardware-backed where the phone supports it), so
+        // decompiling the APK yields no token and no key.
+        try {
+            KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            store.deleteEntry(KEYSTORE_ALIAS);
+        } catch (Exception ignored) {
+            // Already gone; prefs are cleared either way.
+        }
     }
 
     /** Decrypted token, or null. Callers must never log or persist it. */

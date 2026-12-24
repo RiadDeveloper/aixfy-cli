@@ -522,7 +522,7 @@ public class MainActivity extends Activity {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                     .setOnClickListener(v -> {
                         String url = urlInput.getText().toString().trim();
-                        if (!url.contains("://") && !url.startsWith("git@")) {
+                        if (!GitBridge.isCloneInput(url)) {
                             urlInput.setError(getString(R.string.git_clone_invalid));
                             return;
                         }
@@ -644,9 +644,9 @@ public class MainActivity extends Activity {
                                         R.string.git_clone_no_access,
                                         Toast.LENGTH_LONG).show();
                             } else {
-                                Toast.makeText(MainActivity.this,
-                                        R.string.git_failed_short,
-                                        Toast.LENGTH_LONG).show();
+                                // The real reason, on screen — not a
+                                // bare toast (phone report 2026-12-25).
+                                GitBridge.showGitError(MainActivity.this, out);
                             }
                             loadProjects();
                         });
