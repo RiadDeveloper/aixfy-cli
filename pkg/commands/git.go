@@ -57,10 +57,22 @@ func gitOpen(dir string) (*git.Repository, error) {
 
 func gitFail(err error) {
 	msg := err.Error()
+	lower := strings.ToLower(msg)
 	if strings.Contains(msg, "authentication required") ||
 		strings.Contains(msg, "authorization required") ||
 		strings.Contains(msg, "401") || strings.Contains(msg, "403") {
 		fmt.Fprintln(os.Stderr, "Error: GitHub sign-in failed. Connect your GitHub account in the app first, then try again.")
+	} else if strings.Contains(lower, "certificate") ||
+		strings.Contains(lower, "x509") {
+		fmt.Fprintln(os.Stderr, "Error: secure connection to GitHub failed (certificate). Check the phone date/time and network, then try again. Detail:", msg)
+	} else if strings.Contains(lower, "no such host") ||
+		strings.Contains(lower, "dial tcp") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "i/o timeout") {
+		fmt.Fprintln(os.Stderr, "Error: could not reach GitHub. Check the internet connection, then try again. Detail:", msg)
+	} else if strings.Contains(msg, "404") ||
+		strings.Contains(lower, "repository not found") {
+		fmt.Fprintln(os.Stderr, "Error: repository not found. Check the URL, or connect the GitHub account that can see it. Detail:", msg)
 	} else {
 		fmt.Fprintln(os.Stderr, "Error:", msg)
 	}
@@ -86,6 +98,12 @@ func newGitCmd() *cobra.Command {
 				branch = head.Name().Short()
 			}
 			fmt.Println("BRANCH", branch)
+			if remote, rerr := repo.Remote("origin"); rerr == nil &&
+				len(remote.Config().URLs) > 0 {
+				fmt.Println("REMOTE", remote.Config().URLs[0])
+			} else {
+				fmt.Println("NOREMOTE")
+			}
 			wt, err := repo.Worktree()
 			if err != nil {
 				gitFail(err)
@@ -101,11 +119,19 @@ func newGitCmd() *cobra.Command {
 			sort.Strings(paths)
 			for _, p := range paths {
 				fs := st[p]
-				code := fs.Worktree
-				if fs.Staging != git.Unmodified && fs.Staging != git.Untracked {
-					code = fs.Staging
+				// VS Code-style two-column status: staged code
+				// then worktree code, '.' for unmodified. The
+				// app splits these into Staged Changes and
+				// Changes sections with counts.
+				staged := byte(fs.Staging)
+				if staged == ' ' || staged == 0 {
+					staged = '.'
 				}
-				fmt.Printf("FILE %c %s\n", code, p)
+				work := byte(fs.Worktree)
+				if work == ' ' || work == 0 {
+					work = '.'
+				}
+				fmt.Printf("FILE %c%c %s\n", staged, work, p)
 			}
 			if st.IsClean() {
 				fmt.Println("CLEAN")
@@ -264,8 +290,23 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
-				gitFail(err)
+			// VS Code semantics: when anything is staged, commit
+			// exactly that; otherwise stage everything first.
+			st, serr := wt.Status()
+			if serr != nil {
+				gitFail(serr)
+			}
+			anyStaged := false
+			for _, fs := range st {
+				if fs.Staging != git.Unmodified && fs.Staging != git.Untracked {
+					anyStaged = true
+					break
+				}
+			}
+			if !anyStaged {
+				if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
+					gitFail(err)
+				}
 			}
 			name := strings.TrimSpace(os.Getenv("AIXFY_GIT_NAME"))
 			email := strings.TrimSpace(os.Getenv("AIXFY_GIT_EMAIL"))
@@ -358,7 +399,7 @@ func newGitCmd() *cobra.Command {
 	cloneCmd := &cobra.Command{
 		Use: "clone <url> [dir]", Short: "Clone a repository", Args: cobra.RangeArgs(1, 2),
 		Run: func(cmd *cobra.Command, args []string) {
-			url := args[0]
+			url := normalizeCloneURL(args[0])
 			target := ""
 			if len(args) == 2 {
 				target = args[1]
@@ -389,6 +430,19 @@ func newGitCmd() *cobra.Command {
 					if err == nil {
 						break
 					}
+				}
+			}
+			if err != nil && !cloneFailureFinal(err) {
+				// The phone clones into shared storage
+				// (Download/Aixfy), where checkout can die on
+				// chmod/symlink rules the FUSE layer refuses.
+				// Retry into the app temp dir and copy the tree
+				// over with plain file writes.
+				os.RemoveAll(target)
+				if retryErr := cloneViaTemp(url, target); retryErr == nil {
+					err = nil
+				} else {
+					err = fmt.Errorf("%v (retry via temp also failed: %v)", err, retryErr)
 				}
 			}
 			if err != nil {
@@ -534,10 +588,219 @@ func newGitCmd() *cobra.Command {
 		},
 	}
 
+	unstageCmd := &cobra.Command{
+		Use: "unstage [paths...]", Short: "Unstage files (all when no path given)",
+		Run: func(cmd *cobra.Command, args []string) {
+			repo, err := gitOpen(dirFlag)
+			if err != nil {
+				gitFail(err)
+			}
+			wt, err := repo.Worktree()
+			if err != nil {
+				gitFail(err)
+			}
+			if len(args) == 0 {
+				err = wt.Reset(&git.ResetOptions{Mode: git.MixedReset})
+			} else {
+				err = wt.Restore(&git.RestoreOptions{Staged: true, Files: args})
+			}
+			if err != nil {
+				gitFail(err)
+			}
+			fmt.Println("OK unstaged")
+		},
+	}
+
+	discardCmd := &cobra.Command{
+		Use: "discard <paths...>", Short: "Discard changes to files (untracked files are deleted)",
+		Args: cobra.MinimumNArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			repo, err := gitOpen(dirFlag)
+			if err != nil {
+				gitFail(err)
+			}
+			wt, err := repo.Worktree()
+			if err != nil {
+				gitFail(err)
+			}
+			st, err := wt.Status()
+			if err != nil {
+				gitFail(err)
+			}
+			root := wt.Filesystem.Root()
+			var tracked []string
+			for _, p := range args {
+				if fs, ok := st[p]; ok && fs.Worktree == git.Untracked &&
+					fs.Staging == git.Untracked {
+					if err := os.RemoveAll(filepath.Join(root, p)); err != nil {
+						gitFail(err)
+					}
+				} else {
+					tracked = append(tracked, p)
+				}
+			}
+			if len(tracked) > 0 {
+				if err := wt.Restore(&git.RestoreOptions{
+					Staged: true, Worktree: true, Files: tracked,
+				}); err != nil {
+					gitFail(err)
+				}
+			}
+			fmt.Println("OK discarded")
+		},
+	}
+
+	var publishName string
+	var publishPrivate bool
+	publishCmd := &cobra.Command{
+		Use: "publish", Short: "Create a GitHub repository, connect it as origin and push",
+		Run: func(cmd *cobra.Command, args []string) {
+			repo, err := gitOpen(dirFlag)
+			if err != nil {
+				gitFail(err)
+			}
+			name := strings.TrimSpace(publishName)
+			if name == "" {
+				wt, werr := repo.Worktree()
+				if werr != nil {
+					gitFail(werr)
+				}
+				name = filepath.Base(wt.Filesystem.Root())
+			}
+			cloneURL, err := githubCreateRepo(name, publishPrivate)
+			if err != nil {
+				gitFail(err)
+			}
+			_ = repo.DeleteRemote("origin")
+			if _, err := repo.CreateRemote(&config.RemoteConfig{
+				Name: "origin", URLs: []string{cloneURL},
+			}); err != nil {
+				gitFail(err)
+			}
+			fmt.Println("REMOTE", cloneURL)
+			head, _ := repo.Head()
+			opts := &git.PushOptions{RemoteName: "origin", Auth: gitAuth(), Progress: os.Stdout}
+			if head != nil {
+				branch := head.Name().Short()
+				opts.RefSpecs = []config.RefSpec{
+					config.RefSpec("refs/heads/" + branch + ":refs/heads/" + branch)}
+			}
+			if err := repo.Push(opts); err != nil &&
+				err != git.NoErrAlreadyUpToDate {
+				gitFail(fmt.Errorf("repository created and connected, but push failed: %v", err))
+			}
+			fmt.Println("OK published", cloneURL)
+		},
+	}
+	publishCmd.Flags().StringVar(&publishName, "name", "", "Repository name (default: folder name)")
+	publishCmd.Flags().BoolVar(&publishPrivate, "private", true, "Create as private (use --private=false for public)")
+
 	cmd.AddCommand(statusCmd, logCmd, branchCmd, checkoutCmd, branchCreateCmd,
-		addCmd, commitCmd, pushCmd, pullCmd, cloneCmd, initCmd, diffCmd,
-		remoteCmd, whoamiCmd, reposCmd, newGitLoginCmd())
+		addCmd, unstageCmd, discardCmd, commitCmd, pushCmd, pullCmd, cloneCmd, initCmd, diffCmd,
+		remoteCmd, publishCmd, whoamiCmd, reposCmd, newGitLoginCmd())
 	return cmd
+}
+
+// normalizeCloneURL accepts the shapes people actually paste:
+// a full https URL, github.com/owner/repo without a scheme,
+// owner/repo shorthand, and the SSH form git@github.com:o/r.git
+// (converted to https — the app has no SSH key, and the connected
+// account token rides https). Local paths pass through untouched.
+func normalizeCloneURL(raw string) string {
+	url := strings.TrimSpace(raw)
+	if url == "" {
+		return url
+	}
+	if strings.HasPrefix(url, "git@") {
+		rest := strings.TrimPrefix(url, "git@")
+		if host, path, ok := strings.Cut(rest, ":"); ok {
+			return "https://" + host + "/" + strings.TrimPrefix(path, "/")
+		}
+		return url
+	}
+	if strings.Contains(url, "://") || strings.HasPrefix(url, "/") ||
+		strings.HasPrefix(url, ".") || strings.HasPrefix(url, "~") {
+		return url
+	}
+	trimmed := strings.TrimSuffix(url, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] != "" &&
+		!strings.Contains(parts[0], ".") {
+		return "https://github.com/" + trimmed
+	}
+	if len(parts) >= 3 && strings.Contains(parts[0], ".") {
+		return "https://" + trimmed
+	}
+	return url
+}
+
+// cloneFailureFinal reports failures a temp-dir retry cannot
+// change: auth, not-found, bad URL. Everything else (TLS, DNS,
+// shared-storage checkout refusals) gets the retry, and the
+// combined error is shown to the user either way.
+func cloneFailureFinal(err error) bool {
+	msg := strings.ToLower(err.Error())
+	for _, final := range []string{"authentication", "authorization",
+		"401", "403", "404", "repository not found",
+		"invalid url", "unsupported scheme"} {
+		if strings.Contains(msg, final) {
+			return true
+		}
+	}
+	return false
+}
+
+// cloneViaTemp clones into the process temp dir (app-private on
+// the phone) and copies the finished tree to target with plain
+// file writes, which shared storage accepts where go-git's
+// checkout chmod/symlink steps may not.
+func cloneViaTemp(url, target string) error {
+	tmp, err := os.MkdirTemp("", "aixfy-clone-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	staged := filepath.Join(tmp, "repo")
+	if _, err := git.PlainClone(staged, false, &git.CloneOptions{
+		URL: url, Auth: gitAuth(), Progress: os.Stdout,
+	}); err != nil {
+		return err
+	}
+	return copyTree(staged, target)
+}
+
+func copyTree(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		out := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(out, 0o755)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			// Shared storage refuses symlinks; copy the
+			// pointed-at content as a regular file instead.
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil // dangling link: skip, git keeps the blob
+			}
+			return os.WriteFile(out, data, 0o644)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		perm := info.Mode().Perm()
+		if perm == 0 {
+			perm = 0o644
+		}
+		return os.WriteFile(out, data, perm)
+	})
 }
 
 // cloneRetryWorthwhile reports whether a failed clone might
@@ -558,6 +821,47 @@ func cloneRetryWorthwhile(err error) bool {
 		}
 	}
 	return false
+}
+
+// githubCreateRepo creates a repository on the connected
+// account and returns its clone URL. Needs the repo scope the
+// device-flow login already asks for.
+func githubCreateRepo(name string, private bool) (string, error) {
+	token := strings.TrimSpace(os.Getenv("AIXFY_GIT_TOKEN"))
+	if token == "" {
+		return "", fmt.Errorf("GitHub is not connected: connect your account in the app first")
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"name": name, "private": private, "auto_init": false,
+	})
+	req, err := http.NewRequest("POST", "https://api.github.com/user/repos",
+		strings.NewReader(string(payload)))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Aixfy")
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode == 422 {
+		return "", fmt.Errorf("could not create repository %q: the name may already exist on your account", name)
+	}
+	if resp.StatusCode != 201 {
+		return "", fmt.Errorf("GitHub API error %d creating repository", resp.StatusCode)
+	}
+	var created struct {
+		CloneURL string `json:"clone_url"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.CloneURL == "" {
+		return "", fmt.Errorf("repository created but GitHub returned no clone URL")
+	}
+	return created.CloneURL, nil
 }
 
 // githubAPI GETs api.github.com with the env token. The token is

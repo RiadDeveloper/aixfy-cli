@@ -97,6 +97,33 @@ func TestCloneRetryWorthwhile(t *testing.T) {
 	}
 }
 
+
+// Phone report 2026-12-25: clone failed behind a bare toast.
+// The URL shapes people paste must all reach go-git as https,
+// and only auth/not-found failures skip the temp-dir retry.
+func TestNormalizeCloneURL(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/RiadDeveloper/PyRunner":      "https://github.com/RiadDeveloper/PyRunner",
+		"https://github.com/RiadDeveloper/PyRunner.git":  "https://github.com/RiadDeveloper/PyRunner.git",
+		"github.com/RiadDeveloper/PyRunner":              "https://github.com/RiadDeveloper/PyRunner",
+		"RiadDeveloper/PyRunner":                         "https://github.com/RiadDeveloper/PyRunner",
+		"git@github.com:RiadDeveloper/PyRunner.git":      "https://github.com/RiadDeveloper/PyRunner.git",
+		"  RiadDeveloper/PyRunner  ":                     "https://github.com/RiadDeveloper/PyRunner",
+		"/storage/emulated/0/Download/repo":              "/storage/emulated/0/Download/repo",
+	}
+	for in, want := range cases {
+		if got := normalizeCloneURL(in); got != want {
+			t.Errorf("normalizeCloneURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if !cloneFailureFinal(errString("authentication required")) {
+		t.Error("auth failure must be final")
+	}
+	if cloneFailureFinal(errString("x509: certificate signed by unknown authority")) {
+		t.Error("TLS failure must get the retry")
+	}
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }
