@@ -75,3 +75,28 @@ func TestGitAuthEnvOnly(t *testing.T) {
 		t.Fatalf("unexpected auth: %+v", auth)
 	}
 }
+
+func TestCloneRetryWorthwhile(t *testing.T) {
+	for _, msg := range []string{
+		"authentication required",
+		"authorization required",
+		"repository not found",
+		"unexpected requesting ... status code: 404",
+	} {
+		if cloneRetryWorthwhile(errString(msg)) {
+			t.Errorf("%q must not be retried", msg)
+		}
+	}
+	for _, msg := range []string{
+		"reference not found",
+		"couldn't find remote ref HEAD",
+	} {
+		if !cloneRetryWorthwhile(errString(msg)) {
+			t.Errorf("%q should be retried with a named branch", msg)
+		}
+	}
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

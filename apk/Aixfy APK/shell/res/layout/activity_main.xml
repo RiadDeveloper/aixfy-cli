@@ -329,6 +329,61 @@
                 android:contentDescription="@string/home_migrate" />
         </LinearLayout>
 
+                <!-- Clone card: same shape as Migrate, opens the clone dialog. -->
+        <LinearLayout
+            android:id="@+id/btn_clone_home"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/space_4"
+            android:layout_marginEnd="@dimen/space_4"
+            android:layout_marginTop="@dimen/space_3"
+            android:background="@drawable/bg_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="@dimen/space_4">
+
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_icon_tint"
+                android:padding="8dp"
+                android:src="@drawable/ic_clone"
+                android:tint="@color/aixfy_primary"
+                android:contentDescription="@string/home_clone" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="@dimen/space_3"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/home_clone"
+                    android:textColor="@color/aixfy_on_surface"
+                    android:textSize="16sp"
+                    android:fontFamily="sans-serif-medium" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_1"
+                    android:text="@string/home_clone_subtitle"
+                    style="@style/Text.Aixfy.Caption" />
+            </LinearLayout>
+
+            <ImageView
+                android:layout_width="@dimen/icon_size"
+                android:layout_height="@dimen/icon_size"
+                android:src="@drawable/ic_chevron_right"
+                android:tint="@color/aixfy_on_surface_variant"
+                android:contentDescription="@string/home_clone" />
+        </LinearLayout>
+
         <!-- PROJECTS label + mono count. -->
         <LinearLayout
             android:layout_width="match_parent"

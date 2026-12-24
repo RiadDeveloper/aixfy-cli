@@ -372,10 +372,13 @@ func newGitCmd() *cobra.Command {
 			_, err := git.PlainClone(target, false, &git.CloneOptions{
 				URL: url, Auth: gitAuth(), Progress: os.Stdout,
 			})
-			if err != nil {
+			if err != nil && cloneRetryWorthwhile(err) {
 				// A remote whose HEAD points at a branch that does
 				// not exist (fresh bare repo) fails the plain clone;
-				// retry naming the usual default branches.
+				// retry naming the usual default branches. Auth and
+				// not-found failures are not retried: retrying them
+				// only replaced the real error (sign-in needed for a
+				// private repo) with a confusing branch error.
 				for _, branch := range []string{"main", "master"} {
 					os.RemoveAll(target)
 					_, err = git.PlainClone(target, false, &git.CloneOptions{
@@ -389,6 +392,9 @@ func newGitCmd() *cobra.Command {
 				}
 			}
 			if err != nil {
+				// Leave no half-cloned folder behind: it would
+				// block the next attempt with "already exists".
+				os.RemoveAll(target)
 				gitFail(err)
 			}
 			fmt.Println("OK cloned", target)
@@ -532,6 +538,26 @@ func newGitCmd() *cobra.Command {
 		addCmd, commitCmd, pushCmd, pullCmd, cloneCmd, initCmd, diffCmd,
 		remoteCmd, whoamiCmd, reposCmd, newGitLoginCmd())
 	return cmd
+}
+
+// cloneRetryWorthwhile reports whether a failed clone might
+// succeed by naming a default branch: only when the remote HEAD
+// could not be resolved, never for auth or not-found failures.
+func cloneRetryWorthwhile(err error) bool {
+	msg := strings.ToLower(err.Error())
+	for _, no := range []string{"authentication", "authorization",
+		"401", "403", "404", "repository not found"} {
+		if strings.Contains(msg, no) {
+			return false
+		}
+	}
+	for _, yes := range []string{"reference not found", "head",
+		"couldn't find remote ref", "remote branch"} {
+		if strings.Contains(msg, yes) {
+			return true
+		}
+	}
+	return false
 }
 
 // githubAPI GETs api.github.com with the env token. The token is

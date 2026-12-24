@@ -146,6 +146,7 @@ public class MainActivity extends Activity {
 
         fabCreate.setOnClickListener(v -> showCreateDialog());
         findViewById(R.id.btn_migrate).setOnClickListener(v -> openMigratePicker());
+        findViewById(R.id.btn_clone_home).setOnClickListener(v -> showCloneDialog());
         findViewById(R.id.btn_menu).setOnClickListener(v -> showOverflowMenu(v));
         findViewById(R.id.btn_settings).setOnClickListener(v -> SettingsActivity.start(this));
 
@@ -486,6 +487,173 @@ public class MainActivity extends Activity {
         MigrateActivity.start(this, projectsDir);
     }
 
+
+    // ------------------------------------------------------------------
+    // Clone — right from home. A public repository clones straight
+    // away; a private one uses the connected GitHub account, and
+    // without a connection the user is told to connect first
+    // instead of getting a raw git error.
+    // ------------------------------------------------------------------
+
+    private void showCloneDialog() {
+        if (projectsDir == null) {
+            return;
+        }
+        boolean connected = GitHubAccount.isConnected(this);
+        EditText urlInput = new EditText(this);
+        urlInput.setHint(R.string.git_clone_hint);
+        urlInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        urlInput.setSingleLine(true);
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        urlInput.setPadding(pad, pad, pad, pad);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.git_clone_title)
+                .setView(urlInput)
+                .setPositiveButton(R.string.git_clone, null)
+                .setNeutralButton(connected
+                        ? R.string.git_my_repos : R.string.git_connect, null)
+                .setNegativeButton(R.string.cancel, null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            urlInput.requestFocus();
+            Dialogs.showKeyboard(this, urlInput);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener(v -> {
+                        String url = urlInput.getText().toString().trim();
+                        if (!url.contains("://") && !url.startsWith("git@")) {
+                            urlInput.setError(getString(R.string.git_clone_invalid));
+                            return;
+                        }
+                        dialog.dismiss();
+                        cloneFromHome(url);
+                    });
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                    .setOnClickListener(v -> {
+                        dialog.dismiss();
+                        if (connected) {
+                            showMyReposForClone();
+                        } else {
+                            GitActivity.start(this, projectsDir);
+                        }
+                    });
+        });
+        dialog.show();
+    }
+
+    /** My repositories, picked one clones into the projects folder. */
+    private void showMyReposForClone() {
+        CliBridge.runCli(this, new String[]{"git", "repos"}, projectsDir,
+                GitHubAccount.env(this), new CliBridge.CliListener() {
+                    private final List<String> names = new ArrayList<>();
+                    private final List<String> urls = new ArrayList<>();
+
+                    @Override public void onOutput(String line) {
+                        if (line.startsWith("REPO ")) {
+                            String[] parts = line.split(" ");
+                            if (parts.length >= 4) {
+                                names.add(parts[1]
+                                        + ("private".equals(parts[3])
+                                        ? "  (private)" : ""));
+                                urls.add(parts[2]);
+                            }
+                        }
+                    }
+
+                    @Override public void onExit(int code) {
+                        runOnUiThread(() -> {
+                            if (names.isEmpty()) {
+                                Toast.makeText(MainActivity.this,
+                                        R.string.git_no_repos,
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle(R.string.git_my_repos)
+                                    .setItems(names.toArray(new CharSequence[0]),
+                                            (d, which) -> cloneFromHome(urls.get(which)))
+                                    .show();
+                        });
+                    }
+                });
+    }
+
+    private void cloneFromHome(String url) {
+        String name = GitBridge.deriveCloneName(url);
+        if (name == null || projectsDir == null) {
+            Toast.makeText(this, R.string.git_clone_invalid,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        File target = new File(projectsDir, name);
+        if (target.exists()) {
+            Toast.makeText(this, R.string.git_clone_exists,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        AlertDialog progress = new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.git_clone_running, name))
+                .setMessage(R.string.git_loading)
+                .setCancelable(false)
+                .create();
+        progress.show();
+        TextView messageView = progress.findViewById(android.R.id.message);
+
+        CliBridge.runCli(this,
+                new String[]{"git", "clone", url, target.getAbsolutePath()},
+                projectsDir, GitHubAccount.env(this),
+                new CliBridge.CliListener() {
+                    private final StringBuilder output = new StringBuilder();
+
+                    @Override public void onOutput(String line) {
+                        runOnUiThread(() -> {
+                            output.append(line).append('\n');
+                            if (messageView != null) {
+                                messageView.setText(output.toString());
+                            }
+                        });
+                    }
+
+                    @Override public void onExit(int code) {
+                        runOnUiThread(() -> {
+                            progress.dismiss();
+                            if (code == 0) {
+                                Toast.makeText(MainActivity.this,
+                                        getString(R.string.git_clone_done, name),
+                                        Toast.LENGTH_SHORT).show();
+                                loadProjects();
+                                return;
+                            }
+                            String out = output.toString();
+                            boolean authProblem = out.contains("sign-in failed")
+                                    || out.contains("authentication")
+                                    || out.contains("authorization");
+                            if (authProblem
+                                    && !GitHubAccount.isConnected(MainActivity.this)) {
+                                new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle(R.string.git_connect_title)
+                                        .setMessage(R.string.git_clone_connect_first)
+                                        .setPositiveButton(R.string.git_connect,
+                                                (d, which) -> GitActivity.start(
+                                                        MainActivity.this, projectsDir))
+                                        .setNegativeButton(R.string.cancel, null)
+                                        .show();
+                            } else if (authProblem) {
+                                Toast.makeText(MainActivity.this,
+                                        R.string.git_clone_no_access,
+                                        Toast.LENGTH_LONG).show();
+                            } else {
+                                Toast.makeText(MainActivity.this,
+                                        R.string.git_failed_short,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                            loadProjects();
+                        });
+                    }
+                });
+    }
+
     private static final int MENU_PROJECT_GIT = 1;
     private static final int MENU_PROJECT_TERMINAL = 2;
     private static final int MENU_PROJECT_RENAME = 3;
@@ -724,10 +892,13 @@ public class MainActivity extends Activity {
         menu.getMenu().add(R.string.home_change_folder);
         menu.getMenu().add(R.string.home_about);
         menu.setOnMenuItemClickListener((MenuItem item) -> {
-            if (item.getTitle().equals(getString(R.string.home_github))
-                    || item.getTitle().equals(getString(R.string.home_clone))) {
+            if (item.getTitle().equals(getString(R.string.home_clone))) {
+                showCloneDialog();
+                return true;
+            }
+            if (item.getTitle().equals(getString(R.string.home_github))) {
                 // The source-control screen holds the account
-                // connection and clone (my repos / URL).
+                // connection (device sign-in / my repos).
                 if (projectsDir != null) {
                     GitActivity.start(this, projectsDir);
                 }
