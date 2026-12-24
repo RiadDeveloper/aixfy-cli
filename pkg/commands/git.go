@@ -5,7 +5,8 @@ package commands
 // binary on the phone. The app drives this command and parses the
 // stable line protocol below; humans get the same readable lines.
 //
-// Auth: AIXFY_GIT_TOKEN (personal access token) + optional
+// Auth: AIXFY_GIT_TOKEN (OAuth token from `git login`, or a
+// personal access token) + optional
 // AIXFY_GIT_USER, passed in the environment by the app from its
 // Keystore-backed storage. The token is never written to disk,
 // never put in a remote URL, never printed. Author identity:
@@ -59,7 +60,7 @@ func gitFail(err error) {
 	if strings.Contains(msg, "authentication required") ||
 		strings.Contains(msg, "authorization required") ||
 		strings.Contains(msg, "401") || strings.Contains(msg, "403") {
-		fmt.Fprintln(os.Stderr, "Error: GitHub sign-in failed. Connect your GitHub account in the app (a personal access token with repo access), then try again.")
+		fmt.Fprintln(os.Stderr, "Error: GitHub sign-in failed. Connect your GitHub account in the app first, then try again.")
 	} else {
 		fmt.Fprintln(os.Stderr, "Error:", msg)
 	}
@@ -529,7 +530,7 @@ func newGitCmd() *cobra.Command {
 
 	cmd.AddCommand(statusCmd, logCmd, branchCmd, checkoutCmd, branchCreateCmd,
 		addCmd, commitCmd, pushCmd, pullCmd, cloneCmd, initCmd, diffCmd,
-		remoteCmd, whoamiCmd, reposCmd)
+		remoteCmd, whoamiCmd, reposCmd, newGitLoginCmd())
 	return cmd
 }
 

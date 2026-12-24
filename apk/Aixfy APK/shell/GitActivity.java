@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.InputType;
@@ -17,7 +18,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -171,8 +175,212 @@ public class GitActivity extends Activity {
         }
     }
 
-    /** Token entry, verified against GitHub before it is saved. */
+    /**
+     * Connect: device sign-in is the main path (short code, approve
+     * in the browser, no token to copy). Pasting a personal access
+     * token stays as a quiet fallback.
+     */
     private void askConnect() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(8), pad, 0);
+        TextView help = text(getString(R.string.git_signin_help), 14, false);
+        help.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        box.addView(help);
+        Button signIn = new Button(this);
+        signIn.setText(R.string.git_signin);
+        signIn.setAllCaps(false);
+        LinearLayout.LayoutParams signInParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        signInParams.topMargin = dp(16);
+        signIn.setLayoutParams(signInParams);
+        box.addView(signIn);
+        Button useToken = new Button(this);
+        useToken.setText(R.string.git_use_token);
+        useToken.setAllCaps(false);
+        useToken.setBackgroundColor(0);
+        useToken.setTextColor(getColor(R.color.aixfy_primary));
+        box.addView(useToken);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.git_connect_title)
+                .setView(box)
+                .setNegativeButton(R.string.cancel, null)
+                .create();
+        signIn.setOnClickListener(v -> {
+            dialog.dismiss();
+            startDeviceLogin();
+        });
+        useToken.setOnClickListener(v -> {
+            dialog.dismiss();
+            askTokenConnect();
+        });
+        dialog.show();
+    }
+
+    /**
+     * OAuth device flow through the CLI ({@code aixfy git login}):
+     * the CLI prints a DEVICE line with the short code, this screen
+     * shows it big with a button to open GitHub, and the CLI polls
+     * until approval. The token comes back on a TOKEN line of the
+     * process output only — it is captured here, never shown, never
+     * logged — and then verified and stored exactly like a pasted
+     * token. Cancel destroys the polling process.
+     */
+    private void startDeviceLogin() {
+        if (busy) {
+            Toast.makeText(this, R.string.git_running, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        setBusy(true);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(8), pad, 0);
+        TextView codeView = text(getString(R.string.git_signin_getting_code), 16, false);
+        codeView.setGravity(Gravity.CENTER);
+        box.addView(codeView);
+        TextView help = text(getString(R.string.git_signin_code_help), 14, false);
+        help.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        help.setGravity(Gravity.CENTER);
+        help.setPadding(0, dp(10), 0, 0);
+        box.addView(help);
+        TextView waiting = text("", 13, false);
+        waiting.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        waiting.setGravity(Gravity.CENTER);
+        waiting.setPadding(0, dp(8), 0, 0);
+        box.addView(waiting);
+
+        final String[] verifyUrl = {null};
+        final Process[] process = {null};
+        final boolean[] cancelled = {false};
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.git_signin)
+                .setView(box)
+                .setPositiveButton(R.string.git_signin_open, null)
+                .setNegativeButton(R.string.cancel, (d, which) -> {
+                    cancelled[0] = true;
+                    if (process[0] != null) {
+                        process[0].destroy();
+                    }
+                    setBusy(false);
+                })
+                .setCancelable(false)
+                .create();
+        dialog.setOnShowListener(d -> {
+            Button open = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            open.setEnabled(false);
+            open.setOnClickListener(v -> {
+                if (verifyUrl[0] != null) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse(verifyUrl[0])));
+                    } catch (Exception e) {
+                        Toast.makeText(this, verifyUrl[0],
+                                Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        });
+        dialog.show();
+
+        new Thread(() -> {
+            String token = null;
+            StringBuilder errors = new StringBuilder();
+            int exit = 1;
+            try {
+                Process proc = CliBridge.runCli(this,
+                        new String[]{"git", "login"}, projectDir,
+                        (java.util.Map<String, String>) null);
+                process[0] = proc;
+                if (cancelled[0]) {
+                    proc.destroy();
+                }
+                Thread errThread = new Thread(() -> {
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(proc.getErrorStream(),
+                                    StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            synchronized (errors) {
+                                errors.append(line).append('\n');
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Process destroyed on cancel: nothing to report.
+                    }
+                });
+                errThread.start();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(proc.getInputStream(),
+                                StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (line.startsWith("DEVICE ")) {
+                            String[] parts = line.split(" ");
+                            if (parts.length >= 3) {
+                                final String userCode = parts[1];
+                                verifyUrl[0] = parts[2];
+                                runOnUiThread(() -> {
+                                    codeView.setText(userCode);
+                                    codeView.setTextSize(36);
+                                    codeView.setTypeface(Typeface.MONOSPACE,
+                                            Typeface.BOLD);
+                                    codeView.setLetterSpacing(0.15f);
+                                    codeView.setTextColor(
+                                            getColor(R.color.aixfy_primary));
+                                    waiting.setText(R.string.git_signin_waiting);
+                                    Button open = dialog.getButton(
+                                            AlertDialog.BUTTON_POSITIVE);
+                                    if (open != null) {
+                                        open.setEnabled(true);
+                                    }
+                                });
+                            }
+                        } else if (line.startsWith("TOKEN ")) {
+                            // Captured only — never shown or logged.
+                            token = line.substring(6).trim();
+                        }
+                    }
+                }
+                exit = proc.waitFor();
+                errThread.join(2000);
+            } catch (Exception e) {
+                synchronized (errors) {
+                    errors.append(e.getMessage());
+                }
+            }
+            final String finalToken = token;
+            final int finalExit = exit;
+            final String errorText;
+            synchronized (errors) {
+                errorText = errors.toString().trim();
+            }
+            runOnUiThread(() -> {
+                if (cancelled[0] || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                dialog.dismiss();
+                setBusy(false);
+                if (finalExit == 0 && finalToken != null && !finalToken.isEmpty()) {
+                    verifyAndConnect(finalToken);
+                } else {
+                    outputView.setText(errorText.isEmpty()
+                            ? getString(R.string.git_connect_failed) : errorText);
+                    Toast.makeText(this, R.string.git_connect_failed,
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "aixfy-git-login").start();
+    }
+
+    /** Token entry (fallback), verified against GitHub before it is saved. */
+    private void askTokenConnect() {
         EditText input = new EditText(this);
         input.setHint(R.string.git_token_hint);
         input.setInputType(InputType.TYPE_CLASS_TEXT
