@@ -28,7 +28,7 @@ import (
 // instead of starting a flow that cannot finish. Paste the
 // registered client ID here — it is a public identifier, not a
 // secret, and the device flow needs no client secret.
-const GitHubOAuthClientID = ""
+const GitHubOAuthClientID = "Ov23liYWfn3yB5jXWU1m"
 
 // Test seams: the OAuth endpoints and the poll sleep.
 var (
