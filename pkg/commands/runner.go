@@ -446,6 +446,12 @@ func sanitizeProcessTmpEnv() {
 }
 
 func Execute() {
+	// Android exposes no trust store to a pure-Go binary, so
+	// HTTPS (git clone, GitHub login, upgrade) died with x509
+	// unknown-authority on the phone. Install the bundled roots
+	// before anything can make a request.
+	utils.InstallRootCAs()
+
 	os.Args = normalizeArgs(os.Args)
 
 	// Sanitise this process's own TMPDIR before anything runs:
