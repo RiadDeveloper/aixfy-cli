@@ -687,7 +687,8 @@ if command -v unzip >/dev/null 2>&1; then
         BUNDLE_HASH_BAD=1
         continue
       fi
-      got=$(sha256_file "$SMOKE_DIR/bundle/$rel")
+      # Bundle hashes are canonical (jar contents, not bytes).
+      got=$(python3 scripts/canonical_hash.py "$SMOKE_DIR/bundle/$rel")
       if [ "$got" != "$want" ]; then
         echo "Error: $rel hash mismatch (manifest $want, archive $got)."
         BUNDLE_HASH_BAD=1
