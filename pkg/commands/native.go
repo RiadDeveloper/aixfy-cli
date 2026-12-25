@@ -479,6 +479,14 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 // APK — only the ELF alignment matters for MIT apps. armeabi and
 // armeabi-v7a share EM_ARM — the ELF header cannot tell them
 // apart, so that pair is checked on machine only.
+// errELFAlignment marks the 16 KB alignment failure so callers
+// can tell it from a wrong-architecture .so: the extension's own
+// native libs fail hard, but a third-party dependency AAR's .so
+// (e.g. ML Kit translate 17.0.3) cannot be rebuilt by the author,
+// so there it is a loud warning and the build continues — the
+// library still loads on ordinary 4 KB page devices.
+var errELFAlignment = errors.New("16 KB alignment")
+
 func checkELFMatchesABI(path, abi string) error {
 	f, err := elf.Open(path)
 	if err != nil {
@@ -527,7 +535,7 @@ func checkELFMatchesABI(path, abi string) error {
 		}
 		foundLoad = true
 		if prog.Align > 1 && prog.Align < 0x4000 {
-			return fmt.Errorf("has a LOAD segment with alignment 0x%x, below the 0x4000 (16 KB) minimum — the .so will crash on 16 KB page-size devices and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027; rebuild it with a current NDK (r30 LTS or newer — r28+ aligns by default, but r28 is on Google's unsupported list)", prog.Align)
+			return fmt.Errorf("%w: has a LOAD segment with alignment 0x%x, below the 0x4000 (16 KB) minimum — the .so will crash on 16 KB page-size devices and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027; rebuild it with a current NDK (r30 LTS or newer — r28+ aligns by default, but r28 is on Google's unsupported list)", errELFAlignment, prog.Align)
 		}
 	}
 	if !foundLoad {

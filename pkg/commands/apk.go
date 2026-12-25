@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -2388,7 +2389,11 @@ func inspectAarSoEntries(zr *zip.Reader, aarName string) ([]string, error) {
 			return warnings, fmt.Errorf("cannot stage native library jni/%s/%s from AAR %s for checking: %v", abi, name, aarName, err)
 		}
 		if err := checkELFMatchesABI(tmp, abi); err != nil {
-			return warnings, fmt.Errorf("AAR %s ships native library jni/%s/%s, which %v — the app will crash on 16 KB page-size devices unless the library is rebuilt or dropped from the AAR", aarName, abi, name, err)
+			if errors.Is(err, errELFAlignment) {
+				warnings = append(warnings, fmt.Sprintf("AAR %s ships native library jni/%s/%s, which %v — this is a third-party library the author cannot rebuild, so the build continues; it still loads on ordinary devices, but update the dependency when a 16 KB aligned release exists", aarName, abi, name, err))
+				continue
+			}
+			return warnings, fmt.Errorf("AAR %s ships native library jni/%s/%s, which %v", aarName, abi, name, err)
 		}
 	}
 	return warnings, nil

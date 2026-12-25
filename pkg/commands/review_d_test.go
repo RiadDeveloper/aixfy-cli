@@ -331,14 +331,20 @@ func TestInspectAarSoEntries(t *testing.T) {
 	if err := checkELFMatchesABI(goodPath, "arm64-v8a"); err != nil {
 		t.Fatalf("aligned fixture .so must pass the ELF check: %v", err)
 	}
-	// Misaligned .so inside the AAR: hard error naming it.
+	// Misaligned .so inside a dependency AAR: loud warning
+	// naming it, not a hard error — the author cannot rebuild a
+	// third-party library (ML Kit translate 17.0.3, 2026-12-25).
 	badAar := testFakeAar(t, "arm64-v8a", "libfake.so", bad)
 	zr, err := zip.NewReader(bytes.NewReader(badAar), int64(len(badAar)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inspectAarSoEntries(zr, "fake.aar"); err == nil || !strings.Contains(err.Error(), "libfake.so") {
-		t.Errorf("misaligned AAR .so must fail naming the library: %v", err)
+	badWarns, err := inspectAarSoEntries(zr, "fake.aar")
+	if err != nil {
+		t.Errorf("misaligned AAR .so must not fail: %v", err)
+	}
+	if len(badWarns) != 1 || !strings.Contains(badWarns[0], "libfake.so") {
+		t.Errorf("misaligned AAR .so must warn naming the library: %v", badWarns)
 	}
 	// Aligned .so: clean.
 	goodAar := testFakeAar(t, "arm64-v8a", "libfake.so", orig)
@@ -386,13 +392,13 @@ func TestCheckAixMisalignedAarSo(t *testing.T) {
 		"com.example.foo/aars/fake.aar": string(testFakeAar(t, "arm64-v8a", "libfake.so", bad)),
 	})
 	found := false
-	for _, e := range checkAix(badAix).errors {
+	for _, e := range checkAix(badAix).warnings {
 		if strings.Contains(e, "libfake.so") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("misaligned AAR .so must fail check, errors = %v", checkAix(badAix).errors)
+		t.Errorf("misaligned AAR .so must warn in check, warnings = %v", checkAix(badAix).warnings)
 	}
 	// Aligned control: the same .aix with the good .so must
 	// raise no alignment error.

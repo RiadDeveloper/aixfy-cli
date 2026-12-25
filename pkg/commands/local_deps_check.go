@@ -129,13 +129,24 @@ func checkLocalDeps(fs *services.FileService, cfg *config.Config, warn func(stri
 	// list named — like xmls:/assets: before it.
 	var missing []string
 	for norm, where := range listed {
-		if _, err := os.Stat(filepath.Join(fs.LocalDepsDir(), filepath.FromSlash(norm))); err != nil {
+		dest := filepath.Join(fs.LocalDepsDir(), filepath.FromSlash(norm))
+		if _, err := os.Stat(dest); err != nil {
+			// Self-heal first: a cloned project often lists a
+			// local file that was never committed; if the same
+			// artifact exists on Google Maven / Maven Central,
+			// fetch it into deps/ and carry on.
+			if coord := healMissingLocalDep(norm, dest); coord != "" {
+				if warn != nil {
+					warn(fmt.Sprintf("deps/%s was missing — downloaded %s into deps/ so the build can continue", norm, coord))
+				}
+				continue
+			}
 			missing = append(missing, fmt.Sprintf("%s (listed under %s but %s does not exist)", norm, where, filepath.Join("deps", norm)))
 		}
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		return fmt.Errorf("local dependency file(s) listed in aixfy.yml but missing from deps/: %s — add the file(s) to deps/ or remove the listing(s)", strings.Join(missing, "; "))
+		return fmt.Errorf("local dependency file(s) listed in aixfy.yml but missing from deps/: %s — Aixfy looked for the same artifact on Google Maven and Maven Central and did not find an exact match; add the file(s) to deps/, or replace the listing with its Maven coordinate (group:artifact:version), or remove the listing(s)", strings.Join(missing, "; "))
 	}
 
 	// Unlisted files are ignored by the build — say so loudly,
