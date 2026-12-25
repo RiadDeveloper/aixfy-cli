@@ -247,7 +247,14 @@ func packageApkPayloadInfo(bundle, bootstrap, native *packageApkPayload) []byte 
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		fmt.Fprintf(&b, "%s\t%d\n", name, bundle.sizes[name])
+		// Repacked jars land at a different size than the
+		// original, so the delta size check must skip them
+		// or every update re-extracts every big jar.
+		if bundle.xz && isRepackable(name, bundle.sizes[name]) {
+			fmt.Fprintf(&b, "%s\t%d\trepack\n", name, bundle.sizes[name])
+		} else {
+			fmt.Fprintf(&b, "%s\t%d\n", name, bundle.sizes[name])
+		}
 	}
 	return []byte(b.String())
 }
