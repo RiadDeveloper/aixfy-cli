@@ -1,0 +1,311 @@
+package com.riaddeveloper.aixfy;
+
+import android.content.Context;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
+/**
+ * One real shell session for the editor terminal panel: bash on a
+ * PTY, inside the app.
+ *
+ * <p>How it works: the PTY relay ({@code libaixfy_pty.so}, see
+ * aixfy-pty/pty_runner.c) forks bash ({@code libaixfy_bash.so})
+ * on a pseudo-terminal and relays bytes between its own
+ * stdin/stdout and the PTY master. All three binaries ship as
+ * native libraries because Android 10+ only lets an app exec
+ * from nativeLibraryDir; their shared-library closure lives in
+ * {@code <filesDir>/usr/lib/terminal} (TermuxSetup) and goes
+ * first on LD_LIBRARY_PATH. Busybox applets (ls, cat, grep, sed,
+ * find, tar, vi, wget, ...) cannot be exec'd from the prefix
+ * either, so the rcfile defines them as shell functions calling
+ * {@code libaixfy_busybox.so <applet>} — they work in pipes and
+ * subshells exactly like real commands. {@code aixfy} and
+ * {@code git} are functions too (git is the CLI's own pure-Go
+ * {@code aixfy git}).
+ *
+ * <p>Safety: package-manager / OS-install commands (apt, pkg,
+ * dpkg, pip, su, mount, mkfs, reboot, ...) are shell functions
+ * that refuse with a clear message. The app has no apt and no
+ * root; letting a user half-install an OS into the prefix would
+ * break the tool tree the builds depend on. Everything else —
+ * any shell command, pipes, redirection, background jobs, Ctrl+C
+ * — works like Termux.
+ *
+ * <p>Output is streamed as decoded text chunks on a reader
+ * thread; the listener posts to the UI. Input is written raw, so
+ * the panel can send whole lines, Ctrl+C (0x03), Tab (0x09) or
+ * arrow keys exactly as a keyboard would.
+ */
+final class ShellSession {
+
+    interface Listener {
+        /** A chunk of terminal output (may contain ANSI codes). */
+        void onOutput(String text);
+
+        /** The shell exited; code is its exit status. */
+        void onExit(int code);
+    }
+
+    /** Busybox applets exposed as shell functions. */
+    private static final String[] APPLETS = {
+            "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "touch",
+            "chmod", "chown", "ln", "head", "tail", "wc", "sort",
+            "uniq", "cut", "tr", "tee", "find", "grep", "egrep",
+            "fgrep", "sed", "awk", "tar", "gzip", "gunzip", "zcat",
+            "unzip", "diff", "cmp", "ps", "top", "killall", "pidof",
+            "free", "df", "du", "date", "env", "printenv", "which",
+            "whoami", "hostname", "id", "uname", "sleep", "seq",
+            "yes", "basename", "dirname", "realpath", "readlink",
+            "stat", "less", "more", "vi", "wget", "ping", "netstat",
+            "ifconfig", "clear", "reset", "xargs", "expr", "md5sum",
+            "sha1sum", "sha256sum", "base64", "hexdump", "od", "dd",
+            "sync", "uptime", "timeout", "watch", "sh", "ash",
+            "expand", "unexpand", "fold", "nl", "tac", "rev",
+            "strings", "cksum", "sum", "install", "mktemp", "nohup",
+            "setsid", "flock", "logger", "dmesg", "sysctl", "route",
+            "arp", "traceroute", "nslookup", "ftpget", "ftpput",
+            "httpd", "telnet", "nc", "socat", "openssl", "xxd",
+            "bunzip2", "bzip2", "xz", "unxz", "lzma", "unlzma",
+            "compress", "uncompress", "ar", "cpio", "rpm2cpio",
+            "dos2unix", "unix2dos", "getopt", "logname", "users",
+            "groups", "tty", "stty", "mesg", "wall", "write",
+            "chroot", "nice", "renice", "ionice", "taskset",
+            "readlink", "link", "unlink", "truncate", "fallocate",
+            "blkid", "blockdev", "fdisk", "losetup", "mdev",
+            "modinfo", "lsmod", "depmod", "swapon", "swapoff",
+            "pivot_root", "switch_root", "run-parts", "start-stop-daemon",
+            "crontab", "crond", "at", "batch", "ed", "ex", "patch",
+            "bc", "dc", "factor", "cal", "nproc", "arch", "hostid",
+            "domainname", "dnsdomainname", "nisdomainname",
+            "ypdomainname", "vlock", "chvt", "deallocvt", "openvt",
+            "kbd_mode", "dumpkmap", "loadkmap", "setkeycodes",
+            "showkey", "resize", "fbset", "setfont", "setconsole",
+            "conspy", "microcom", "rx", "tx", "script", "scriptreplay",
+            "setsid", "cttyhack", "hush", "msh", "login", "passwd",
+            "adduser", "addgroup", "deluser", "delgroup", "su",
+    };
+
+    /** Commands that refuse: OS/package installs and root tricks. */
+    private static final String[] BLOCKED = {
+            "apt", "apt-get", "apt-cache", "pkg", "dpkg", "pacman",
+            "yum", "dnf", "pip", "pip3", "sudo", "mount", "umount",
+            "mkfs", "reboot", "shutdown", "halt", "poweroff",
+            "insmod", "modprobe", "rmmod", "proot", "proot-distro",
+    };
+
+    private final Context ctx;
+    private final File workDir;
+    private final Listener listener;
+    private Process process;
+    private OutputStream stdin;
+    private volatile boolean closed;
+
+    ShellSession(Context ctx, File workDir, Listener listener) {
+        this.ctx = ctx.getApplicationContext();
+        this.workDir = workDir;
+        this.listener = listener;
+    }
+
+    /**
+     * Starts bash on a PTY in {@code workDir}. Runs setup (the
+     * terminal closure copy) and the process spawn on a
+     * background thread; output arrives via the listener.
+     */
+    void start() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    startBlocking();
+                } catch (Exception e) {
+                    listener.onOutput("\r\n[aixfy terminal could not start: "
+                            + e.getMessage() + "]\r\n");
+                    listener.onExit(1);
+                }
+            }
+        }, "aixfy-shell-start").start();
+    }
+
+    private void startBlocking() throws IOException {
+        TermuxSetup.installTerminalLibs(ctx, null);
+        Map<String, String> env = TermuxSetup.env(ctx);
+        String pty = env.get("AIXFY_PTY");
+        String bash = env.get("AIXFY_BASH");
+        if (pty == null || bash == null
+                || !new File(pty).canExecute()
+                || !new File(bash).canExecute()) {
+            throw new IOException("terminal binaries missing from the app "
+                    + "(reinstall Aixfy)");
+        }
+        File rc = writeRcFile(env);
+        ProcessBuilder pb = new ProcessBuilder(
+                pty, bash, "--rcfile", rc.getAbsolutePath(), "-i");
+        if (workDir != null && workDir.isDirectory()) {
+            pb.directory(workDir);
+        }
+        Map<String, String> penv = pb.environment();
+        penv.putAll(env);
+        // The terminal closure first, then the prefix libs.
+        String prefixLib = new File(TermuxSetup.prefixDir(ctx), "lib")
+                .getAbsolutePath();
+        penv.put("LD_LIBRARY_PATH",
+                TermuxSetup.terminalLibsDir(ctx).getAbsolutePath()
+                        + ":" + prefixLib);
+        penv.put("TERM", "xterm-256color");
+        penv.put("LANG", "C.UTF-8");
+        penv.put("AIXFY_TERM_COLS", "100");
+        penv.put("AIXFY_TERM_ROWS", "30");
+        File cli = CliBridge.cliBinary(ctx);
+        if (cli != null) {
+            penv.put("AIXFY_BIN", cli.getAbsolutePath());
+        }
+        process = pb.start();
+        stdin = process.getOutputStream();
+        readLoop(process.getInputStream());
+        int code;
+        try {
+            code = process.waitFor();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            code = 1;
+        }
+        if (!closed) {
+            listener.onExit(code);
+        }
+    }
+
+    private void readLoop(InputStream in) {
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        byte[] buf = new byte[8192];
+        ByteBuffer bytes = ByteBuffer.allocate(16384);
+        CharBuffer chars = CharBuffer.allocate(8192);
+        try {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n == 0) {
+                    continue;
+                }
+                bytes.clear();
+                bytes.put(buf, 0, n);
+                bytes.flip();
+                chars.clear();
+                decoder.decode(bytes, chars, false);
+                chars.flip();
+                if (chars.hasRemaining()) {
+                    listener.onOutput(chars.toString());
+                }
+            }
+        } catch (IOException ignored) {
+            // Process ended; onExit follows from waitFor.
+        }
+    }
+
+    /** Writes raw text to the shell, exactly as typed. */
+    void write(String text) {
+        OutputStream out = stdin;
+        if (out == null || closed) {
+            return;
+        }
+        try {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } catch (IOException ignored) {
+            // Shell already gone; onExit reports it.
+        }
+    }
+
+    /** Ctrl+C: the PTY line discipline SIGINTs the foreground job. */
+    void interrupt() {
+        write("\u0003");
+    }
+
+    void close() {
+        closed = true;
+        Process p = process;
+        if (p != null) {
+            p.destroy();
+        }
+    }
+
+    boolean isAlive() {
+        Process p = process;
+        return p != null && p.isAlive();
+    }
+
+    /**
+     * The rcfile every session sources: prompt, history, busybox
+     * applet functions, aixfy/git functions, and the blocked
+     * package-manager/OS commands. Written fresh each start so an
+     * app update always ships the current version.
+     */
+    private File writeRcFile(Map<String, String> env) throws IOException {
+        File dir = new File(ctx.getFilesDir(), ".aixfy-terminal");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        File rc = new File(dir, "rc.sh");
+        StringBuilder sb = new StringBuilder();
+        sb.append("# Aixfy terminal — generated, do not edit.\n");
+        sb.append("export PS1='\\[\\e[38;5;141m\\]aixfy\\[\\e[0m\\] "
+                + "\\[\\e[38;5;81m\\]\\w\\[\\e[0m\\] $ '\n");
+        sb.append("export HISTFILE=\"$HOME/.bash_history\"\n");
+        sb.append("export HISTSIZE=1000 HISTFILESIZE=2000\n");
+        sb.append("shopt -s histappend checkwinsize 2>/dev/null\n");
+        sb.append("alias ll='ls -la'\n");
+        sb.append("alias la='ls -a'\n");
+        sb.append("alias ..='cd ..'\n");
+        sb.append("alias ...='cd ../..'\n");
+        String busybox = env.get("AIXFY_BUSYBOX");
+        if (busybox != null) {
+            for (String applet : APPLETS) {
+                if (isBlocked(applet)) {
+                    continue;
+                }
+                sb.append(applet).append("() { \"")
+                        .append(busybox).append("\" ").append(applet)
+                        .append(" \"$@\"; }\n");
+            }
+        }
+        sb.append("aixfy() { \"$AIXFY_BIN\" \"$@\"; }\n");
+        sb.append("git() { \"$AIXFY_BIN\" git \"$@\"; }\n");
+        for (String cmd : BLOCKED) {
+            sb.append(cmd).append("() { echo \"")
+                    .append(cmd)
+                    .append(": blocked in the Aixfy terminal — package/OS "
+                            + "installs would break the app. Everything "
+                            + "else works: ls, grep, git, aixfy build, "
+                            + "...\" >&2; return 1; }\n");
+        }
+        sb.append("su() { echo \"su: no root in the Aixfy terminal.\" "
+                + ">&2; return 1; }\n");
+        sb.append("echo \"Aixfy terminal — bash + busybox + aixfy. "
+                + "Type 'aixfy help' or 'ls'.\"\n");
+        FileOutputStream out = new FileOutputStream(rc);
+        try {
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        } finally {
+            out.close();
+        }
+        return rc;
+    }
+
+    private static boolean isBlocked(String applet) {
+        for (String b : BLOCKED) {
+            if (b.equals(applet)) {
+                return true;
+            }
+        }
+        return "su".equals(applet);
+    }
+}

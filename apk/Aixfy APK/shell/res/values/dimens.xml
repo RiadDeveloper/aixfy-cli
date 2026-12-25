@@ -29,6 +29,6 @@
     <dimen name="sidebar_width">220dp</dimen>
     <dimen name="icon_size">20dp</dimen>
     <dimen name="icon_button_size">48dp</dimen>
-    <dimen name="terminal_panel_height">180dp</dimen>
+    <dimen name="terminal_panel_height">300dp</dimen>
     <dimen name="file_row_height">40dp</dimen>
 </resources>

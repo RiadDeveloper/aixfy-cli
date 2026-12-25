@@ -412,56 +412,14 @@
                     style="@style/Text.Aixfy.Mono" />
             </LinearLayout>
 
-            <!-- Collapsible terminal panel (hidden by default). -->
+            <!-- Collapsible terminal panel (hidden by default):
+                 a real bash on a PTY, built by TerminalPanel. -->
             <LinearLayout
                 android:id="@+id/panel_terminal"
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/terminal_panel_height"
-                android:background="@color/aixfy_surface_container_lowest"
                 android:orientation="vertical"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="@dimen/space_4"
-                    android:paddingEnd="@dimen/space_4"
-                    android:paddingTop="@dimen/space_2"
-                    android:paddingBottom="@dimen/space_2">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/editor_build_output"
-                        style="@style/Text.Aixfy.SectionHeader" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="fast build"
-                        style="@style/Text.Aixfy.Mono"
-                        android:textColor="@color/aixfy_primary" />
-                </LinearLayout>
-
-                <ScrollView
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1">
-
-                    <TextView
-                        android:id="@+id/txt_build_output"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingStart="@dimen/space_4"
-                        android:paddingEnd="@dimen/space_4"
-                        android:textColor="@color/aixfy_on_surface_variant"
-                        android:textSize="13sp"
-                        android:typeface="monospace" />
-                </ScrollView>
-            </LinearLayout>
+                android:visibility="gone" />
 
             <!-- Problems panel -->
             <LinearLayout

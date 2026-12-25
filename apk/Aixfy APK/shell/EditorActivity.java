@@ -116,9 +116,9 @@ public class EditorActivity extends Activity {
     /** Left explorer sidebar (resizable) + the button that re-opens it when hidden. */
     private View sidebarView;
     private View sidebarShowButton;
-    /** Collapsible terminal panel (hidden by default) + its text. */
+    /** Collapsible terminal panel (hidden by default): real bash. */
     private View terminalPanel;
-    private TextView buildOutputText;
+    private TerminalPanel terminal;
     /** Image / binary viewer pane. */
     private View viewerPane;
     private ImageView viewerImage;
@@ -301,7 +301,11 @@ public class EditorActivity extends Activity {
         sidebarView = requireView(R.id.sidebar);
         sidebarShowButton = requireView(R.id.btn_sidebar_show);
         terminalPanel = requireView(R.id.panel_terminal);
-        buildOutputText = requireView(R.id.txt_build_output);
+        terminal = new TerminalPanel(this, projectDir);
+        ((android.widget.LinearLayout) terminalPanel).addView(terminal,
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT));
         viewerPane = requireView(R.id.viewer_pane);
         viewerImage = requireView(R.id.img_viewer);
         viewerInfo = requireView(R.id.txt_viewer_info);
@@ -336,7 +340,6 @@ public class EditorActivity extends Activity {
 
         setupFindBar();
         setupProblemsPanel();
-        updateTerminalPanelText();
 
         applyEditorSettings();
         restoreCollapsedDirs();
@@ -366,7 +369,6 @@ public class EditorActivity extends Activity {
         if (!last.isEmpty()) {
             showProblems(last);
         }
-        updateTerminalPanelText();
     }
 
     @Override
@@ -382,6 +384,9 @@ public class EditorActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (terminal != null) {
+            terminal.destroy();
+        }
         if (autosave != null) {
             autosave.detach();
         }
@@ -2044,26 +2049,16 @@ public class EditorActivity extends Activity {
         menu.show();
     }
 
-    /** Collapsible terminal panel (Stitch editor): hidden by default. */
+    /**
+     * Collapsible terminal panel: hidden by default, a real bash
+     * on a PTY when shown (TerminalPanel). The play-icon build
+     * button is separate and unchanged.
+     */
     private void toggleTerminalPanel() {
         boolean show = terminalPanel.getVisibility() != View.VISIBLE;
         terminalPanel.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) {
-            updateTerminalPanelText();
-        }
-    }
-
-    /** The terminal panel's one line: ready text, or the last build's problems. */
-    private void updateTerminalPanelText() {
-        if (buildOutputText == null) {
-            return;
-        }
-        if (!problems.isEmpty()) {
-            buildOutputText.setText(getString(
-                    R.string.editor_build_output_problems, problems.size()));
-        } else {
-            buildOutputText.setText(getString(
-                    R.string.editor_build_output_ready, projectDir.getName()));
+        if (show && terminal != null) {
+            terminal.ensureStarted();
         }
     }
 

@@ -331,6 +331,37 @@ APK-packaging build (shell compiles, provider in dex,
 541,821,143 B). Only a phone can prove: installer intent flow,
 unknown-sources UX, uninstall screen.
 
+## Editor terminal panel: real bash on a PTY (2026-12-25)
+
+The editor's collapsible panel is a real terminal, not the old
+build-output text: bash on a PTY, Termux-style, fully in-app
+(user order by voice 2026-12-25; the play-icon build box is
+separate and unchanged). Exec'd binaries ship as native
+libraries (Android 10+ execs only from nativeLibraryDir):
+`libaixfy_bash.so` + `libaixfy_busybox.so` (Termux bash 5.3.20 /
+busybox 1.38.0-1, `tools/native-bash|native-busybox`, fetched by
+`scripts/fetch-terminal.sh`, pinned .deb SHA-256s) and
+`libaixfy_pty.so` (our PTY relay, `aixfy-pty/pty_runner.c`,
+`scripts/build-pty.sh`, release.sh builds it like the JVM
+runner). Their DT_NEEDED closure ships in
+`apk/Aixfy APK/terminal-libs/` (assets `termux/terminal-libs/`,
+identity key `terminallibs`), copied by setup to
+`<filesDir>/usr/lib/terminal`, first on the shell's
+LD_LIBRARY_PATH. `ShellSession` forks relay->bash -i with a
+generated rcfile: busybox applets, `aixfy` and `git` (pure-Go
+`aixfy git`) as shell functions (prefix exec is blocked, so
+applet symlinks cannot work); package-manager/OS commands
+(apt/pkg/dpkg/pip/su/mount/mkfs/reboot/...) are functions that
+refuse with a clear message — heavy installs would break the
+tool tree. `TerminalPanel`: up to 4 sessions, history, Ctrl+C
+through the PTY (0x03), Tab completion, ANSI colours; cursor
+addressing is stripped, so full-screen TUIs are approximate.
+Sandbox proof: host PTY relay test (prompt/tty/Ctrl+C), shell
+javac, package-apk tests, debug APK verified with the three
+native libs + closure + terminallibs identity inside. Only a
+phone can prove: bash/busybox dlopen with the closure, PTY job
+control, panel feel.
+
 ## AixfyXtend driver (Phase 1, 2026-11-23)
 
 Xtend no longer needs a sync fetch: the compiler ships bundled as

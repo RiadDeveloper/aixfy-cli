@@ -355,6 +355,9 @@ type packageApkTemplate struct {
 	// prefix binaries, so first-run apt can never run (see
 	// TermuxSetup); aapt2 ships as a native library instead.
 	aapt2LibsDir string // dir holding aapt2's .so closure, or "" when absent
+	// terminalLibsDir holds bash/busybox's .so closure for the
+	// editor terminal panel (apk/Aixfy APK/terminal-libs/).
+	terminalLibsDir string
 	// nativeToolchainZip is the on-device C/C++ toolchain asset
 	// (closure + resource + trimmed sysroot); the clang/lld/
 	// strip binaries ship as native libraries instead.
@@ -444,6 +447,10 @@ func resolvePackageApkTemplate(fs *services.FileService, templateFlag string, ve
 	// compiles C/C++ with the native-library clang/lld against
 	// it. Missing fails here naming the fetch script instead of
 	// shipping an APK whose native builds die on the phone.
+	t.terminalLibsDir = filepath.Join(dir, "terminal-libs")
+	if fi, err := os.Stat(t.terminalLibsDir); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("cannot find the terminal library closure %s — fetch it with scripts/fetch-terminal.sh (see apk/Aixfy APK/terminal-libs/README.md)", t.terminalLibsDir)
+	}
 	t.nativeToolchainZip = filepath.Join(dir, "native-toolchain", "toolchain.zip")
 	if fi, err := os.Stat(t.nativeToolchainZip); err != nil || fi.IsDir() {
 		return nil, fmt.Errorf("cannot find the native toolchain %s — fetch it with scripts/fetch-native-toolchain.sh (see apk/Aixfy APK/native-toolchain/README.md)", t.nativeToolchainZip)
@@ -611,7 +618,7 @@ func packageApkAssetsIdentity(assets []packageApkAsset) (string, error) {
 // identical inputs — a replace release whose payloads did not
 // change produces the identical asset, and the phone skips
 // every re-extraction.
-func packageApkContentIdentity(bundlePath, bootstrapZip, nativeToolchainZip string, templateAssets, aapt2LibAssets []packageApkAsset) (string, error) {
+func packageApkContentIdentity(bundlePath, bootstrapZip, nativeToolchainZip string, templateAssets, aapt2LibAssets, terminalLibAssets []packageApkAsset) (string, error) {
 	bundle, err := packageApkBundleIdentity(bundlePath)
 	if err != nil {
 		return "", fmt.Errorf("cannot identify the CLI bundle %s: %v", bundlePath, err)
@@ -632,8 +639,12 @@ func packageApkContentIdentity(bundlePath, bootstrapZip, nativeToolchainZip stri
 	if err != nil {
 		return "", fmt.Errorf("cannot identify the native toolchain %s: %v", nativeToolchainZip, err)
 	}
-	return fmt.Sprintf("bundle=%s\ntemplate=%s\nbootstrap=%s\naapt2libs=%s\nnativetoolchain=%s\n",
-		bundle, template, bootstrap, aapt2libs, nativetoolchain), nil
+	terminallibs, err := packageApkAssetsIdentity(terminalLibAssets)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("bundle=%s\ntemplate=%s\nbootstrap=%s\naapt2libs=%s\nnativetoolchain=%s\nterminallibs=%s\n",
+		bundle, template, bootstrap, aapt2libs, nativetoolchain, terminallibs), nil
 }
 
 // collectPackageApkTemplateAssets walks the template tree for the
@@ -1480,6 +1491,80 @@ func collectPackageApkAapt2Libs(libsDir string) ([]packageApkAsset, error) {
 	return assets, nil
 }
 
+// The editor terminal panel's exec'd binaries, shipped as native
+// libraries like aapt2/clang: bash (the shell), busybox (the
+// applets: ls/cat/grep/sed/find/tar/...), and aixfy-pty (the PTY
+// relay that gives bash a real terminal). Their shared-library
+// closure ships in terminal-libs assets instead — only exec'd
+// files must live in nativeLibraryDir.
+const (
+	packageApkBashLib    = "libaixfy_bash.so"
+	packageApkBusyboxLib = "libaixfy_busybox.so"
+	packageApkPtyLib     = "libaixfy_pty.so"
+)
+
+// resolvePackageApkTerminalTools resolves the arm64 terminal
+// binaries to ship as native libraries: tools/native-bash and
+// tools/native-busybox (fetched by scripts/fetch-terminal.sh from
+// the Termux repo) plus tools/aixfy-pty (built by
+// scripts/build-pty.sh with the NDK). A missing binary fails
+// loudly naming its script; a wrong-arch or misaligned binary
+// fails the same 16 KB ELF check.
+func resolvePackageApkTerminalTools() ([]packageApkAsset, error) {
+	moduleRoot, err := findPackageApkModuleRoot()
+	if err != nil {
+		return nil, err
+	}
+	var libs []packageApkAsset
+	for _, spec := range []struct{ file, lib, how string }{
+		{"native-bash", packageApkBashLib, "fetch it with ./scripts/fetch-terminal.sh"},
+		{"native-busybox", packageApkBusyboxLib, "fetch it with ./scripts/fetch-terminal.sh"},
+		{"aixfy-pty", packageApkPtyLib, "build it with ./scripts/build-pty.sh"},
+	} {
+		p := filepath.Join(moduleRoot, "tools", spec.file)
+		if _, err := os.Stat(p); err != nil {
+			return nil, fmt.Errorf("cannot find the terminal binary %s — %s (it ships as lib/arm64-v8a/%s in the APK)", p, spec.how, spec.lib)
+		}
+		if err := checkELFMatchesABI(p, "arm64-v8a"); err != nil {
+			return nil, fmt.Errorf("the terminal binary %s failed the ELF check for arm64-v8a: %v", p, err)
+		}
+		libs = append(libs, packageApkAsset{name: spec.lib, path: p})
+	}
+	return libs, nil
+}
+
+// collectPackageApkTerminalLibs turns the template's
+// terminal-libs dir into APK assets under termux/terminal-libs/,
+// one per SONAME — the app copies them into
+// <filesDir>/usr/lib/terminal at setup so the native-lib
+// bash/busybox can load. Same rules as the aapt2 closure: every
+// file a 16 KB aligned ELF .so, empty dir fails loudly.
+func collectPackageApkTerminalLibs(libsDir string) ([]packageApkAsset, error) {
+	entries, err := os.ReadDir(libsDir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot list the terminal library closure %s: %v", libsDir, err)
+	}
+	var assets []packageApkAsset
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".so") && !strings.Contains(e.Name(), ".so.") {
+			continue
+		}
+		p := filepath.Join(libsDir, e.Name())
+		if err := checkELFMatchesABI(p, "arm64-v8a"); err != nil {
+			return nil, fmt.Errorf("terminal library %s failed the ELF check for arm64-v8a: %v", p, err)
+		}
+		assets = append(assets, packageApkAsset{
+			name: "termux/terminal-libs/" + e.Name(),
+			path: p,
+		})
+	}
+	if len(assets) == 0 {
+		return nil, fmt.Errorf("the terminal library closure %s holds no .so files — fetch it with scripts/fetch-terminal.sh", libsDir)
+	}
+	sort.Slice(assets, func(i, j int) bool { return assets[i].name < assets[j].name })
+	return assets, nil
+}
+
 // buildPackageApkGoBinary builds the CLI itself for Android
 // (GOOS=android GOARCH=arm64, CGO off) as libaixfy.so — the
 // native library the shell runs from its native library dir —
@@ -1766,6 +1851,22 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	}
 
+	// 1e. The editor terminal (bash/busybox/aixfy-pty), shipped
+	// as native libraries so the app can exec them from
+	// nativeLibraryDir (see resolvePackageApkTerminalTools),
+	// plus their closure as assets (see
+	// collectPackageApkTerminalLibs). Both are required: the
+	// binaries without the closure die at dlopen on the phone.
+	terminalLibs, err := resolvePackageApkTerminalTools()
+	if err != nil {
+		return "", err
+	}
+	nativeLibs = append(nativeLibs, terminalLibs...)
+	terminalLibAssets, err := collectPackageApkTerminalLibs(template.terminalLibsDir)
+	if err != nil {
+		return "", err
+	}
+
 	// 2. Resources: aapt2 compile (when the shell has res/),
 	// then aapt2 link, which writes the app's R.java and the
 	// linked package.
@@ -1917,6 +2018,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		{name: "termux/bootstrap-aarch64.zip", path: template.bootstrapZip},
 	}
 	assets = append(assets, aapt2LibAssets...)
+	assets = append(assets, terminalLibAssets...)
 	assets = append(assets, packageApkAsset{name: "termux/native-toolchain.zip", path: template.nativeToolchainZip})
 	if gradleJar != "" {
 		assets = append(assets, packageApkAsset{name: "tools/" + packageApkGradleJar, path: gradleJar})
@@ -1933,7 +2035,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	// replace releases). Computed from the exact payloads being
 	// packed, so it can never describe a different bundle.
 	contentIdentity, err := packageApkContentIdentity(bundlePath,
-		template.bootstrapZip, template.nativeToolchainZip, templateAssets, aapt2LibAssets)
+		template.bootstrapZip, template.nativeToolchainZip, templateAssets, aapt2LibAssets, terminalLibAssets)
 	if err != nil {
 		return "", err
 	}

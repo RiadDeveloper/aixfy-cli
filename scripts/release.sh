@@ -385,6 +385,12 @@ if $ANDROID_BUNDLE; then
     echo "Error: building aixfy-jvm-runner failed." >&2
     exit 1
   fi
+  # aixfy-pty (NDK clang, arm64) into tools/ — package-apk ships
+  # it as libaixfy_pty.so for the editor terminal panel.
+  if ! ./scripts/build-pty.sh; then
+    echo "Error: building aixfy-pty failed." >&2
+    exit 1
+  fi
   BUNDLE_ARCHIVE="aixfy-android-bundle.zip"
   BUNDLE_MANIFEST="aixfy-android-bundle.manifest.json"
   BUNDLE_STAGE="$OUT_DIR/stage-android-bundle"

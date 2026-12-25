@@ -1,0 +1,1 @@
+libandroid-support: no copyright file in the Termux package.

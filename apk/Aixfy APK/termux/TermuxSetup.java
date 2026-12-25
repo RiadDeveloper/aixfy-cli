@@ -120,6 +120,11 @@ public final class TermuxSetup {
     /** Where the aapt2 closure lives on-device, under the prefix. */
     private static final String AAPT2_LIBS_DIR_NAME = "aapt2";
     private static final String AAPT2_LIBS_VERSION_FILE = ".aapt2-libs-version";
+    /** Asset subtree holding bash/busybox's shared-library closure. */
+    private static final String TERMINAL_LIBS_ASSET_PREFIX = "termux/terminal-libs";
+    /** Where the terminal closure lives on-device, under the prefix. */
+    private static final String TERMINAL_LIBS_DIR_NAME = "terminal";
+    private static final String TERMINAL_LIBS_VERSION_FILE = ".terminal-libs-version";
     /** Asset holding the on-device C/C++ toolchain zip. */
     private static final String NATIVE_TOOLCHAIN_ASSET =
             "termux/native-toolchain.zip";
@@ -136,6 +141,10 @@ public final class TermuxSetup {
     private static final String CLANG_LIB_NAME = "libaixfy_clang.so";
     private static final String LLD_LIB_NAME = "libaixfy_lld.so";
     private static final String LLVM_STRIP_LIB_NAME = "libaixfy_llvm_strip.so";
+    /** Native-library names of the editor terminal binaries. */
+    private static final String BASH_LIB_NAME = "libaixfy_bash.so";
+    private static final String BUSYBOX_LIB_NAME = "libaixfy_busybox.so";
+    private static final String PTY_LIB_NAME = "libaixfy_pty.so";
     private static final String BUNDLE_VERSION_FILE = ".bundle-version";
     /** Per-file SHA-256 manifest inside the bundle zip (delta updates). */
     private static final String BUNDLE_MANIFEST_FILE =
@@ -954,6 +963,11 @@ public final class TermuxSetup {
      * clang resource headers, trimmed sysroot). The compiler
      * binaries themselves are native libraries; see env().
      */
+    /** The dir holding bash/busybox's closure: {@code <filesDir>/usr/lib/terminal}. */
+    public static File terminalLibsDir(Context ctx) {
+        return new File(new File(prefixDir(ctx), "lib"), TERMINAL_LIBS_DIR_NAME);
+    }
+
     public static File nativeToolchainDir(Context ctx) {
         return new File(new File(prefixDir(ctx), "lib"),
                 NATIVE_TOOLCHAIN_DIR_NAME);
@@ -1280,6 +1294,7 @@ public final class TermuxSetup {
             new File(prefix, "tmp").mkdirs();
             new File(prefix, "home").mkdirs();
             installAapt2Libs(ctx, listener);
+            installTerminalLibs(ctx, listener);
             installNativeToolchain(ctx, listener);
         } catch (IOException e) {
             recordSetupFailure(ctx, e.getMessage());
@@ -1352,6 +1367,55 @@ public final class TermuxSetup {
         if (!staging.renameTo(dir)) {
             old.renameTo(dir); // best effort: put the old closure back
             throw new IOException("Could not move staged aapt2 libraries into place: " + dir);
+        }
+        deleteRecursively(old);
+    }
+
+    /**
+     * Copies bash/busybox's shared-library closure from the APK
+     * assets ({@code termux/terminal-libs/}) into
+     * {@link #terminalLibsDir} ({@code <filesDir>/usr/lib/terminal}),
+     * so the native-lib bash/busybox can load. Same shape as
+     * {@link #installAapt2Libs}: identity-gated, staging sibling,
+     * swap by rename, empty asset list fails loudly.
+     */
+    public static void installTerminalLibs(Context ctx, ProgressListener listener)
+            throws IOException {
+        File dir = terminalLibsDir(ctx);
+        String expected = expectedMarker(ctx, BundleIdentity.KEY_TERMINAL_LIBS);
+        File marker = new File(dir, TERMINAL_LIBS_VERSION_FILE);
+        String saved = marker.isFile() ? readSmallFile(marker) : null;
+        if (!BundleIdentity.needsExtract(saved, expected, dir.isDirectory())) {
+            return; // already the current closure
+        }
+        if (listener != null) {
+            emitProgress(listener, "Installing terminal libraries...");
+        }
+        String[] names = ctx.getAssets().list(TERMINAL_LIBS_ASSET_PREFIX);
+        if (names == null || names.length == 0) {
+            throw new IOException("terminal library closure is missing from the APK "
+                    + "(no assets under " + TERMINAL_LIBS_ASSET_PREFIX
+                    + ") — reinstall the app.");
+        }
+        File staging = new File(dir.getParentFile(), TERMINAL_LIBS_DIR_NAME + "-staging");
+        File old = new File(dir.getParentFile(), TERMINAL_LIBS_DIR_NAME + "-old");
+        deleteRecursively(staging);
+        deleteRecursively(old);
+        staging.mkdirs();
+        for (String name : names) {
+            copyAsset(ctx, TERMINAL_LIBS_ASSET_PREFIX + "/" + name,
+                    new File(staging, name));
+        }
+        if (expected != null) {
+            writeMarker(new File(staging, TERMINAL_LIBS_VERSION_FILE), expected);
+        }
+        if (dir.exists() && !dir.renameTo(old)) {
+            deleteRecursively(staging);
+            throw new IOException("Could not move aside old terminal libraries: " + dir);
+        }
+        if (!staging.renameTo(dir)) {
+            old.renameTo(dir); // best effort: put the old closure back
+            throw new IOException("Could not move staged terminal libraries into place: " + dir);
         }
         deleteRecursively(old);
     }
@@ -1503,7 +1567,18 @@ public final class TermuxSetup {
                     new File(nativeDir, LLD_LIB_NAME).getAbsolutePath());
             env.put("AIXFY_LLVM_STRIP",
                     new File(nativeDir, LLVM_STRIP_LIB_NAME).getAbsolutePath());
+            // The editor terminal binaries, same seam: bash,
+            // busybox and the PTY relay as native libraries.
+            // ShellSession execs the relay, which forks bash on a
+            // PTY; busybox applets are shell functions.
+            env.put("AIXFY_BASH",
+                    new File(nativeDir, BASH_LIB_NAME).getAbsolutePath());
+            env.put("AIXFY_BUSYBOX",
+                    new File(nativeDir, BUSYBOX_LIB_NAME).getAbsolutePath());
+            env.put("AIXFY_PTY",
+                    new File(nativeDir, PTY_LIB_NAME).getAbsolutePath());
         }
+        env.put("AIXFY_TERMINAL_LIBS", terminalLibsDir(ctx).getAbsolutePath());
         env.put("AIXFY_NATIVE_TOOLCHAIN",
                 nativeToolchainDir(ctx).getAbsolutePath());
         // Where aapt2's shared-library closure lives (installed by

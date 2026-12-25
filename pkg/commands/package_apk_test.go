@@ -49,6 +49,9 @@ func writePackageApkFixtureTemplate(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "aapt2-libs"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(dir, "terminal-libs"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	writePackageApkFixtureFile(t, dir, "native-toolchain/toolchain.zip", "PK\x03\x04fake toolchain")
 	writePackageApkFixtureFile(t, dir, "packaging/version.txt", "versionCode=1\nversionName=1.0.0\n")
 	return dir
@@ -540,6 +543,59 @@ func TestPackageApkAapt2Libs(t *testing.T) {
 	}
 }
 
+// The real terminal closure collects cleanly: every asset under
+// termux/terminal-libs/, SONAME-named, 16 KB aligned (the
+// collector checks), holding the libraries bash/busybox load.
+func TestPackageApkTerminalLibs(t *testing.T) {
+	root := packageApkRepoRoot(t)
+	libsDir := filepath.Join(root, "apk", "Aixfy APK", "terminal-libs")
+	assets, err := collectPackageApkTerminalLibs(libsDir)
+	if err != nil {
+		t.Fatalf("collectPackageApkTerminalLibs(real closure): %v", err)
+	}
+	seen := map[string]bool{}
+	for _, a := range assets {
+		if !strings.HasPrefix(a.name, "termux/terminal-libs/") {
+			t.Errorf("asset name %q lacks the termux/terminal-libs/ prefix", a.name)
+		}
+		if seen[a.name] {
+			t.Errorf("duplicate asset %q", a.name)
+		}
+		seen[a.name] = true
+	}
+	for _, want := range []string{
+		"termux/terminal-libs/libandroid-support.so",
+		"termux/terminal-libs/libreadline.so.8",
+		"termux/terminal-libs/libncursesw.so.6",
+		"termux/terminal-libs/libiconv.so",
+		"termux/terminal-libs/libandroid-selinux.so",
+		"termux/terminal-libs/libpcre2-8.so",
+	} {
+		if !seen[want] {
+			t.Errorf("terminal closure is missing %q", want)
+		}
+	}
+	empty := t.TempDir()
+	if _, err := collectPackageApkTerminalLibs(empty); err == nil {
+		t.Error("empty terminal-libs dir must fail, got no error")
+	}
+	bad := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bad, "libbogus.so"), []byte("not an ELF"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collectPackageApkTerminalLibs(bad); err == nil {
+		t.Error("non-ELF file in the terminal closure must fail, got no error")
+	}
+	// The exec'd binaries resolve and pass the ELF check.
+	libs, err := resolvePackageApkTerminalTools()
+	if err != nil {
+		t.Fatalf("resolvePackageApkTerminalTools: %v", err)
+	}
+	if len(libs) != 3 {
+		t.Fatalf("terminal tools = %d, want 3 (bash, busybox, pty)", len(libs))
+	}
+}
+
 // TestPackageApkSeam is the removability seam: the APK's
 // identifiers may appear ONLY in (a) package_apk.go + this
 // test, (b) the runner.go registration line, (c) the release.sh
@@ -891,16 +947,19 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	aapt2Assets := []packageApkAsset{
 		{name: "termux/aapt2-libs/libc++.so", data: []byte("elf")},
 	}
+	terminalAssets := []packageApkAsset{
+		{name: "termux/terminal-libs/libreadline.so.8", data: []byte("elf")},
+	}
 	bundle1 := writeBundle("bundle1.zip", `{"files":{"a":"1"}}`, "jar-v1")
-	id1, err := packageApkContentIdentity(bundle1, bootstrap, toolchain, templateAssets, aapt2Assets)
+	id1, err := packageApkContentIdentity(bundle1, bootstrap, toolchain, templateAssets, aapt2Assets, terminalAssets)
 	if err != nil {
 		t.Fatalf("packageApkContentIdentity: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(id1), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("identity lines = %v, want 5", lines)
+	if len(lines) != 6 {
+		t.Fatalf("identity lines = %v, want 6", lines)
 	}
-	for i, key := range []string{"bundle", "template", "bootstrap", "aapt2libs", "nativetoolchain"} {
+	for i, key := range []string{"bundle", "template", "bootstrap", "aapt2libs", "nativetoolchain", "terminallibs"} {
 		parts := strings.SplitN(lines[i], "=", 2)
 		if len(parts) != 2 || parts[0] != key || len(parts[1]) != 64 {
 			t.Errorf("identity line %d = %q, want %s=<64 hex>", i, lines[i], key)
@@ -910,7 +969,7 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	// manifest: identical identity (the manifest is the bundle
 	// content contract).
 	bundleSame := writeBundle("bundle-same.zip", `{"files":{"a":"1"}}`, "jar-v1-repacked")
-	idSame, err := packageApkContentIdentity(bundleSame, bootstrap, toolchain, templateAssets, aapt2Assets)
+	idSame, err := packageApkContentIdentity(bundleSame, bootstrap, toolchain, templateAssets, aapt2Assets, terminalAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,7 +978,7 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	}
 	// Changed bundle manifest: only the bundle line changes.
 	bundle2 := writeBundle("bundle2.zip", `{"files":{"a":"2"}}`, "jar-v2")
-	id2, err := packageApkContentIdentity(bundle2, bootstrap, toolchain, templateAssets, aapt2Assets)
+	id2, err := packageApkContentIdentity(bundle2, bootstrap, toolchain, templateAssets, aapt2Assets, terminalAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,7 +986,7 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	if lines2[0] == lines[0] {
 		t.Error("changed bundle manifest kept the bundle identity")
 	}
-	for i := 1; i < 5; i++ {
+	for i := 1; i < 6; i++ {
 		if lines2[i] != lines[i] {
 			t.Errorf("bundle change also changed identity line %d: %q -> %q", i, lines[i], lines2[i])
 		}
@@ -935,7 +994,7 @@ func TestPackageApkContentIdentity(t *testing.T) {
 	// Changed template file: only the template line changes.
 	id3, err := packageApkContentIdentity(bundle1, bootstrap, toolchain,
 		[]packageApkAsset{{name: "apk-template/shell/Main.java", data: []byte("class Main { int x; }")}},
-		aapt2Assets)
+		aapt2Assets, terminalAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
