@@ -81,8 +81,9 @@ func gitFail(err error) {
 
 func newGitCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "git",
-		Short: "Source control: clone, status, commit, push, pull, branches (built in, no git binary needed)",
+		Use:     "git",
+		Short:   "Source control: clone, status, commit, push, pull, branches (built in, no git binary needed)",
+		GroupID: "tooling",
 	}
 
 	statusCmd := &cobra.Command{

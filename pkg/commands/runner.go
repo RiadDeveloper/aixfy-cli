@@ -386,6 +386,9 @@ var knownLongFlags = map[string]bool{
 	// and the knownLongFlags backstop test requires every defined
 	// long flag to be listed here.
 	"no-descriptions": true,
+	// Proposal + git flags (2026-12-25).
+	"coverage": true, "message": true, "name": true, "private": true,
+	"out": true, "check": true, "tag": true, "logcat": true,
 	// Cobra's --help flag: it is registered lazily, so the
 	// backstop test's walk never sees it — but -help must still
 	// rewrite to --help like every other long flag (B8R13-02),
