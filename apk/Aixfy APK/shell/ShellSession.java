@@ -109,6 +109,11 @@ final class ShellSession {
     private Process process;
     private OutputStream stdin;
     private volatile boolean closed;
+    /** Guards process/stdin/pendingInput against close() racing start. */
+    private final Object lock = new Object();
+    /** Keystrokes typed before bash is up; flushed once stdin exists. */
+    private final StringBuilder pendingInput = new StringBuilder();
+    private static final int MAX_PENDING_INPUT = 8192;
 
     ShellSession(Context ctx, File workDir, Listener listener) {
         this.ctx = ctx.getApplicationContext();
@@ -128,9 +133,11 @@ final class ShellSession {
                 try {
                     startBlocking();
                 } catch (Exception e) {
-                    listener.onOutput("\r\n[aixfy terminal could not start: "
-                            + e.getMessage() + "]\r\n");
-                    listener.onExit(1);
+                    if (!closed) {
+                        listener.onOutput("\r\n[aixfy terminal could not start: "
+                                + e.getMessage() + "]\r\n");
+                        listener.onExit(1);
+                    }
                 }
             }
         }, "aixfy-shell-start").start();
@@ -177,9 +184,30 @@ final class ShellSession {
         if (cli != null) {
             penv.put("AIXFY_BIN", cli.getAbsolutePath());
         }
-        process = pb.start();
-        stdin = process.getOutputStream();
-        readLoop(process.getInputStream());
+        synchronized (lock) {
+            if (closed) {
+                // close() arrived before startup finished: never
+                // spawn a shell nobody owns.
+                return;
+            }
+        }
+        Process spawned = pb.start();
+        String buffered;
+        synchronized (lock) {
+            process = spawned;
+            stdin = spawned.getOutputStream();
+            buffered = pendingInput.toString();
+            pendingInput.setLength(0);
+            if (closed) {
+                // close() raced the spawn: kill it now, leak nothing.
+                spawned.destroy();
+                return;
+            }
+        }
+        if (!buffered.isEmpty()) {
+            write(buffered);
+        }
+        readLoop(spawned.getInputStream());
         int code;
         try {
             code = process.waitFor();
@@ -222,9 +250,21 @@ final class ShellSession {
 
     /** Writes raw text to the shell, exactly as typed. */
     void write(String text) {
-        OutputStream out = stdin;
-        if (out == null || closed) {
-            return;
+        OutputStream out;
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            out = stdin;
+            if (out == null) {
+                // Shell still starting: buffer the keystrokes and
+                // deliver them the moment bash is ready, instead
+                // of dropping what the user typed.
+                if (pendingInput.length() < MAX_PENDING_INPUT) {
+                    pendingInput.append(text);
+                }
+                return;
+            }
         }
         try {
             out.write(text.getBytes(StandardCharsets.UTF_8));
@@ -240,8 +280,12 @@ final class ShellSession {
     }
 
     void close() {
-        closed = true;
-        Process p = process;
+        Process p;
+        synchronized (lock) {
+            closed = true;
+            pendingInput.setLength(0);
+            p = process;
+        }
         if (p != null) {
             p.destroy();
         }
@@ -295,10 +339,23 @@ final class ShellSession {
         sb.append("_aixfy_git_email=\"$AIXFY_GIT_EMAIL\"\n");
         sb.append("unset AIXFY_GIT_TOKEN AIXFY_GIT_USER "
                 + "AIXFY_GIT_NAME AIXFY_GIT_EMAIL\n");
-        sb.append("aixfy() { AIXFY_GIT_TOKEN=\"$_aixfy_git_token\" "
+        // Token scope: only `aixfy git ...` (and the git function
+        // below, which calls it) receives the GitHub sign-in.
+        // Every other aixfy command runs without it, so a build
+        // script or plugin the CLI spawns never inherits it.
+        // Global flags in front (-v, --dir X, ...) are skipped
+        // when deciding, like CliBridge.commandWord.
+        sb.append("aixfy() { local _a _skip=0; for _a in \"$@\"; do "
+                + "if [ $_skip = 1 ]; then _skip=0; continue; fi; "
+                + "case \"$_a\" in -v|--verbose|--color|--color=*) continue;; "
+                + "--dir|--format) _skip=1; continue;; "
+                + "--dir=*|--format=*) continue;; "
+                + "git) AIXFY_GIT_TOKEN=\"$_aixfy_git_token\" "
                 + "AIXFY_GIT_USER=\"$_aixfy_git_user\" "
                 + "AIXFY_GIT_NAME=\"$_aixfy_git_name\" "
                 + "AIXFY_GIT_EMAIL=\"$_aixfy_git_email\" "
+                + "\"$AIXFY_BIN\" \"$@\"; return $?;; "
+                + "-*) continue;; *) break;; esac; done; "
                 + "\"$AIXFY_BIN\" \"$@\"; }\n");
         // `git login` prints the raw token for the app to capture;
         // in a terminal that would put it on screen. Point at the

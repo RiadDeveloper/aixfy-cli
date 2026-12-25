@@ -31,7 +31,7 @@
             android:layout_width="@dimen/icon_button_size"
             android:layout_height="@dimen/icon_button_size"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/cancel"
+            android:contentDescription="@string/back"
             android:src="@drawable/ic_arrow_back"
             android:tint="@color/aixfy_on_surface" />
 
@@ -156,7 +156,7 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="40dp"
+                android:layout_height="48dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingStart="@dimen/space_3"
@@ -171,8 +171,8 @@
 
                 <ImageButton
                     android:id="@+id/btn_add_file"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/editor_add_file"
                     android:src="@drawable/ic_add"
@@ -180,8 +180,8 @@
 
                 <ImageButton
                     android:id="@+id/btn_add_folder"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/editor_add_folder"
                     android:src="@drawable/ic_folder"
@@ -189,8 +189,8 @@
 
                 <ImageButton
                     android:id="@+id/btn_delete"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/editor_delete"
                     android:src="@drawable/ic_delete"
@@ -199,8 +199,8 @@
 
                 <ImageButton
                     android:id="@+id/btn_sidebar_toggle"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/editor_sidebar_hide"
                     android:src="@drawable/ic_chevron_left"
@@ -250,8 +250,8 @@
 
                     <ImageButton
                         android:id="@+id/btn_sidebar_show"
-                        android:layout_width="32dp"
-                        android:layout_height="32dp"
+                        android:layout_width="40dp"
+                        android:layout_height="44dp"
                         android:layout_gravity="center_vertical"
                         android:background="?android:attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/editor_sidebar_show"
@@ -297,34 +297,34 @@
                     <Button
                         android:id="@+id/btn_find_case"
                         android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:minHeight="36dp"
+                        android:layout_height="44dp"
+                        android:minHeight="44dp"
                         android:text="@string/editor_case_sensitive"
                         style="@style/Widget.Aixfy.Button.Outlined" />
 
                     <Button
                         android:id="@+id/btn_find_prev"
                         android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:minHeight="36dp"
+                        android:layout_height="44dp"
+                        android:minHeight="44dp"
                         android:text="@string/editor_find_prev"
                         style="@style/Widget.Aixfy.Button.Outlined" />
 
                     <Button
                         android:id="@+id/btn_find_next"
                         android:layout_width="wrap_content"
-                        android:layout_height="36dp"
+                        android:layout_height="44dp"
                         android:layout_marginStart="@dimen/space_1"
-                        android:minHeight="36dp"
+                        android:minHeight="44dp"
                         android:text="@string/editor_find_next"
                         style="@style/Widget.Aixfy.Button.Outlined" />
 
                     <Button
                         android:id="@+id/btn_find_close"
                         android:layout_width="wrap_content"
-                        android:layout_height="36dp"
+                        android:layout_height="44dp"
                         android:layout_marginStart="@dimen/space_1"
-                        android:minHeight="36dp"
+                        android:minHeight="44dp"
                         android:text="@string/editor_find_close"
                         style="@style/Widget.Aixfy.Button.Outlined" />
                 </LinearLayout>
@@ -347,21 +347,40 @@
                     <Button
                         android:id="@+id/btn_replace"
                         android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:minHeight="36dp"
+                        android:layout_height="44dp"
+                        android:minHeight="44dp"
                         android:text="@string/editor_replace"
                         style="@style/Widget.Aixfy.Button.Outlined" />
 
                     <Button
                         android:id="@+id/btn_replace_all"
                         android:layout_width="wrap_content"
-                        android:layout_height="36dp"
+                        android:layout_height="44dp"
                         android:layout_marginStart="@dimen/space_1"
-                        android:minHeight="36dp"
+                        android:minHeight="44dp"
                         android:text="@string/editor_replace_all"
                         style="@style/Widget.Aixfy.Button.Outlined" />
                 </LinearLayout>
             </LinearLayout>
+
+
+            <!-- Breadcrumb: active file path relative to the project
+                 (src › com › Foo.java), set in code. -->
+            <TextView
+                android:id="@+id/txt_breadcrumb"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@color/aixfy_editor_bg"
+                android:ellipsize="start"
+                android:paddingStart="@dimen/space_4"
+                android:paddingEnd="@dimen/space_4"
+                android:paddingTop="@dimen/space_1"
+                android:paddingBottom="@dimen/space_1"
+                android:singleLine="true"
+                android:textColor="@color/aixfy_outline"
+                android:textSize="11sp"
+                android:typeface="monospace"
+                android:visibility="gone" />
 
             <!-- Editor pane -->
             <LinearLayout
@@ -466,7 +485,7 @@
                 <LinearLayout
                     android:id="@+id/problems_drag"
                     android:layout_width="match_parent"
-                    android:layout_height="22dp"
+                    android:layout_height="28dp"
                     android:contentDescription="@string/editor_problems_drag"
                     android:gravity="center"
                     android:orientation="horizontal">
@@ -496,16 +515,16 @@
                     <Button
                         android:id="@+id/btn_problems_select_all"
                         android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:minHeight="36dp"
+                        android:layout_height="44dp"
+                        android:minHeight="44dp"
                         android:text="@string/editor_problems_select_all"
                         android:visibility="gone"
                         style="@style/Widget.Aixfy.Button.Outlined" />
 
                     <ImageButton
                         android:id="@+id/btn_problems_copy"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:background="?android:attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/editor_problems_copy_all"
                         android:src="@drawable/ic_copy"
@@ -514,8 +533,8 @@
 
                     <ImageButton
                         android:id="@+id/btn_problems_close"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:background="?android:attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/editor_problems_close"
                         android:src="@drawable/ic_close"

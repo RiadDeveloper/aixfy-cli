@@ -140,6 +140,7 @@ public class SettingsActivity extends Activity {
         // --- System & Diagnostics (Stitch group) ------------------------
         addSection(R.string.settings_group_system);
         addStorageRow();
+        addCacheRow();
         addDiagnosticsRow();
 
         // --- Projects ---------------------------------------------------
@@ -385,6 +386,16 @@ public class SettingsActivity extends Activity {
         badge.setPadding(dp(8), dp(4), dp(8), dp(4));
         styleTrailingValue(badge, 0.34f, 80, 132);
         row.addView(badge);
+    }
+
+    /** Cache & storage row: opens the cache screen (CacheActivity). */
+    private void addCacheRow() {
+        LinearLayout row = newRow();
+        addIcon(row, R.drawable.ic_inventory, R.color.aixfy_on_surface_variant);
+        addTextSide(row, R.string.settings_cache_title,
+                R.string.settings_cache_summary);
+        addChevron(row);
+        row.setOnClickListener(v -> CacheActivity.start(this));
     }
 
     private boolean hasStorageAccess() {

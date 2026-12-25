@@ -43,8 +43,24 @@ import java.util.List;
 public class GitActivity extends Activity {
 
     public static final String EXTRA_PROJECT_DIR = "com.riaddeveloper.aixfy.PROJECT_DIR";
+    public static final String EXTRA_ACCOUNT_MODE = "com.riaddeveloper.aixfy.ACCOUNT_MODE";
 
     private File projectDir;
+    /** Opened from Home: account + clone only. projectDir is the
+     *  projects folder itself, so Init/Commit/Publish there would
+     *  act on the whole projects root — they are hidden and
+     *  refused, and clones land inside the projects folder. */
+    private boolean accountMode;
+    private LinearLayout commitRow;
+    private LinearLayout actionsRow;
+    private TextView logTitle;
+    private int refreshGeneration;
+    private boolean resumedOnce;
+    private int stagedCount;
+    private int changesCount;
+    private boolean statusLoaded;
+    private boolean hasCommits;
+    private boolean commitsKnown;
     private String themeAtCreate;
     private TextView accountView;
     private TextView branchView;
@@ -71,6 +87,19 @@ public class GitActivity extends Activity {
         ctx.startActivity(intent);
     }
 
+    /** GitHub account screen from Home (projectsDir = clone target root). */
+    public static void startAccount(Context ctx, File projectsDir) {
+        Intent intent = new Intent(ctx, GitActivity.class);
+        if (projectsDir != null) {
+            intent.putExtra(EXTRA_PROJECT_DIR, projectsDir.getAbsolutePath());
+        }
+        intent.putExtra(EXTRA_ACCOUNT_MODE, true);
+        if (!(ctx instanceof Activity)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        ctx.startActivity(intent);
+    }
+
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(AppSettings.wrapContext(base));
@@ -82,6 +111,7 @@ public class GitActivity extends Activity {
         themeAtCreate = AppSettings.getTheme(this);
         String dir = getIntent().getStringExtra(EXTRA_PROJECT_DIR);
         projectDir = dir != null ? new File(dir) : getFilesDir();
+        accountMode = getIntent().getBooleanExtra(EXTRA_ACCOUNT_MODE, false);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -94,7 +124,9 @@ public class GitActivity extends Activity {
         eyebrow.setLetterSpacing(0.18f);
         root.addView(eyebrow);
 
-        TextView title = text(getString(R.string.git_title, projectDir.getName()), 20, true);
+        TextView title = text(accountMode
+                ? getString(R.string.git_account_title)
+                : getString(R.string.git_title, projectDir.getName()), 20, true);
         root.addView(title);
 
         accountView = text("", 14, false);
@@ -152,21 +184,23 @@ public class GitActivity extends Activity {
         commitInput.setLayoutParams(commitParams);
         root.addView(commitInput);
 
-        LinearLayout row1 = row();
-        addButton(row1, R.string.git_commit, v -> doCommit());
-        addButton(row1, R.string.git_push, v -> runGit(new String[]{"git", "push"}, true));
-        addButton(row1, R.string.git_pull, v -> runGit(new String[]{"git", "pull"}, true));
-        addButton(row1, R.string.git_sync, v -> runGit(
+        commitRow = row();
+        addButton(commitRow, R.string.git_commit, v -> doCommit());
+        addButton(commitRow, R.string.git_push, v -> runGit(new String[]{"git", "push"}, true));
+        addButton(commitRow, R.string.git_pull, v -> runGit(new String[]{"git", "pull"}, true));
+        addButton(commitRow, R.string.git_sync, v -> runGit(
                 new String[]{"git", "pull"}, false,
                 () -> runGit(new String[]{"git", "push"}, true)));
-        root.addView(row1);
+        root.addView(commitRow);
 
-        LinearLayout row2 = row();
-        addButton(row2, R.string.git_refresh, v -> refresh());
-        addButton(row2, R.string.git_clone, v -> cloneMenu());
-        addButton(row2, R.string.git_init, v -> runGit(new String[]{"git", "init"}, true));
-        addButton(row2, R.string.git_branch_new, v -> askNewBranch());
-        root.addView(row2);
+        actionsRow = row();
+        addButton(actionsRow, R.string.git_refresh, v -> refresh());
+        addButton(actionsRow, R.string.git_clone, v -> cloneMenu());
+        if (!accountMode) {
+            addButton(actionsRow, R.string.git_init, v -> runGit(new String[]{"git", "init"}, true));
+            addButton(actionsRow, R.string.git_branch_new, v -> askNewBranch());
+        }
+        root.addView(actionsRow);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(
@@ -186,7 +220,8 @@ public class GitActivity extends Activity {
         changesBox.setOrientation(LinearLayout.VERTICAL);
         body.addView(changesBox);
 
-        body.addView(sectionTitle(R.string.git_log_title));
+        logTitle = sectionTitle(R.string.git_log_title);
+        body.addView(logTitle);
         logBox = new LinearLayout(this);
         logBox.setOrientation(LinearLayout.VERTICAL);
         body.addView(logBox);
@@ -200,6 +235,18 @@ public class GitActivity extends Activity {
         scroll.addView(body);
         root.addView(scroll);
         setContentView(root);
+        if (accountMode) {
+            // No repository actions on the projects root.
+            publishBox.setVisibility(View.GONE);
+            commitInput.setVisibility(View.GONE);
+            commitRow.setVisibility(View.GONE);
+            branchView.setVisibility(View.GONE);
+            remoteView.setVisibility(View.GONE);
+            stagedTitle.setVisibility(View.GONE);
+            changesTitle.setVisibility(View.GONE);
+            logTitle.setVisibility(View.GONE);
+            outputView.setText(R.string.git_account_help);
+        }
         refresh();
     }
 
@@ -208,6 +255,13 @@ public class GitActivity extends Activity {
         super.onResume();
         AppSettings.recreateIfThemeChanged(this, themeAtCreate);
         updateAccountLine();
+        // Coming back (from the editor, a browser sign-in, ...)
+        // shows the current state, not the one from onCreate.
+        // The first resume is skipped: onCreate just refreshed.
+        if (resumedOnce) {
+            refresh();
+        }
+        resumedOnce = true;
     }
 
     // ------------------------------------------------------------------
@@ -488,6 +542,9 @@ public class GitActivity extends Activity {
 
                     @Override public void onExit(int code) {
                         runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
                             setBusy(false);
                             String user = null;
                             String name = null;
@@ -531,6 +588,13 @@ public class GitActivity extends Activity {
 
     private void refresh() {
         updateAccountLine();
+        // Every refresh supersedes the previous one: a slow
+        // status/log answer from an older refresh must never
+        // overwrite a newer screen state.
+        final int generation = ++refreshGeneration;
+        if (accountMode) {
+            return;
+        }
         if (!GitBridge.isRepo(projectDir)) {
             branchView.setText(R.string.git_not_repo);
             remoteView.setText("");
@@ -540,13 +604,41 @@ public class GitActivity extends Activity {
             stagedTitle.setText(R.string.git_staged_title);
             changesTitle.setText(R.string.git_changes_title);
             logBox.removeAllViews();
+            stagedCount = 0;
+            changesCount = 0;
+            statusLoaded = false;
+            hasCommits = false;
+            commitsKnown = true;
+            updateCommitHint();
             return;
         }
-        runGitCapture(new String[]{"git", "status"}, lines -> {
+        runGitCapture(new String[]{"git", "status"}, (lines, code) -> {
+            if (generation != refreshGeneration) {
+                return;
+            }
             stagedBox.removeAllViews();
             changesBox.removeAllViews();
-            int stagedCount = 0;
-            int changesCount = 0;
+            if (code != 0) {
+                // A failed status is an error state with Retry,
+                // never "Working tree clean".
+                statusLoaded = false;
+                stagedTitle.setText(R.string.git_staged_title);
+                changesTitle.setText(R.string.git_changes_title);
+                TextView error = text(getString(R.string.git_status_failed),
+                        14, false);
+                error.setTextColor(getColor(R.color.aixfy_error));
+                changesBox.addView(error);
+                changesBox.addView(sectionAction(R.string.git_retry,
+                        v -> refresh()));
+                StringBuilder out = new StringBuilder();
+                for (String line : lines) {
+                    out.append(line).append('\n');
+                }
+                outputView.setText(out.toString().trim());
+                return;
+            }
+            int staged = 0;
+            int changes = 0;
             boolean clean = false;
             for (String line : lines) {
                 if (line.startsWith("BRANCH ")) {
@@ -560,41 +652,61 @@ public class GitActivity extends Activity {
                     remoteView.setText("");
                     publishBox.setVisibility(View.VISIBLE);
                 } else if (line.startsWith("FILE ") && line.length() > 8) {
-                    char staged = line.charAt(5);
+                    char stagedCode = line.charAt(5);
                     char work = line.charAt(6);
                     String path = line.substring(8);
-                    if (staged != '.' && staged != '?') {
-                        stagedBox.addView(fileRow(staged, path, true));
-                        stagedCount++;
+                    if (stagedCode != '.' && stagedCode != '?') {
+                        stagedBox.addView(fileRow(stagedCode, path, true));
+                        staged++;
                     }
                     if (work != '.') {
                         changesBox.addView(fileRow(work, path, false));
-                        changesCount++;
+                        changes++;
                     }
                 } else if (line.equals("CLEAN")) {
                     clean = true;
                 }
             }
+            stagedCount = staged;
+            changesCount = changes;
+            statusLoaded = true;
             stagedTitle.setText(getString(R.string.git_staged_title)
-                    + (stagedCount > 0 ? "  " + stagedCount : ""));
+                    + (staged > 0 ? "  " + staged : ""));
             changesTitle.setText(getString(R.string.git_changes_title)
-                    + (changesCount > 0 ? "  " + changesCount : ""));
-            if (stagedCount > 0) {
+                    + (changes > 0 ? "  " + changes : ""));
+            if (staged > 0) {
                 stagedBox.addView(sectionAction(R.string.git_unstage_all,
                         v -> runGit(new String[]{"git", "unstage"}, true)));
             }
-            if (changesCount > 0) {
+            if (changes > 0) {
                 changesBox.addView(sectionAction(R.string.git_stage_all,
                         v -> runGit(new String[]{"git", "add"}, true)));
             }
-            if (clean || (stagedCount == 0 && changesCount == 0)) {
+            if (clean || (staged == 0 && changes == 0)) {
                 changesBox.addView(text(getString(R.string.git_clean), 14, false));
             }
+            updateCommitHint();
+            applyBusyToRows();
         });
-        runGitCapture(new String[]{"git", "log"}, lines -> {
+        runGitCapture(new String[]{"git", "log"}, (lines, code) -> {
+            if (generation != refreshGeneration) {
+                return;
+            }
             logBox.removeAllViews();
+            if (code != 0) {
+                commitsKnown = false;
+                TextView error = text(getString(R.string.git_status_failed),
+                        14, false);
+                error.setTextColor(getColor(R.color.aixfy_error));
+                logBox.addView(error);
+                logBox.addView(sectionAction(R.string.git_retry,
+                        v -> refresh()));
+                return;
+            }
+            boolean any = false;
             for (String line : lines) {
                 if (line.startsWith("COMMIT ")) {
+                    any = true;
                     TextView row = text(line.substring(7), 13, false);
                     row.setTypeface(Typeface.MONOSPACE);
                     row.setPadding(0, dp(3), 0, dp(3));
@@ -603,14 +715,59 @@ public class GitActivity extends Activity {
                     logBox.addView(text(getString(R.string.git_no_commits), 14, false));
                 }
             }
+            hasCommits = any;
+            commitsKnown = true;
         });
+    }
+
+    /** Commit hint says when a commit would take every change. */
+    private void updateCommitHint() {
+        if (commitInput == null) {
+            return;
+        }
+        commitInput.setHint(statusLoaded && stagedCount == 0 && changesCount > 0
+                ? R.string.git_commit_all_hint
+                : R.string.git_commit_hint);
+    }
+
+    /** Row actions follow the busy state, like the buttons do. */
+    private void applyBusyToRows() {
+        if (stagedBox == null || changesBox == null) {
+            return;
+        }
+        setEnabledRecursive(stagedBox, !busy);
+        setEnabledRecursive(changesBox, !busy);
+        float alpha = busy ? 0.45f : 1f;
+        stagedBox.setAlpha(alpha);
+        changesBox.setAlpha(alpha);
+    }
+
+    private static void setEnabledRecursive(View view, boolean enabled) {
+        if (view == null) {
+            return;
+        }
+        view.setEnabled(enabled);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                setEnabledRecursive(group.getChildAt(i), enabled);
+            }
+        }
     }
 
     private TextView sectionAction(int textRes, View.OnClickListener onClick) {
         TextView action = text(getString(textRes), 13, true);
         action.setTextColor(getColor(R.color.aixfy_primary));
         action.setPadding(0, dp(6), 0, dp(6));
-        action.setOnClickListener(onClick);
+        action.setOnClickListener(v -> {
+            if (busy && !getString(R.string.git_retry).equals(
+                    action.getText().toString())) {
+                Toast.makeText(this, R.string.git_running,
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            onClick.onClick(v);
+        });
         return action;
     }
 
@@ -639,24 +796,42 @@ public class GitActivity extends Activity {
                 ? R.string.git_unstage : R.string.git_stage), 13, true);
         action.setTextColor(getColor(R.color.aixfy_primary));
         action.setPadding(dp(8), dp(4), dp(4), dp(4));
-        action.setOnClickListener(v -> runGit(staged
-                ? new String[]{"git", "unstage", path}
-                : new String[]{"git", "add", path}, true));
+        action.setOnClickListener(v -> {
+            if (busy) {
+                Toast.makeText(this, R.string.git_running,
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            runGit(staged
+                    ? new String[]{"git", "unstage", path}
+                    : new String[]{"git", "add", path}, true);
+        });
         row.addView(action);
         if (!staged) {
             TextView discard = text(getString(R.string.git_discard), 13, true);
             discard.setTextColor(getColor(R.color.aixfy_error));
             discard.setPadding(dp(8), dp(4), dp(4), dp(4));
-            discard.setOnClickListener(v -> new AlertDialog.Builder(this)
+            discard.setOnClickListener(v -> {
+                if (busy) {
+                    Toast.makeText(this, R.string.git_running,
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                new AlertDialog.Builder(this)
                     .setMessage(getString(R.string.git_discard_confirm, path))
                     .setPositiveButton(R.string.git_discard,
                             (d, which) -> runGit(
                                     new String[]{"git", "discard", path}, true))
                     .setNegativeButton(R.string.cancel, null)
-                    .show());
+                    .show();
+            });
             row.addView(discard);
         }
-        row.setOnClickListener(v -> showDiff(path));
+        row.setOnClickListener(v -> {
+            if (!busy) {
+                showDiff(path);
+            }
+        });
         return row;
     }
 
@@ -749,7 +924,7 @@ public class GitActivity extends Activity {
     }
 
     private void showBranches() {
-        if (!GitBridge.isRepo(projectDir)) {
+        if (accountMode || busy || !GitBridge.isRepo(projectDir)) {
             return;
         }
         runGitCapture(new String[]{"git", "branch"}, lines -> {
@@ -775,12 +950,20 @@ public class GitActivity extends Activity {
     private void askNewBranch() {
         Dialogs.showTextInput(this, R.string.git_branch_new, R.string.git_branch_hint,
                 null,
-                text -> text.isEmpty() || text.contains(" ")
-                        ? getString(R.string.git_branch_invalid) : null,
-                name -> runGit(new String[]{"git", "branch-create", name}, true));
+                text -> GitBridge.isValidBranchName(text)
+                        ? null : getString(R.string.git_branch_invalid),
+                name -> runGit(new String[]{"git", "branch-create", name.trim()}, true));
     }
 
     private void doCommit() {
+        if (accountMode) {
+            return;
+        }
+        if (statusLoaded && stagedCount == 0 && changesCount == 0) {
+            Toast.makeText(this, R.string.git_clean,
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         String message = commitInput.getText().toString().trim();
         if (message.isEmpty()) {
             commitInput.setError(getString(R.string.git_commit_empty));
@@ -794,6 +977,9 @@ public class GitActivity extends Activity {
 
     /** Publish to GitHub: new repository, or connect an existing one. */
     private void publishMenu() {
+        if (accountMode) {
+            return;
+        }
         if (!GitHubAccount.isConnected(this)) {
             askConnect();
             return;
@@ -813,10 +999,29 @@ public class GitActivity extends Activity {
     }
 
     private void askPublishName() {
+        if (!commitsKnown) {
+            refresh();
+            Toast.makeText(this, R.string.git_loading,
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!hasCommits) {
+            // Nothing to push yet: publishing an empty history
+            // would only fail at the push step.
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.git_publish_no_commit_title)
+                    .setMessage(R.string.git_publish_no_commit)
+                    .setPositiveButton(R.string.git_commit, (d, which) -> {
+                        commitInput.requestFocus();
+                    })
+                    .setNegativeButton(R.string.cancel, null)
+                    .show();
+            return;
+        }
         Dialogs.showTextInput(this, R.string.git_publish_new,
                 R.string.git_repo_name_hint, projectDir.getName(),
-                text -> text.isEmpty() || text.contains(" ")
-                        ? getString(R.string.git_branch_invalid) : null,
+                text -> GitBridge.isValidRepoName(text)
+                        ? null : getString(R.string.git_repo_name_invalid),
                 name -> new AlertDialog.Builder(this)
                         .setTitle(name)
                         .setItems(new CharSequence[]{
@@ -849,7 +1054,9 @@ public class GitActivity extends Activity {
                         Dialogs.showTextInput(this,
                                 R.string.git_connect_existing_url,
                                 R.string.git_clone_hint, null,
-                                text -> GitBridge.isCloneInput(text)
+                                text -> GitBridge.hasEmbeddedCredentials(text)
+                                        ? getString(R.string.git_url_credentials)
+                                        : GitBridge.isCloneInput(text)
                                         ? null
                                         : getString(R.string.git_clone_invalid),
                                 this::connectRemote);
@@ -863,11 +1070,23 @@ public class GitActivity extends Activity {
     }
 
     private void connectRemote(String url) {
+        if (accountMode) {
+            return;
+        }
+        // Save the normalised https URL, never the shorthand or
+        // SSH form as typed, and never a credential URL.
+        String normalized = GitBridge.normalizeRemoteUrl(url);
+        if (normalized == null) {
+            Toast.makeText(this, GitBridge.hasEmbeddedCredentials(url)
+                    ? R.string.git_url_credentials
+                    : R.string.git_clone_invalid, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!GitBridge.isRepo(projectDir)) {
             runGit(new String[]{"git", "init"}, false,
-                    () -> runGit(new String[]{"git", "remote", url}, true));
+                    () -> runGit(new String[]{"git", "remote", normalized}, true));
         } else {
-            runGit(new String[]{"git", "remote", url}, true);
+            runGit(new String[]{"git", "remote", normalized}, true);
         }
     }
 
@@ -893,14 +1112,24 @@ public class GitActivity extends Activity {
     private void askCloneUrl() {
         Dialogs.showTextInput(this, R.string.git_clone_title, R.string.git_clone_hint,
                 null,
-                text -> GitBridge.isCloneInput(text)
+                text -> GitBridge.hasEmbeddedCredentials(text)
+                        ? getString(R.string.git_url_credentials)
+                        : GitBridge.isCloneInput(text)
                         ? null : getString(R.string.git_clone_invalid),
                 this::cloneUrl);
     }
 
     private void cloneUrl(String url) {
+        if (GitBridge.hasEmbeddedCredentials(url)) {
+            Toast.makeText(this, R.string.git_url_credentials,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         String name = GitBridge.deriveCloneName(url);
-        File parent = projectDir.getParentFile();
+        // Account mode: projectDir IS the projects folder, so the
+        // clone goes inside it. Project mode: beside the project,
+        // in the same projects folder.
+        File parent = accountMode ? projectDir : projectDir.getParentFile();
         if (name == null || parent == null) {
             Toast.makeText(this, R.string.git_clone_invalid, Toast.LENGTH_LONG).show();
             return;
@@ -921,7 +1150,15 @@ public class GitActivity extends Activity {
         void onLines(List<String> lines);
     }
 
+    private interface ResultCallback {
+        void onResult(List<String> lines, int code);
+    }
+
     private void runGitCapture(String[] args, LinesCallback callback) {
+        runGitCapture(args, (lines, code) -> callback.onLines(lines));
+    }
+
+    private void runGitCapture(String[] args, ResultCallback callback) {
         CliBridge.runCli(this, args, projectDir, GitHubAccount.env(this),
                 new CliBridge.CliListener() {
                     private final List<String> lines = new ArrayList<>();
@@ -931,7 +1168,12 @@ public class GitActivity extends Activity {
                     }
 
                     @Override public void onExit(int code) {
-                        runOnUiThread(() -> callback.onLines(lines));
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            callback.onResult(lines, code);
+                        });
                     }
                 });
     }
@@ -941,6 +1183,12 @@ public class GitActivity extends Activity {
     }
 
     private void runGit(String[] args, boolean refreshAfter, Runnable onSuccess) {
+        if (accountMode && args.length > 1
+                && ("init".equals(args[1]) || "commit".equals(args[1])
+                || "publish".equals(args[1]) || "remote".equals(args[1])
+                || "push".equals(args[1]) || "pull".equals(args[1]))) {
+            return;
+        }
         if (busy) {
             Toast.makeText(this, R.string.git_running, Toast.LENGTH_SHORT).show();
             return;
@@ -954,11 +1202,18 @@ public class GitActivity extends Activity {
                     @Override public void onOutput(String line) {
                         out.append(line).append('\n');
                         final String snapshot = out.toString();
-                        runOnUiThread(() -> outputView.setText(snapshot));
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                outputView.setText(snapshot);
+                            }
+                        });
                     }
 
                     @Override public void onExit(int code) {
                         runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
                             setBusy(false);
                             if (code != 0) {
                                 GitBridge.showGitError(GitActivity.this,
@@ -979,6 +1234,7 @@ public class GitActivity extends Activity {
         for (Button button : buttons) {
             button.setEnabled(!value);
         }
+        applyBusyToRows();
     }
 
     // ------------------------------------------------------------------

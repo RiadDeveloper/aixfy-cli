@@ -40,7 +40,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -96,6 +98,13 @@ public class EditorActivity extends Activity {
 
     private File projectDir;
     private File selectedDir;
+    /** Last explorer entry the user picked (file or folder); the
+     *  Delete button acts on this, or on the viewer file. */
+    private File explorerSelection;
+    /** True after Discard: onPause must not autosave the edits away. */
+    private boolean discarding;
+    /** Files with a background read in flight + their afterOpen queue. */
+    private final Map<String, List<Runnable>> pendingOpens = new HashMap<>();
     private String themeAtCreate;
 
     /** Collapsed folders in the tree, by absolute path. */
@@ -113,6 +122,10 @@ public class EditorActivity extends Activity {
 
     private View editorPane;
     private View editorEmpty;
+    /** Breadcrumb line above the editor (active/viewed file path). */
+    private TextView breadcrumb;
+    /** File the breadcrumb names (active tab, or the viewer file). */
+    private File breadcrumbFile;
     private TextView gutter;
     private CodeEditText codeEdit;
     private View saveButton;
@@ -151,6 +164,11 @@ public class EditorActivity extends Activity {
     private boolean findCaseSensitive;
     private final List<int[]> findMatches = new ArrayList<>();
     private int findCurrent = -1;
+    private TextView findCountView;
+    /** The edit the watcher just saw (for single-char auto-close). */
+    private int lastEditStart;
+    private int lastEditBefore;
+    private int lastEditCount;
 
     // Problems panel -----------------------------------------------------
     private View problemsPanel;
@@ -293,9 +311,11 @@ public class EditorActivity extends Activity {
                 fileList.setAlpha(0.35f);
                 fileList.animate().alpha(1f).setDuration(160).start();
                 selectedDir = entry.file;
+                explorerSelection = entry.file;
                 deleteButton.setVisibility(View.VISIBLE);
                 refreshTree();
             } else {
+                explorerSelection = entry.file;
                 openFile(entry.file);
             }
         });
@@ -305,6 +325,7 @@ public class EditorActivity extends Activity {
         });
 
         tabStrip = requireView(R.id.layout_tabs);
+        breadcrumb = requireView(R.id.txt_breadcrumb);
         editorPane = requireView(R.id.editor_pane);
         editorEmpty = requireView(R.id.txt_editor_empty);
         gutter = requireView(R.id.txt_gutter);
@@ -380,21 +401,31 @@ public class EditorActivity extends Activity {
             autosave.refreshFromSettings();
         }
         ProblemStore.addListener(problemListener);
-        List<ProblemParser.Problem> last = ProblemStore.getLast(projectDir);
-        if (!last.isEmpty()) {
-            // Restore badge + list only: a panel the user closed
-            // stays closed until they tap the badge.
-            showProblems(last, false);
+        if (ProblemStore.hasLast(projectDir)) {
+            // Apply even an empty list: a clean build while the
+            // editor was away must clear the badge, not leave the
+            // old problems showing. Restore badge + list only: a
+            // panel the user closed stays closed until they tap
+            // the badge.
+            showProblems(ProblemStore.getLast(projectDir), false);
         }
     }
 
     @Override
     protected void onPause() {
         saveActiveTabState();
-        persistTabs();
-        if (autosave != null) {
-            autosave.saveNow(); // never lose the last keystrokes
+        if (!discarding && AppSettings.getAutoSave(this)) {
+            // Every dirty tab, not just the active one: a theme
+            // recreate (or the process dying) must not lose the
+            // non-active tabs' edits. The autosave setting is
+            // respected — with it off, nothing is written here.
+            if (saveAllDirtyTabs() && autosave != null) {
+                autosave.markSaved();
+            }
+        } else if (autosave != null) {
+            autosave.discardPending();
         }
+        persistTabs();
         ProblemStore.removeListener(problemListener);
         super.onPause();
     }
@@ -432,7 +463,20 @@ public class EditorActivity extends Activity {
                     .setTitle(R.string.editor_discard_title)
                     .setMessage(R.string.editor_discard_body_multi)
                     .setPositiveButton(R.string.editor_discard_confirm,
-                            (dialog, which) -> EditorActivity.super.onBackPressed())
+                            (dialog, which) -> {
+                                // Discard means discard: cancel the
+                                // pending autosave and mark every
+                                // tab clean so onPause cannot write
+                                // the discarded edits back.
+                                discarding = true;
+                                if (autosave != null) {
+                                    autosave.discardPending();
+                                }
+                                for (OpenTab tab : tabs) {
+                                    tab.dirty = false;
+                                }
+                                EditorActivity.super.onBackPressed();
+                            })
                     .setNegativeButton(R.string.cancel, null)
                     .show();
         } else {
@@ -551,6 +595,18 @@ public class EditorActivity extends Activity {
             }
             return;
         }
+        // A read for this file is already in flight (double tap,
+        // Problems + Search on the same file): queue this
+        // afterOpen behind it instead of starting a second read
+        // whose completion would drop the first callback.
+        String key = file.getAbsolutePath();
+        List<Runnable> queued = pendingOpens.get(key);
+        if (queued != null) {
+            if (afterOpen != null) {
+                queued.add(afterOpen);
+            }
+            return;
+        }
         // Any file type is viewable: images open in a viewer, other
         // binary files show an info view — never garbage text, never
         // a crash. Only text files become editable tabs.
@@ -566,6 +622,11 @@ public class EditorActivity extends Activity {
             showViewer(file);
             return;
         }
+        List<Runnable> callbacks = new ArrayList<>();
+        if (afterOpen != null) {
+            callbacks.add(afterOpen);
+        }
+        pendingOpens.put(key, callbacks);
         // Read off the UI thread: a big file must never freeze
         // the tap that opened it. The tab appears when ready.
         Toast.makeText(this, getString(R.string.editor_loading_file,
@@ -576,23 +637,35 @@ public class EditorActivity extends Activity {
                 text = new String(FileIo.readFileBytes(file),
                         StandardCharsets.UTF_8);
             } catch (IOException e) {
-                runOnUiThread(() -> Toast.makeText(this,
-                        R.string.editor_open_failed,
-                        Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    pendingOpens.remove(key);
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this,
+                                R.string.editor_open_failed,
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
                 return;
             }
             runOnUiThread(() -> {
-                if (isFinishing() || tabFor(file) != null) {
+                List<Runnable> done = pendingOpens.remove(key);
+                if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                OpenTab tab = new OpenTab(file);
-                tab.text = text;
-                tabs.add(tab);
+                OpenTab tab = tabFor(file);
+                if (tab == null) {
+                    tab = new OpenTab(file);
+                    tab.text = text;
+                    tabs.add(tab);
+                }
                 switchTab(tab);
-                if (afterOpen != null) {
-                    afterOpen.run();
+                if (done != null) {
+                    for (Runnable callback : done) {
+                        callback.run();
+                    }
                 }
                 selectedDir = file.getParentFile();
+                explorerSelection = file;
                 deleteButton.setVisibility(View.VISIBLE);
                 persistTabs();
             });
@@ -604,6 +677,8 @@ public class EditorActivity extends Activity {
             saveActiveTabState();
         }
         activeTab = tab;
+        breadcrumbFile = tab.file;
+        explorerSelection = tab.file;
         loading = true;
         try {
             history.clear();
@@ -629,6 +704,10 @@ public class EditorActivity extends Activity {
         refreshTabs();
         updateUndoRedoButtons();
         persistTabs();
+        // Find matches belong to the previous tab's text.
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) {
+            updateFindMatches();
+        }
     }
 
     private void saveActiveTabState() {
@@ -648,7 +727,13 @@ public class EditorActivity extends Activity {
                     .setTitle(R.string.editor_discard_title)
                     .setMessage(getString(R.string.editor_discard_body, tab.file.getName()))
                     .setPositiveButton(R.string.editor_discard_confirm,
-                            (dialog, which) -> closeTabNow(tab))
+                            (dialog, which) -> {
+                                tab.dirty = false;
+                                if (tab == activeTab && autosave != null) {
+                                    autosave.discardPending();
+                                }
+                                closeTabNow(tab);
+                            })
                     .setNegativeButton(R.string.cancel, null)
                     .show();
             return;
@@ -671,6 +756,7 @@ public class EditorActivity extends Activity {
                     autosave.markSaved();
                 }
                 history.clear();
+                breadcrumbFile = null;
                 editorPane.setVisibility(View.GONE);
                 editorEmpty.setVisibility(View.VISIBLE);
                 saveButton.setVisibility(View.GONE);
@@ -912,6 +998,11 @@ public class EditorActivity extends Activity {
             View view = LayoutInflater.from(this).inflate(R.layout.item_tab, tabStrip, false);
             TextView nameView = view.findViewById(R.id.txt_tab_name);
             nameView.setText(tab.file.getName());
+            TextView parentView = view.findViewById(R.id.txt_tab_parent);
+            File parent = tab.file.getParentFile();
+            parentView.setText(parent != null ? parent.getName() : "");
+            parentView.setVisibility(parent != null
+                    ? View.VISIBLE : View.GONE);
             TextView dot = view.findViewById(R.id.txt_tab_dot);
             dot.setVisibility(tab.dirty ? View.VISIBLE : View.GONE);
             boolean active = tab == activeTab;
@@ -931,6 +1022,30 @@ public class EditorActivity extends Activity {
         tabScroll.setVisibility(
                 tabs.isEmpty() && sidebarView.getVisibility() == View.VISIBLE
                         ? View.GONE : View.VISIBLE);
+        updateBreadcrumb();
+        // Dirty dots in the explorer follow the tabs.
+        if (adapter != null) {
+            adapter.notifyDataSetChanged();
+        }
+    }
+
+    /**
+     * Breadcrumb above the editor: the active (or viewed) file's
+     * path relative to the project, segments joined with \u203a —
+     * src \u203a com \u203a example \u203a Foo.java. Hidden when
+     * no file is open.
+     */
+    private void updateBreadcrumb() {
+        if (breadcrumb == null) {
+            return;
+        }
+        if (breadcrumbFile == null) {
+            breadcrumb.setVisibility(View.GONE);
+            return;
+        }
+        breadcrumb.setText(relativePath(breadcrumbFile)
+                .replace(File.separator, " \u203a "));
+        breadcrumb.setVisibility(View.VISIBLE);
     }
 
     // ------------------------------------------------------------------
@@ -952,7 +1067,11 @@ public class EditorActivity extends Activity {
         }
 
         @Override
-        public void onTextChanged(CharSequence s, int start, int before, int count) {}
+        public void onTextChanged(CharSequence s, int start, int before, int count) {
+            lastEditStart = start;
+            lastEditBefore = before;
+            lastEditCount = count;
+        }
 
         @Override
         public void afterTextChanged(Editable s) {
@@ -963,7 +1082,15 @@ public class EditorActivity extends Activity {
                 history.push(pendingHistoryText, pendingHistorySel);
                 pendingHistoryText = null;
             }
-            handleInsertedChar(s);
+            // Auto-close/auto-indent only for a single typed
+            // character: a delete or a paste must never trigger
+            // it (pasting "{" used to grow a stray "}").
+            if (lastEditBefore == 0 && lastEditCount == 1) {
+                handleInsertedChar(s, lastEditStart);
+            }
+            if (findBar != null && findBar.getVisibility() == View.VISIBLE) {
+                updateFindMatches();
+            }
             if (!activeTab.dirty) {
                 activeTab.dirty = true;
                 refreshTabs();
@@ -982,14 +1109,12 @@ public class EditorActivity extends Activity {
      * of sending key events, so this runs in the text watcher, not in a
      * key listener.
      */
-    private void handleInsertedChar(Editable s) {
-        // The last edit's position is the cursor minus one; the watcher
-        // gives no position, so derive it from the selection.
-        int cursor = codeEdit.getSelectionStart();
-        if (cursor <= 0 || cursor > s.length()) {
+    private void handleInsertedChar(Editable s, int start) {
+        int cursor = start + 1;
+        if (start < 0 || cursor > s.length()) {
             return;
         }
-        char inserted = s.charAt(cursor - 1);
+        char inserted = s.charAt(start);
         applyingEdit = true;
         try {
             if (inserted == '\n') {
@@ -1171,8 +1296,10 @@ public class EditorActivity extends Activity {
             loading = false;
             applyingEdit = false;
         }
+        // Undo/redo is an edit: autosave must schedule again,
+        // not stay cancelled from the setText above.
         if (autosave != null) {
-            autosave.markSaved();
+            autosave.notifyEdited();
         }
         if (activeTab != null && !activeTab.dirty) {
             activeTab.dirty = true;
@@ -1182,6 +1309,9 @@ public class EditorActivity extends Activity {
         updateGutter();
         updateUndoRedoButtons();
         scheduleHighlight();
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) {
+            updateFindMatches();
+        }
     }
 
     private void updateUndoRedoButtons() {
@@ -1196,6 +1326,19 @@ public class EditorActivity extends Activity {
     private void setupFindBar() {
         findBar = requireView(R.id.find_bar);
         findInput = requireView(R.id.edt_find);
+        // Match count ("3/12") next to the find field, built in
+        // code so the layout stays untouched.
+        findCountView = new TextView(this);
+        findCountView.setTextSize(13);
+        findCountView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        findCountView.setPadding(dp(8), 0, dp(4), 0);
+        if (findBar instanceof LinearLayout
+                && ((LinearLayout) findBar).getChildCount() > 0
+                && ((LinearLayout) findBar).getChildAt(0) instanceof LinearLayout) {
+            ((LinearLayout) ((LinearLayout) findBar).getChildAt(0))
+                    .addView(findCountView, 1);
+        }
+        updateFindCount();
         replaceInput = requireView(R.id.edt_replace);
         caseButton = requireView(R.id.btn_find_case);
         findInput.addTextChangedListener(new TextWatcher() {
@@ -1228,6 +1371,7 @@ public class EditorActivity extends Activity {
             findMatches.clear();
             findCurrent = -1;
             refreshFindSpans();
+            updateFindCount();
         }
     }
 
@@ -1238,6 +1382,7 @@ public class EditorActivity extends Activity {
         String query = findInput.getText().toString();
         if (text == null || query.isEmpty()) {
             refreshFindSpans();
+            updateFindCount();
             return;
         }
         String haystack = findCaseSensitive ? text.toString() : text.toString().toLowerCase();
@@ -1251,10 +1396,23 @@ public class EditorActivity extends Activity {
             findMatches.add(new int[]{at, at + needle.length()});
             from = at + Math.max(1, needle.length());
         }
-        if (!findMatches.isEmpty()) {
-            findCurrent = 0;
-        }
+        // No match is "current" yet: the first Next lands on the
+        // first match at/after the cursor (see stepFind), it
+        // does not skip it.
+        findCurrent = -1;
         refreshFindSpans();
+        updateFindCount();
+    }
+
+    private void updateFindCount() {
+        if (findCountView == null) {
+            return;
+        }
+        if (findInput == null || findInput.getText().toString().isEmpty()) {
+            findCountView.setText("");
+        } else {
+            findCountView.setText((findCurrent + 1) + "/" + findMatches.size());
+        }
     }
 
     private void refreshFindSpans() {
@@ -1289,11 +1447,37 @@ public class EditorActivity extends Activity {
             Toast.makeText(this, R.string.editor_find_none, Toast.LENGTH_SHORT).show();
             return;
         }
-        findCurrent = (findCurrent + direction + findMatches.size()) % findMatches.size();
+        if (findCurrent < 0) {
+            // First step after typing/editing/switching tabs:
+            // land on the nearest match from the cursor, not
+            // blindly on the second match in the file.
+            int cursor = codeEdit.getSelectionStart();
+            if (direction > 0) {
+                findCurrent = 0;
+                for (int i = 0; i < findMatches.size(); i++) {
+                    if (findMatches.get(i)[0] >= cursor) {
+                        findCurrent = i;
+                        break;
+                    }
+                }
+            } else {
+                findCurrent = findMatches.size() - 1;
+                for (int i = findMatches.size() - 1; i >= 0; i--) {
+                    if (findMatches.get(i)[0] < cursor) {
+                        findCurrent = i;
+                        break;
+                    }
+                }
+            }
+        } else {
+            findCurrent = (findCurrent + direction + findMatches.size())
+                    % findMatches.size();
+        }
         int[] match = findMatches.get(findCurrent);
         codeEdit.setSelection(match[0], match[1]);
         codeEdit.requestFocus();
         refreshFindSpans();
+        updateFindCount();
     }
 
     private void replaceCurrent() {
@@ -1301,6 +1485,7 @@ public class EditorActivity extends Activity {
             return;
         }
         int[] match = findMatches.get(findCurrent);
+        int matchStart = match[0];
         String replacement = replaceInput.getText().toString();
         applyingEdit = true;
         try {
@@ -1310,6 +1495,15 @@ public class EditorActivity extends Activity {
         }
         markEdited();
         updateFindMatches();
+        // Stay at this spot: Next goes to the following match.
+        for (int i = 0; i < findMatches.size(); i++) {
+            if (findMatches.get(i)[0] >= matchStart) {
+                findCurrent = i;
+                break;
+            }
+        }
+        refreshFindSpans();
+        updateFindCount();
     }
 
     private void replaceAll() {
@@ -1356,6 +1550,9 @@ public class EditorActivity extends Activity {
 
     /** Marks the active tab dirty after a programmatic edit (replace, …). */
     private void markEdited() {
+        if (autosave != null) {
+            autosave.notifyEdited();
+        }
         if (activeTab != null && !activeTab.dirty) {
             activeTab.dirty = true;
             refreshTabs();
@@ -1592,6 +1789,9 @@ public class EditorActivity extends Activity {
             final List<File> foundFiles = matchFiles;
             final List<Integer> foundLines = matchLines;
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
                 if (found.isEmpty()) {
                     Toast.makeText(EditorActivity.this,
                             R.string.editor_search_none, Toast.LENGTH_SHORT).show();
@@ -1602,8 +1802,13 @@ public class EditorActivity extends Activity {
                         .setAdapter(new ArrayAdapter<>(EditorActivity.this,
                                 android.R.layout.simple_list_item_1, found),
                                 (dialog, which) -> {
-                                    openFile(foundFiles.get(which));
-                                    goToLine(foundLines.get(which));
+                                    // afterOpen, like Problems: the
+                                    // file may still be loading, so
+                                    // jumping now would land in the
+                                    // previous tab.
+                                    final int line = foundLines.get(which);
+                                    openFile(foundFiles.get(which),
+                                            () -> goToLine(line));
                                 })
                         .show();
             });
@@ -1645,9 +1850,12 @@ public class EditorActivity extends Activity {
 
         int heightDp = getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE)
                 .getInt(PREF_PROBLEMS_HEIGHT_DP, PROBLEMS_DEFAULT_DP);
-        ViewGroup.LayoutParams lp = problemsPanel.getLayoutParams();
-        lp.height = dp(Math.max(PROBLEMS_MIN_DP, heightDp));
-        problemsPanel.setLayoutParams(lp);
+        // Restored heights are clamped like dragged ones: a
+        // height saved on a taller screen (or a corrupt pref)
+        // must not swallow the editor.
+        setPanelHeight(problemsPanel, dp(heightDp), PROBLEMS_MIN_DP);
+        problemsPanel.post(() -> setPanelHeight(problemsPanel,
+                problemsPanel.getLayoutParams().height, PROBLEMS_MIN_DP));
         setupPanelDrag(requireView(R.id.problems_drag), problemsPanel,
                 PROBLEMS_MIN_DP, PREF_PROBLEMS_HEIGHT_DP);
 
@@ -1794,6 +2002,8 @@ public class EditorActivity extends Activity {
         }
         problemsDismissed = false;
         problemsPanel.setVisibility(View.VISIBLE);
+        setPanelHeight(problemsPanel,
+                problemsPanel.getLayoutParams().height, PROBLEMS_MIN_DP);
         updateProblemsUi();
     }
 
@@ -1816,6 +2026,8 @@ public class EditorActivity extends Activity {
         if (autoOpen && !problems.isEmpty()) {
             problemsDismissed = false;
             problemsPanel.setVisibility(View.VISIBLE);
+            setPanelHeight(problemsPanel,
+                    problemsPanel.getLayoutParams().height, PROBLEMS_MIN_DP);
         }
         updateProblemsUi();
     }
@@ -1859,16 +2071,35 @@ public class EditorActivity extends Activity {
         });
     }
 
-    /** Clamps and applies a bottom panel's height. */
+    /**
+     * Clamps and applies a bottom panel's height. The cap is
+     * combined: terminal + problems together must always leave
+     * the editor a usable slice, so the other panel's visible
+     * height and an editor reserve come off this panel's max.
+     */
     private void setPanelHeight(View panel, int heightPx, int minDp) {
-        int max = Math.round(getResources().getDisplayMetrics()
-                .heightPixels * 0.85f);
+        int total = getResources().getDisplayMetrics().heightPixels;
         View parent = (View) panel.getParent();
         if (parent != null && parent.getHeight() > 0) {
-            max = Math.min(max, Math.round(parent.getHeight() * 0.85f));
+            total = parent.getHeight();
         }
-        int height = Math.max(dp(minDp), Math.min(max, heightPx));
+        int otherHeight = 0;
+        View other = panel == terminalPanel ? problemsPanel
+                : panel == problemsPanel ? terminalPanel : null;
+        if (other != null && other.getVisibility() == View.VISIBLE) {
+            ViewGroup.LayoutParams otherLp = other.getLayoutParams();
+            otherHeight = otherLp != null && otherLp.height > 0
+                    ? otherLp.height : other.getHeight();
+        }
+        int max = Math.min(Math.round(total * 0.85f),
+                total - otherHeight - dp(160));
+        max = Math.max(dp(80), max);
+        int min = Math.min(dp(minDp), max);
+        int height = Math.max(min, Math.min(max, heightPx));
         ViewGroup.LayoutParams lp = panel.getLayoutParams();
+        if (lp == null) {
+            return;
+        }
         lp.height = height;
         panel.setLayoutParams(lp);
     }
@@ -1881,9 +2112,9 @@ public class EditorActivity extends Activity {
     private void setupTerminalResize() {
         int heightDp = getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE)
                 .getInt(PREF_TERMINAL_HEIGHT_DP, TERMINAL_DEFAULT_DP);
-        ViewGroup.LayoutParams lp = terminalPanel.getLayoutParams();
-        lp.height = dp(Math.max(TERMINAL_MIN_DP, heightDp));
-        terminalPanel.setLayoutParams(lp);
+        setPanelHeight(terminalPanel, dp(heightDp), TERMINAL_MIN_DP);
+        terminalPanel.post(() -> setPanelHeight(terminalPanel,
+                terminalPanel.getLayoutParams().height, TERMINAL_MIN_DP));
         terminal.setResizeListener(new TerminalPanel.ResizeListener() {
             private int startHeight;
 
@@ -2012,6 +2243,7 @@ public class EditorActivity extends Activity {
     }
 
     private void showEntryMenu(FileEntry entry) {
+        explorerSelection = entry.file;
         selectedDir = entry.file.isDirectory() ? entry.file : entry.file.getParentFile();
         List<String> items = new ArrayList<>();
         items.add(getString(R.string.editor_rename));
@@ -2203,7 +2435,23 @@ public class EditorActivity extends Activity {
     }
 
     private void confirmDeleteSelected() {
-        File target = activeTab != null ? activeTab.file : selectedDir;
+        // The button deletes what the user is looking at: the
+        // viewer file when the viewer is up, else the explorer
+        // entry last picked (a selected folder included), else
+        // the active tab. It used to always take the active
+        // tab, so deleting a selected folder deleted the open
+        // file instead.
+        File target = null;
+        if (viewerPane != null && viewerPane.getVisibility() == View.VISIBLE
+                && breadcrumbFile != null) {
+            target = breadcrumbFile;
+        } else if (explorerSelection != null && explorerSelection.exists()) {
+            target = explorerSelection;
+        } else if (activeTab != null) {
+            target = activeTab.file;
+        } else if (selectedDir != null) {
+            target = selectedDir;
+        }
         if (target == null || target.equals(projectDir)) {
             return;
         }
@@ -2212,8 +2460,10 @@ public class EditorActivity extends Activity {
 
     private void confirmDelete(final File target) {
         new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.editor_delete_title, target.getName()))
-                .setMessage(R.string.editor_delete_body)
+                .setTitle(getString(R.string.editor_delete_title,
+                        relativePath(target)))
+                .setMessage(getString(R.string.editor_delete_body)
+                        + "\n\n" + relativePath(target))
                 .setPositiveButton(R.string.editor_delete_confirm, (dialog, which) -> {
                     // Close every tab on the target, or on a file inside it
                     // (deleting a folder must not leave a dangling tab).
@@ -2249,8 +2499,25 @@ public class EditorActivity extends Activity {
                             deleteButton.setVisibility(View.GONE);
                         }
                     }
+                    // Viewer file deleted: close the viewer too.
+                    if (breadcrumbFile != null
+                            && isAtOrUnder(breadcrumbFile, target)
+                            && (activeTab == null
+                            || !breadcrumbFile.equals(activeTab.file))) {
+                        breadcrumbFile = activeTab != null
+                                ? activeTab.file : null;
+                        viewerPane.setVisibility(View.GONE);
+                        editorPane.setVisibility(activeTab != null
+                                ? View.VISIBLE : View.GONE);
+                        editorEmpty.setVisibility(activeTab != null
+                                ? View.GONE : View.VISIBLE);
+                        updateBreadcrumb();
+                    }
+                    explorerSelection = activeTab != null
+                            ? activeTab.file : null;
                     selectedDir = projectDir;
-                    deleteButton.setVisibility(View.GONE);
+                    deleteButton.setVisibility(activeTab != null
+                            ? View.VISIBLE : View.GONE);
                     refreshTree();
                     refreshTabs();
                     persistTabs();
@@ -2373,6 +2640,10 @@ public class EditorActivity extends Activity {
     private void toggleTerminalPanel() {
         boolean show = terminalPanel.getVisibility() != View.VISIBLE;
         terminalPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            setPanelHeight(terminalPanel,
+                    terminalPanel.getLayoutParams().height, TERMINAL_MIN_DP);
+        }
         if (terminal == null) {
             return;
         }
@@ -2470,6 +2741,9 @@ public class EditorActivity extends Activity {
     }
 
     private void showViewer(File file) {
+        breadcrumbFile = file;
+        explorerSelection = file;
+        updateBreadcrumb();
         editorPane.setVisibility(View.GONE);
         editorEmpty.setVisibility(View.GONE);
         viewerPane.setVisibility(View.VISIBLE);
@@ -2595,42 +2869,82 @@ public class EditorActivity extends Activity {
                 view = LayoutInflater.from(context).inflate(R.layout.item_file, parent, false);
             }
             FileEntry entry = getItem(position);
-            // Gentle indent (12dp per level, capped) so deep native
-            // trees keep readable names instead of truncating them.
-            int indentDp = Math.min(entry.depth, 6) * 12;
-            int indentPx = Math.round(indentDp
-                    * context.getResources().getDisplayMetrics().density);
-            int endPx = Math.round(8
-                    * context.getResources().getDisplayMetrics().density);
-            view.setPadding(indentPx, 0, endPx, 0);
+            float density = context.getResources().getDisplayMetrics().density;
+            // Indent guides: one 12dp segment per depth level (capped,
+            // so deep native trees keep readable names), each with a
+            // hairline down its middle.
+            LinearLayout guides = view.findViewById(R.id.layout_file_guides);
+            guides.removeAllViews();
+            int levels = Math.min(entry.depth, 6);
+            for (int i = 0; i < levels; i++) {
+                View line = new View(context);
+                LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(
+                        Math.max(1, Math.round(density)),
+                        ViewGroup.LayoutParams.MATCH_PARENT);
+                lineParams.leftMargin = Math.round(6 * density);
+                lineParams.rightMargin = Math.round(5 * density);
+                line.setLayoutParams(lineParams);
+                line.setBackgroundColor(
+                        context.getColor(R.color.aixfy_outline_variant));
+                guides.addView(line);
+            }
             boolean dir = entry.file.isDirectory();
             boolean collapsed = dir && collapsedDirs.contains(entry.file.getAbsolutePath());
             boolean active = activeTab != null && entry.file.equals(activeTab.file);
-            boolean selected = entry.file.equals(selectedDir) || active;
+            boolean selectedFolder = dir && entry.file.equals(selectedDir) && !active;
             ImageView iconView = view.findViewById(R.id.img_file_icon);
             TextView chevronView = view.findViewById(R.id.txt_file_chevron);
+            TextView badgeView = view.findViewById(R.id.txt_file_badge);
             if (dir) {
                 chevronView.setText(collapsed ? "\u25b8" : "\u25be");
+                chevronView.setTextColor(context.getColor(selectedFolder
+                        ? R.color.aixfy_primary : R.color.aixfy_outline));
                 iconView.setImageResource(collapsed
                         ? R.drawable.ic_folder : R.drawable.ic_folder_open);
                 iconView.setColorFilter(context.getColor(
                         collapsed ? R.color.aixfy_outline : R.color.aixfy_primary));
+                badgeView.setVisibility(View.GONE);
             } else {
                 chevronView.setText("");
-                iconView.setImageResource(iconForFile(entry.file.getName()));
-                iconView.setColorFilter(context.getColor(
-                        R.color.aixfy_on_surface_variant));
+                String name = entry.file.getName();
+                iconView.setImageResource(iconForFile(name));
+                iconView.setColorFilter(context.getColor(tintForFile(name)));
+                String badge = badgeForFile(name);
+                badgeView.setText(badge);
+                badgeView.setVisibility(badge.isEmpty()
+                        ? View.GONE : View.VISIBLE);
             }
             TextView nameView = view.findViewById(R.id.txt_file_name);
             nameView.setText(entry.file.getName());
             // The active file's name marquees so it stays fully readable.
             nameView.setSelected(active);
-            nameView.setTypeface(null, dir ? android.graphics.Typeface.BOLD
+            nameView.setTypeface(null, dir || active
+                    ? android.graphics.Typeface.BOLD
                     : android.graphics.Typeface.NORMAL);
             nameView.setTextColor(context.getColor(active
                     ? R.color.aixfy_primary : R.color.aixfy_on_surface));
-            view.setBackgroundColor(context.getColor(selected
-                    ? R.color.aixfy_surface_container_high : android.R.color.transparent));
+            // Dirty dot: an open tab with unsaved edits.
+            boolean dirty = false;
+            for (OpenTab tab : tabs) {
+                if (tab.dirty && tab.file.equals(entry.file)) {
+                    dirty = true;
+                    break;
+                }
+            }
+            view.findViewById(R.id.txt_file_dirty).setVisibility(
+                    dirty ? View.VISIBLE : View.GONE);
+            // Active file vs selected folder read differently: the
+            // active file gets the stronger tint plus a primary
+            // accent bar; the selected folder a quieter wash.
+            view.findViewById(R.id.view_file_accent).setBackgroundColor(
+                    context.getColor(active
+                            ? R.color.aixfy_primary
+                            : android.R.color.transparent));
+            view.setBackgroundColor(context.getColor(active
+                    ? R.color.aixfy_explorer_active_bg
+                    : selectedFolder
+                            ? R.color.aixfy_explorer_selected_bg
+                            : android.R.color.transparent));
             return view;
         }
 
@@ -2642,14 +2956,69 @@ public class EditorActivity extends Activity {
                 return R.drawable.ic_code;
             }
             if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
-                    || lower.endsWith(".gif") || lower.endsWith(".webp")) {
+                    || lower.endsWith(".gif") || lower.endsWith(".webp")
+                    || lower.endsWith(".svg")) {
                 return R.drawable.ic_image;
             }
             if (lower.endsWith(".jar") || lower.endsWith(".aar") || lower.endsWith(".aix")
                     || lower.endsWith(".zip")) {
-                return R.drawable.ic_inventory;
+                return R.drawable.ic_folder_zip;
             }
             return R.drawable.ic_description;
+        }
+
+        /** Icon tint per file type, so kinds scan apart at a glance. */
+        private static int tintForFile(String name) {
+            String lower = name.toLowerCase(java.util.Locale.ROOT);
+            if (lower.endsWith(".java")) {
+                return R.color.aixfy_file_java;
+            }
+            if (lower.endsWith(".kt") || lower.endsWith(".kts")) {
+                return R.color.aixfy_file_kotlin;
+            }
+            if (lower.endsWith(".xtend")) {
+                return R.color.aixfy_file_xtend;
+            }
+            if (lower.endsWith(".xml")) {
+                return R.color.aixfy_file_xml;
+            }
+            if (lower.endsWith(".yml") || lower.endsWith(".yaml")) {
+                return R.color.aixfy_file_yaml;
+            }
+            if (lower.endsWith(".png") || lower.endsWith(".jpg")
+                    || lower.endsWith(".jpeg") || lower.endsWith(".gif")
+                    || lower.endsWith(".webp") || lower.endsWith(".svg")) {
+                return R.color.aixfy_file_image;
+            }
+            if (lower.endsWith(".jar") || lower.endsWith(".aar")
+                    || lower.endsWith(".aix") || lower.endsWith(".zip")) {
+                return R.color.aixfy_file_archive;
+            }
+            return R.color.aixfy_on_surface_variant;
+        }
+
+        /** Short type badge at the row end ("" = no badge). */
+        private static String badgeForFile(String name) {
+            String lower = name.toLowerCase(java.util.Locale.ROOT);
+            if (lower.endsWith(".java")) return "JAVA";
+            if (lower.endsWith(".kt") || lower.endsWith(".kts")) return "KT";
+            if (lower.endsWith(".xtend")) return "XTEND";
+            if (lower.endsWith(".xml")) return "XML";
+            if (lower.endsWith(".yml") || lower.endsWith(".yaml")) return "YAML";
+            if (lower.endsWith(".json")) return "JSON";
+            if (lower.endsWith(".md")) return "MD";
+            if (lower.endsWith(".png") || lower.endsWith(".jpg")
+                    || lower.endsWith(".jpeg") || lower.endsWith(".gif")
+                    || lower.endsWith(".webp") || lower.endsWith(".svg")) {
+                return "IMG";
+            }
+            int dot = lower.lastIndexOf('.');
+            if (dot >= 0 && (lower.endsWith(".jar") || lower.endsWith(".aar")
+                    || lower.endsWith(".aix") || lower.endsWith(".zip"))) {
+                return lower.substring(dot + 1)
+                        .toUpperCase(java.util.Locale.ROOT);
+            }
+            return "";
         }
     }
 
@@ -2688,7 +3057,7 @@ public class EditorActivity extends Activity {
             TextView severity = view.findViewById(R.id.txt_problem_severity);
             severity.setText("●");
             severity.setTextColor(context.getColor(problem.error
-                    ? R.color.aixfy_error : R.color.aixfy_success));
+                    ? R.color.aixfy_error : R.color.aixfy_warning));
             view.<TextView>findViewById(R.id.txt_problem_location)
                     .setText(problem.locationLabel(projectDir));
             view.<TextView>findViewById(R.id.txt_problem_message)

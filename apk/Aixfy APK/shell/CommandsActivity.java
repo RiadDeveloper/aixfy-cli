@@ -85,6 +85,7 @@ public class CommandsActivity extends Activity {
         toolbar.setPadding(dp(4), dp(4), dp(4), dp(4));
         ImageButton backButton = new ImageButton(this);
         backButton.setImageResource(R.drawable.ic_arrow_back);
+        backButton.setContentDescription(getString(R.string.back));
         backButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         backButton.setColorFilter(getColor(R.color.aixfy_on_surface));
         backButton.setOnClickListener(v -> finish());
@@ -393,8 +394,8 @@ public class CommandsActivity extends Activity {
             copyButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
             copyButton.setColorFilter(context.getColor(copied
                     ? R.color.aixfy_success : R.color.aixfy_on_surface_variant));
-            copyButton.setContentDescription(
-                    context.getString(R.string.commands_copied));
+            copyButton.setContentDescription(context.getString(copied
+                    ? R.string.commands_copied : R.string.commands_copy));
             copyButton.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {

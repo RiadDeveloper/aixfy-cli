@@ -35,10 +35,12 @@ import (
 // the snapshot: zero Gradle launch, zero download, byte-for-byte
 // the resolution the configured resolver produced last time
 // (no resolver switch, so no version/scope drift). A missing or
-// resized artifact file, a dynamic version root (1.+, ranges,
-// SNAPSHOT — those can move under the same spelling), or an
-// explicit --force all fall through to the real resolver, which
-// re-records the snapshot on success.
+// resized artifact file restores just that file (other cache
+// first, then direct download, size-verified) instead of
+// rejecting the whole snapshot. A dynamic version root (1.+,
+// ranges, SNAPSHOT — those can move under the same spelling),
+// or an explicit --force, still falls through to the real
+// resolver, which re-records the snapshot on success.
 
 const resolutionSnapshotVersion = 1
 
@@ -114,11 +116,18 @@ func resolutionSnapshotPath(cfg *config.Config, providedCoords, compileCoords []
 	return filepath.Join(store, ".aixfy-resolutions", hex.EncodeToString(sum[:])+".json"), true
 }
 
-// applyResolutionSnapshot populates the project box from a
-// recorded snapshot when one exists for this exact resolution
-// and every artifact file is still on disk at its recorded
-// size. Reports whether the snapshot was applied; any doubt is
-// a miss and the real resolver runs.
+// applyResolutionSnapshot populates the project box from the
+// shared recorded snapshot when one exists for this exact
+// resolution. Artifact files still on disk at their recorded
+// size are kept as recorded; a missing or resized file no
+// longer rejects the whole snapshot (one pruned jar used to
+// send the sync back to a full Gradle re-resolution of a set
+// the machine already knew exactly) — only the missing files
+// are restored, from the other cache on this machine when it
+// holds them, else by direct download, size-verified against
+// the record (shared snapshots always record sizes). Reports
+// whether the snapshot satisfied the sync; any doubt is a miss
+// and the real resolver runs.
 func (dc *DepsCommand) applyResolutionSnapshot(cfg *config.Config, providedCoords, compileCoords []string, noSources bool) bool {
 	path, ok := resolutionSnapshotPath(cfg, providedCoords, compileCoords, noSources)
 	if !ok || dc.lib.ExtensionDepsBox == nil {
@@ -132,36 +141,12 @@ func (dc *DepsCommand) applyResolutionSnapshot(cfg *config.Config, providedCoord
 	if err := json.Unmarshal(data, &snap); err != nil || snap.Version != resolutionSnapshotVersion || len(snap.Artifacts) == 0 {
 		return false
 	}
-	toPut := make(map[string]resolver.Artifact, len(snap.Artifacts))
-	keep := make(map[string]bool, len(snap.Artifacts))
-	for key, entry := range snap.Artifacts {
-		art := entry.Artifact
-		if art.Coordinate != key || art.ArtifactFile == "" {
-			return false
-		}
-		fi, err := os.Stat(art.ArtifactFile)
-		if err != nil || fi.IsDir() || fi.Size() == 0 || (entry.Size > 0 && fi.Size() != entry.Size) {
-			return false
-		}
-		if art.SourcesJar != "" {
-			if _, err := os.Stat(art.SourcesJar); err != nil {
-				art.SourcesJar = ""
-			}
-		}
-		toPut[key] = art
-		keep[key] = true
-	}
-	if err := dc.lib.ExtensionDepsBox.PutAll(toPut); err != nil {
+	if !dc.restoreResolutionSnapshot(cfg, snap, noSources, "on this machine") {
 		return false
 	}
-	if err := dc.lib.ExtensionDepsBox.Retain(keep); err != nil {
-		return false
-	}
-	noun := "artifacts"
-	if len(toPut) == 1 {
-		noun = "artifact"
-	}
-	dc.lgr.Info(fmt.Sprintf("Libraries already resolved on this machine — %d %s from cache, no Gradle, no download.", len(toPut), noun))
+	// Record again so this project also gains the project-local
+	// copy (reinstall survival) with the restored paths.
+	dc.recordResolutionSnapshot(cfg, providedCoords, compileCoords, noSources)
 	return true
 }
 
@@ -340,15 +325,34 @@ func snapshotKeysEqual(a, b resolutionSnapshotKey) bool {
 }
 
 // restoreProjectResolution repopulates the store + box from the
-// project snapshot: present files kept, missing files downloaded
-// directly by coordinate. Reports whether the restore satisfied
-// the sync; any failure leaves the box untouched and the real
-// resolver runs.
+// project snapshot: present files kept, missing files restored
+// (see restoreResolutionSnapshot). Reports whether the restore
+// satisfied the sync; any failure leaves the box untouched and
+// the real resolver runs.
 func (dc *DepsCommand) restoreProjectResolution(cfg *config.Config, providedCoords, compileCoords []string, noSources bool) bool {
 	snap, ok := dc.loadProjectSnapshot(cfg, providedCoords, compileCoords, noSources)
 	if !ok {
 		return false
 	}
+	if !dc.restoreResolutionSnapshot(cfg, snap, noSources, "for this project") {
+		return false
+	}
+	dc.recordResolutionSnapshot(cfg, providedCoords, compileCoords, noSources)
+	return true
+}
+
+// restoreResolutionSnapshot satisfies a sync from one recorded
+// snapshot, shared or project-local: files present at their
+// recorded size are kept, missing files are restored one by
+// one — first from the other cache on this machine (the
+// dependency store or Gradle's module cache, whichever holds
+// the exact recorded size), else by direct parallel download
+// with the recorded size verified. The recorded resolution
+// itself is never re-derived: no Gradle launch, no metadata
+// re-walk. Any failure leaves the box untouched. origin names
+// where the resolution was recorded, for the log line ("on
+// this machine" / "for this project").
+func (dc *DepsCommand) restoreResolutionSnapshot(cfg *config.Config, snap resolutionSnapshot, noSources bool, origin string) bool {
 	type job struct {
 		key   string
 		entry resolutionSnapshotEntry
@@ -370,6 +374,23 @@ func (dc *DepsCommand) restoreProjectResolution(cfg *config.Config, providedCoor
 			restored[key] = art
 			continue
 		}
+		// The recorded path is gone or resized, but the other
+		// cache on this machine may hold the exact file (the
+		// box pointed into Gradle's module cache and that was
+		// cleared, while the store mirror survived — or the
+		// reverse). Reuse it before downloading anything.
+		if coord, err := resolver.ParseArtifactCoordinate(art.Coordinate); err == nil {
+			if cached := findCachedArtifactFile(coord, art.Packaging, entry.Size); cached != "" {
+				art.ArtifactFile = cached
+				if art.SourcesJar != "" {
+					if _, err := os.Stat(art.SourcesJar); err != nil {
+						art.SourcesJar = ""
+					}
+				}
+				restored[key] = art
+				continue
+			}
+		}
 		missing = append(missing, job{key: key, entry: entry})
 	}
 	if len(missing) > 0 {
@@ -379,9 +400,9 @@ func (dc *DepsCommand) restoreProjectResolution(cfg *config.Config, providedCoor
 			totalBytes += j.entry.Size
 		}
 		if totalBytes > 0 {
-			dc.lgr.Info(fmt.Sprintf("Libraries were already resolved for this project — restoring %d missing file%s (%s), no Gradle.", len(missing), plural(len(missing)), formatBytes(totalBytes)))
+			dc.lgr.Info(fmt.Sprintf("Libraries were already resolved %s — restoring %d missing file%s (%s), no Gradle.", origin, len(missing), plural(len(missing)), formatBytes(totalBytes)))
 		} else {
-			dc.lgr.Info(fmt.Sprintf("Libraries were already resolved for this project — restoring %d missing file%s, no Gradle.", len(missing), plural(len(missing))))
+			dc.lgr.Info(fmt.Sprintf("Libraries were already resolved %s — restoring %d missing file%s, no Gradle.", origin, len(missing), plural(len(missing))))
 		}
 		res := resolver.NewArtifactResolver(cfg.Repositories)
 		wireResolverWarn(res, dc.lgr)
@@ -459,8 +480,11 @@ func (dc *DepsCommand) restoreProjectResolution(cfg *config.Config, providedCoor
 		return false
 	}
 	if len(missing) == 0 {
-		dc.lgr.Info(fmt.Sprintf("Libraries already resolved for this project — %d artifacts from cache, no Gradle, no download.", len(restored)))
+		noun := "artifacts"
+		if len(restored) == 1 {
+			noun = "artifact"
+		}
+		dc.lgr.Info(fmt.Sprintf("Libraries already resolved %s — %d %s from cache, no Gradle, no download.", origin, len(restored), noun))
 	}
-	dc.recordResolutionSnapshot(cfg, providedCoords, compileCoords, noSources)
 	return true
 }

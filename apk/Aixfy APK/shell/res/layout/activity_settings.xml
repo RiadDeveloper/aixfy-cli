@@ -23,7 +23,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/cancel"
+            android:contentDescription="@string/back"
             android:src="@drawable/ic_arrow_back"
             android:tint="@color/aixfy_on_surface" />
 

@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  CacheActivity: total cache + free space, one card per cache
+  category, then the downloaded-libraries list with search. The
+  category cards and library rows are built in code (CacheActivity)
+  from the aixfy cache JSON seam; the library list is capped
+  and grows with "Show more" so a huge store never lags the screen.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/aixfy_surface"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/toolbar_height"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/space_2"
+        android:paddingEnd="@dimen/space_2">
+
+        <ImageButton
+            android:id="@+id/btn_back"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/back"
+            android:src="@drawable/ic_arrow_back"
+            android:tint="@color/aixfy_on_surface" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/cache_title"
+            style="@style/Text.Aixfy.Title" />
+
+        <ImageButton
+            android:id="@+id/btn_refresh"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cache_refresh"
+            android:src="@drawable/ic_refresh"
+            android:tint="@color/aixfy_on_surface" />
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <ScrollView
+            android:id="@+id/scroll_cache"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <LinearLayout
+                android:id="@+id/cache_container"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="@dimen/space_4"
+                android:paddingEnd="@dimen/space_4"
+                android:paddingBottom="@dimen/space_8" />
+        </ScrollView>
+
+        <!-- Loading: spinner + what is happening, over a dimmed list. -->
+        <LinearLayout
+            android:id="@+id/cache_loading"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/aixfy_scrim"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:indeterminateTint="@color/aixfy_primary" />
+
+            <TextView
+                android:id="@+id/txt_cache_loading"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:text="@string/cache_loading"
+                android:textColor="@color/aixfy_on_surface"
+                style="@style/Text.Aixfy.Body" />
+        </LinearLayout>
+
+        <!-- Error: the real reason from the CLI + Retry. -->
+        <LinearLayout
+            android:id="@+id/cache_error"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="@dimen/space_6"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="@string/cache_error_title"
+                style="@style/Text.Aixfy.Title" />
+
+            <TextView
+                android:id="@+id/txt_cache_error"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:gravity="center"
+                android:textIsSelectable="true"
+                style="@style/Text.Aixfy.Body" />
+
+            <Button
+                android:id="@+id/btn_cache_retry"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_4"
+                android:text="@string/cache_retry"
+                style="@style/Widget.Aixfy.Button.Primary" />
+        </LinearLayout>
+    </FrameLayout>
+
+</LinearLayout>

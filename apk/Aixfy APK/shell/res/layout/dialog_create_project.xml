@@ -44,7 +44,7 @@
                 android:layout_width="@dimen/icon_button_size"
                 android:layout_height="@dimen/icon_button_size"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/cancel"
+                android:contentDescription="@string/close"
                 android:src="@drawable/ic_close"
                 android:tint="@color/aixfy_on_surface" />
         </LinearLayout>

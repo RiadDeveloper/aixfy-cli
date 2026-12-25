@@ -229,30 +229,11 @@ func registerProposalBuildCommands(rootCmd *cobra.Command) {
 		return nil
 	})
 
-	cacheCmd := proposalCmd("cache", "Shared build cache status (AIXFY_SHARED_CACHE).", noPositionalArgs, func(cmd *cobra.Command, args []string) error {
-		shared := os.Getenv("AIXFY_SHARED_CACHE")
-		if shared == "" {
-			fmt.Println("Shared build cache: off")
-			fmt.Println("  Set AIXFY_SHARED_CACHE to a folder shared between machines")
-			fmt.Println("  (synced drive, NFS, CI cache) and every phase cache — compile,")
-			fmt.Println("  R8, ProGuard, dex — reads/writes there. Keys are content")
-			fmt.Println("  hashes, so hits from another machine are sound.")
-			return nil
-		}
-		var files int
-		var bytes int64
-		filepath.WalkDir(shared, func(p string, d os.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				files++
-				if st, err := d.Info(); err == nil {
-					bytes += st.Size()
-				}
-			}
-			return nil
-		})
-		fmt.Printf("Shared build cache: %s (%d files, %.1f MB)\n", shared, files, float64(bytes)/1048576)
-		return nil
-	})
+	// `aixfy cache` is the cache management seam now
+	// (cache_manage.go): categories, dependency list/remove/
+	// prune, JSON for the app. The shared-cache status this
+	// command used to print lives in `cache list`.
+	cacheCmd := newCacheCmd()
 
 	daemonWarmCmd := proposalCmd("daemon-warm", "Start every warm daemon now so the first build is already hot.", noPositionalArgs, func(cmd *cobra.Command, args []string) error {
 		self, _ := os.Executable()

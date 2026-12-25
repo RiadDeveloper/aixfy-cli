@@ -3836,11 +3836,22 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 //     serves the bundled closure before any remote, and the
 //     Gradle path used to re-download it from Central on every
 //     fresh install, defeating the bundle;
-//  2. the project's custom repositories — they used to come
+//  2. the shared dependency store (dependencies/, the Maven
+//     path's local cache) as a local Maven repository, right
+//     after the bundled trees: an artifact the Maven engine
+//     already downloaded is reused by Gradle instead of being
+//     downloaded a second time into Gradle's own module cache.
+//     The Maven path checks this same store before every
+//     remote, custom repositories included, so listing it here
+//     keeps both resolvers serving the same bytes for the same
+//     coordinate. The reverse direction is mirrorGradleArtifacts
+//     below: what Gradle downloads is mirrored into the store,
+//     so a later Maven sync reuses it too;
+//  3. the project's custom repositories — they used to come
 //     LAST, shadowed by every public repo, while the Maven
 //     path puts them first, so the same aixfy.yml resolved
 //     different bytes depending on the resolver;
-//  3. Google's Maven Central mirror, then mavenCentral() and
+//  4. Google's Maven Central mirror, then mavenCentral() and
 //     google(): the mirror is first among the publics because
 //     Central rate-limits the shared GitHub-runner egress IP
 //     (HTTP 429), and Gradle retries a rate-limited repo with
@@ -3849,18 +3860,21 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 //     30-minute job timeout. The mirror serves the same
 //     Central content; Gradle falls through on a 404, so
 //     nothing is lost if the mirror lacks an artifact;
-//  4. mavenLocal() LAST, deliberately: ~/.m2 is a fallback for
+//  5. mavenLocal() LAST, deliberately: ~/.m2 is a fallback for
 //     artifacts installed locally by hand, never a shadow over
 //     the published ones — a stale hand-installed jar there
 //     must not silently win over the repository version. (The
 //     Maven path has no mavenLocal at all; its local store is
-//     checked separately, before the remotes.)
-func gradleRepositoriesBlock(customRepos []string, bundledDirs []string) string {
+//     the dependencies/ repository at step 2.)
+func gradleRepositoriesBlock(customRepos []string, bundledDirs []string, storeDir string) string {
 	var b strings.Builder
 	for _, bundledDir := range bundledDirs {
 		if bundledDir != "" {
 			b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(fileRepoURL(bundledDir))))
 		}
+	}
+	if storeDir != "" {
+		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(fileRepoURL(storeDir))))
 	}
 	for _, r := range customRepos {
 		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(r)))
@@ -4464,7 +4478,17 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 			bundledDirs = append(bundledDirs, bundledDir)
 		}
 	}
-	reposBlock := gradleRepositoriesBlock(cfg.Repositories, bundledDirs)
+	// The shared dependency store as a file repository (step 2
+	// in gradleRepositoriesBlock): whatever the Maven engine
+	// already downloaded, Gradle reuses instead of downloading
+	// again. Create it first — a file repository pointing at a
+	// directory that does not exist yet is at best an empty
+	// repo, and the mirror step after the sync writes into it.
+	storeDir := dependencyStoreDir()
+	if storeDir != "" {
+		_ = os.MkdirAll(storeDir, 0755)
+	}
+	reposBlock := gradleRepositoriesBlock(cfg.Repositories, bundledDirs, storeDir)
 
 	excludesBlock, err := gradleExcludeRules(cfg.Excludes)
 	if err != nil {
@@ -4628,6 +4652,14 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	if err := cacheBox.PutAll(toPut); err != nil {
 		return err
 	}
+	// Mirror what Gradle resolved into the shared dependency
+	// store, so a later Maven sync (or a Gradle sync after its
+	// own module cache was cleared) reuses these files instead
+	// of downloading them again. Best effort and box-neutral:
+	// the box keeps pointing at the exact files Gradle named,
+	// so build inputs, the fingerprint and phase caches see no
+	// change at all — only the store gains copies.
+	mirrorGradleArtifacts(toPut, storeDir)
 	// Drop artifacts that are no longer in the dependency tree (removed
 	// from aixfy.yml, or excluded): PutAll only merges, so without this
 	// they would linger in the box and keep getting merged into the

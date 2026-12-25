@@ -58,4 +58,24 @@
     <color name="aixfy_syntax_number">#B45309</color>
     <color name="aixfy_syntax_annotation">#B45309</color>
     <color name="aixfy_syntax_type">#B45309</color>
+
+    <!-- Badges / tinted icon squares (dark values in values-night) -->
+    <color name="aixfy_badge_java_bg">#26B45309</color>
+    <color name="aixfy_badge_kotlin_bg">#267C3AED</color>
+    <color name="aixfy_badge_xtend_bg">#2600B8A9</color>
+    <color name="aixfy_icon_tint_bg">#1F5B3DF5</color>
+    <color name="aixfy_lang_selected_bg">#1F5B3DF5</color>
+
+    <!-- Explorer file-type tints -->
+    <color name="aixfy_file_java">#B45309</color>
+    <color name="aixfy_file_kotlin">#7C3AED</color>
+    <color name="aixfy_file_xtend">#00897B</color>
+    <color name="aixfy_file_xml">#1565C0</color>
+    <color name="aixfy_file_yaml">#AD1457</color>
+    <color name="aixfy_file_image">#2E7D32</color>
+    <color name="aixfy_file_archive">#6D4C41</color>
+    <color name="aixfy_explorer_active_bg">#E4DBFF</color>
+    <color name="aixfy_explorer_selected_bg">#F2EEFB</color>
+    <color name="aixfy_warning">#B45309</color>
+    <color name="aixfy_warning_container">#FEF3C7</color>
 </resources>

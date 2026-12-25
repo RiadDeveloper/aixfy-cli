@@ -63,6 +63,10 @@ public class MigrateActivity extends Activity {
     private File destProjectDir;
     /** Picker already launched (survives recreation — see onCreate). */
     private boolean pickerLaunched;
+    /** One migration at a time, whatever the taps do. */
+    private final java.util.concurrent.atomic.AtomicBoolean migrating =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final long MAX_ZIP_BYTES = 200L * 1024 * 1024;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -135,10 +139,22 @@ public class MigrateActivity extends Activity {
     }
 
     private void openPicker() {
+        if (migrating.get()) {
+            Toast.makeText(this, R.string.migrate_running_wait,
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         pickerLaunched = true;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/zip");
+        // ZIPs arrive with many MIME labels depending on the
+        // app that saved them; accept the whole family.
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/zip",
+                "application/x-zip-compressed",
+                "application/x-zip",
+                "multipart/x-zip"});
         startActivityForResult(intent, REQ_MIGRATE_PICK);
     }
 
@@ -148,14 +164,22 @@ public class MigrateActivity extends Activity {
         if (requestCode == REQ_MIGRATE_PICK) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 runMigrate(data.getData());
-            } else {
+            } else if (destProjectDir == null && !migrating.get()) {
                 finish();
             }
+            // Cancelling a re-pick after a success stays on the
+            // success screen instead of closing it.
         }
     }
 
     /** Runs the import on a background thread, driving the checklist. */
     private void runMigrate(final Uri zipUri) {
+        if (!migrating.compareAndSet(false, true)) {
+            Toast.makeText(this, R.string.migrate_running_wait,
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        resetUiForRun();
         final StringBuilder migrateOutput = new StringBuilder();
         new Thread(() -> {
             String error = null;
@@ -174,13 +198,22 @@ public class MigrateActivity extends Activity {
                     }
                     byte[] buf = new byte[8192];
                     int n;
+                    long copied = 0;
                     while ((n = in.read(buf)) > 0) {
+                        copied += n;
+                        if (copied > MAX_ZIP_BYTES) {
+                            throw new IOException(
+                                    getString(R.string.migrate_too_big));
+                        }
                         out.write(buf, 0, n);
                     }
                 }
                 final String zipName = zipUri.getLastPathSegment();
                 final long zipBytes = tmpZip.length();
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
                     archiveNameView.setText(zipName != null ? zipName : "project.zip");
                     archiveSizeView.setText(formatBytes(zipBytes) + " · "
                             + getString(R.string.migrate_ready));
@@ -194,7 +227,11 @@ public class MigrateActivity extends Activity {
                 ProjectImport.Detection detection = ProjectImport.detect(root);
                 format = detection.format;
                 final ProjectImport.Format doneFormat = format;
-                runOnUiThread(() -> showFormat(doneFormat));
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        showFormat(doneFormat);
+                    }
+                });
                 if (format == ProjectImport.Format.UNKNOWN) {
                     error = detection.reason;
                 } else {
@@ -250,7 +287,7 @@ public class MigrateActivity extends Activity {
                         destProjectDir = importedDir;
                     }
                 }
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 error = e.getMessage() != null ? e.getMessage()
                         : getString(R.string.migrate_failed);
             } finally {
@@ -268,7 +305,11 @@ public class MigrateActivity extends Activity {
             }
             final String failure = error;
             final ProjectImport.Format doneFormat = format;
+            migrating.set(false);
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
                 if (failure == null && destProjectDir != null) {
                     savedToView.setText(getString(R.string.migrate_saved_to,
                             destProjectDir.getName()));
@@ -383,6 +424,26 @@ public class MigrateActivity extends Activity {
                 .show();
     }
 
+    /** Fresh screen for a new run: no stale success, steps or format. */
+    private void resetUiForRun() {
+        destProjectDir = null;
+        successCard.setVisibility(View.GONE);
+        archiveNameView.setText(R.string.migrate_pick);
+        archiveSizeView.setText("");
+        detectedFileView.setText("");
+        setFormatButton(formatAixfyButton, false);
+        setFormatButton(formatRushButton, false);
+        setFormatButton(formatFastButton, false);
+        step1View.setText(R.string.migrate_extract);
+        step2View.setText(R.string.migrate_import);
+        step3View.setText(R.string.migrate_cli);
+        int muted = getColor(R.color.aixfy_on_surface_variant);
+        step1View.setTextColor(muted);
+        step2View.setTextColor(muted);
+        step3View.setTextColor(muted);
+        setConvertProgress(0);
+    }
+
     // ------------------------------------------------------------------
     // Screen state
     // ------------------------------------------------------------------
@@ -433,18 +494,28 @@ public class MigrateActivity extends Activity {
 
     private void setConvertProgress(final int percent) {
         runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
             progressBar.setProgress(percent);
             percentView.setText(percent + "%");
         });
     }
 
     private void setStepText(final TextView step, final int textRes) {
-        runOnUiThread(() -> step.setText(textRes));
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                step.setText(textRes);
+            }
+        });
     }
 
     /** Marks a checklist step done (green check prefix). */
     private void setStepDone(final TextView step, final boolean done) {
         runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
             String text = step.getText().toString();
             if (done && !text.startsWith("\u2713")) {
                 step.setText("\u2713 " + text);

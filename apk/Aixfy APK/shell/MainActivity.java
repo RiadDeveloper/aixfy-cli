@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     /** Projects after the search filter (what the list actually shows). */
     private final List<ProjectInfo> displayed = new ArrayList<>();
     private ProjectAdapter adapter;
+    private int loadGeneration;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -310,8 +311,12 @@ public class MainActivity extends Activity {
         boolean needed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
         boolean granted = !needed || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 == PackageManager.PERMISSION_GRANTED;
-        findViewById(R.id.btn_notif).setVisibility(needed && !granted ? View.VISIBLE : View.GONE);
-        findViewById(R.id.btn_notif_skip).setVisibility(needed && !granted ? View.VISIBLE : View.GONE);
+        boolean skipped = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean("notif_skipped", false);
+        findViewById(R.id.btn_notif).setVisibility(
+                needed && !granted && !skipped ? View.VISIBLE : View.GONE);
+        findViewById(R.id.btn_notif_skip).setVisibility(
+                needed && !granted && !skipped ? View.VISIBLE : View.GONE);
         findViewById(R.id.txt_notif_done).setVisibility(granted ? View.VISIBLE : View.GONE);
     }
 
@@ -325,6 +330,10 @@ public class MainActivity extends Activity {
     }
 
     private void markNotifDone() {
+        // Skip is a choice: remember it, so the step does not
+        // come back on every launch.
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean("notif_skipped", true).apply();
         refreshNotifStep();
     }
 
@@ -429,34 +438,53 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void loadProjects() {
-        projects.clear();
-        File[] children = projectsDir.listFiles();
-        if (children != null) {
-            Arrays.sort(children, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
-            for (File child : children) {
-                if (child.isDirectory() && !child.getName().startsWith(".")) {
-                    // Language is detected from the real sources, not
-                    // from aixfy.yml — see ProjectMeta (item 16).
-                    // Last build status comes from SharedPreferences
-                    // (recorded by the terminal — see BuildStatus).
-                    projects.add(new ProjectInfo(child,
-                            ProjectMeta.detectLanguage(child), child.lastModified(),
-                            BuildStatus.get(this, child)));
+        if (projectsDir == null) {
+            return;
+        }
+        // Scan off the UI thread: language detection walks each
+        // project's source tree, and doing that for every
+        // project on the UI thread froze the home screen.
+        final int generation = ++loadGeneration;
+        final File root = projectsDir;
+        final SharedPreferences prefs =
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        new Thread(() -> {
+            List<ProjectInfo> found = new ArrayList<>();
+            File[] children = root.listFiles();
+            if (children != null) {
+                Arrays.sort(children, Comparator.comparing(File::getName,
+                        String.CASE_INSENSITIVE_ORDER));
+                for (File child : children) {
+                    if (child.isDirectory()
+                            && !child.getName().startsWith(".")) {
+                        found.add(new ProjectInfo(child,
+                                ProjectMeta.detectLanguage(child),
+                                child.lastModified(),
+                                BuildStatus.get(MainActivity.this, child)));
+                    }
                 }
             }
-        }
-        // Recently opened projects first, then the rest by name.
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        projects.sort((a, b) -> {
-            long ta = prefs.getLong("last_opened:" + a.dir.getAbsolutePath(), 0);
-            long tb = prefs.getLong("last_opened:" + b.dir.getAbsolutePath(), 0);
-            if (ta != tb) {
-                return Long.compare(tb, ta);
-            }
-            return a.dir.getName().compareToIgnoreCase(b.dir.getName());
-        });
-        projectCountView.setText(String.valueOf(projects.size()));
-        applyFilter(searchInput == null ? "" : searchInput.getText().toString());
+            found.sort((a, b) -> {
+                long ta = prefs.getLong(
+                        "last_opened:" + a.dir.getAbsolutePath(), 0);
+                long tb = prefs.getLong(
+                        "last_opened:" + b.dir.getAbsolutePath(), 0);
+                if (ta != tb) {
+                    return Long.compare(tb, ta);
+                }
+                return a.dir.getName().compareToIgnoreCase(b.dir.getName());
+            });
+            runOnUiThread(() -> {
+                if (generation != loadGeneration
+                        || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                projects.clear();
+                projects.addAll(found);
+                applyFilter(searchInput == null ? ""
+                        : searchInput.getText().toString());
+            });
+        }, "aixfy-home-scan").start();
     }
 
     /** Applies the home search filter to the project list. */
@@ -469,7 +497,17 @@ public class MainActivity extends Activity {
             }
         }
         adapter.notifyDataSetChanged();
+        // The count follows the filter: searching shows how
+        // many projects match, not the unfiltered total.
+        if (projectCountView != null) {
+            projectCountView.setText(String.valueOf(displayed.size()));
+        }
         boolean empty = displayed.isEmpty();
+        if (empty && emptyView instanceof TextView) {
+            ((TextView) emptyView).setText(!q.isEmpty() && !projects.isEmpty()
+                    ? getString(R.string.home_search_empty, query.trim())
+                    : getString(R.string.home_empty));
+        }
         emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
         projectList.setVisibility(empty ? View.GONE : View.VISIBLE);
     }
@@ -522,6 +560,10 @@ public class MainActivity extends Activity {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                     .setOnClickListener(v -> {
                         String url = urlInput.getText().toString().trim();
+                        if (GitBridge.hasEmbeddedCredentials(url)) {
+                            urlInput.setError(getString(R.string.git_url_credentials));
+                            return;
+                        }
                         if (!GitBridge.isCloneInput(url)) {
                             urlInput.setError(getString(R.string.git_clone_invalid));
                             return;
@@ -535,7 +577,7 @@ public class MainActivity extends Activity {
                         if (connected) {
                             showMyReposForClone();
                         } else {
-                            GitActivity.start(this, projectsDir);
+                            GitActivity.startAccount(this, projectsDir);
                         }
                     });
         });
@@ -548,6 +590,11 @@ public class MainActivity extends Activity {
     }
 
     private void cloneFromHome(String url) {
+        if (GitBridge.hasEmbeddedCredentials(url)) {
+            Toast.makeText(this, R.string.git_url_credentials,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         String name = GitBridge.deriveCloneName(url);
         if (name == null || projectsDir == null) {
             Toast.makeText(this, R.string.git_clone_invalid,
@@ -577,7 +624,8 @@ public class MainActivity extends Activity {
                     @Override public void onOutput(String line) {
                         runOnUiThread(() -> {
                             output.append(line).append('\n');
-                            if (messageView != null) {
+                            if (messageView != null
+                                    && !isFinishing() && !isDestroyed()) {
                                 messageView.setText(output.toString());
                             }
                         });
@@ -585,6 +633,9 @@ public class MainActivity extends Activity {
 
                     @Override public void onExit(int code) {
                         runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
                             progress.dismiss();
                             if (code == 0) {
                                 Toast.makeText(MainActivity.this,
@@ -603,7 +654,7 @@ public class MainActivity extends Activity {
                                         .setTitle(R.string.git_connect_title)
                                         .setMessage(R.string.git_clone_connect_first)
                                         .setPositiveButton(R.string.git_connect,
-                                                (d, which) -> GitActivity.start(
+                                                (d, which) -> GitActivity.startAccount(
                                                         MainActivity.this, projectsDir))
                                         .setNegativeButton(R.string.cancel, null)
                                         .show();
@@ -868,7 +919,7 @@ public class MainActivity extends Activity {
                 // The source-control screen holds the account
                 // connection (device sign-in / my repos).
                 if (projectsDir != null) {
-                    GitActivity.start(this, projectsDir);
+                    GitActivity.startAccount(this, projectsDir);
                 }
                 return true;
             }
@@ -1007,7 +1058,8 @@ public class MainActivity extends Activity {
                     public void onOutput(String line) {
                         runOnUiThread(() -> {
                             output.append(line).append('\n');
-                            if (messageView != null) {
+                            if (messageView != null
+                                    && !isFinishing() && !isDestroyed()) {
                                 messageView.setText(output.toString());
                             }
                         });
@@ -1016,6 +1068,9 @@ public class MainActivity extends Activity {
                     @Override
                     public void onExit(int code) {
                         runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
                             progress.dismiss();
                             if (code == 0) {
                                 Toast.makeText(MainActivity.this,
@@ -1028,13 +1083,36 @@ public class MainActivity extends Activity {
                                         MainActivity.this,
                                         new File(projectsDir, name));
                             } else {
-                                Toast.makeText(MainActivity.this,
-                                        getString(R.string.create_failed, code),
-                                        Toast.LENGTH_LONG).show();
+                                // The full CLI output, not just an
+                                // exit code in a toast.
+                                showCreateError(output.toString(), code);
+                                loadProjects();
                             }
                         });
                     }
                 });
+    }
+
+    /** Create failure: full output in a scrollable, selectable dialog. */
+    private void showCreateError(String output, int code) {
+        String text = output == null ? "" : output.trim();
+        if (text.isEmpty()) {
+            text = getString(R.string.create_failed, code);
+        }
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(13);
+        view.setTypeface(android.graphics.Typeface.MONOSPACE);
+        view.setTextIsSelectable(true);
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        view.setPadding(pad, pad, pad, pad);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(view);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.create_failed_title)
+                .setView(scroll)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
     }
 
     // ------------------------------------------------------------------

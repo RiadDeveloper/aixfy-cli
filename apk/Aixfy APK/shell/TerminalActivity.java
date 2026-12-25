@@ -208,6 +208,7 @@ public class TerminalActivity extends Activity {
         toolbar.setPadding(dp(4), pad, dp(4), pad);
         ImageButton backButton = new ImageButton(this);
         backButton.setImageResource(R.drawable.ic_arrow_back);
+        backButton.setContentDescription(getString(R.string.back));
         backButton.setBackgroundColor(Color.TRANSPARENT);
         backButton.setColorFilter(getColor(R.color.aixfy_on_surface));
         backButton.setOnClickListener(v -> finish());
@@ -661,7 +662,19 @@ public class TerminalActivity extends Activity {
                 progressBar.setIndeterminate(true);
                 progressBar.setProgress(0);
                 statusIcon.setVisibility(View.GONE);
-                statusText.setText(R.string.terminal_status_running);
+                // Status names the command actually running:
+                // only a build says "Building…".
+                if ("build".equals(command)) {
+                    statusText.setText(R.string.terminal_status_running);
+                } else if ("check".equals(command)) {
+                    statusText.setText(R.string.terminal_status_checking);
+                } else if (command != null) {
+                    statusText.setText(getString(
+                            R.string.terminal_status_running_command, command));
+                } else {
+                    statusText.setText(getString(
+                            R.string.terminal_status_running_command, "aixfy"));
+                }
                 statusText.setTextColor(
                         getColor(R.color.aixfy_on_surface));
                 timingText.setText("");
@@ -680,20 +693,39 @@ public class TerminalActivity extends Activity {
 
     /**
      * Applies Settings to the args actually run: verbose adds
-     * {@code -v}; the Gradle resolver adds {@code --gradle} to the
-     * commands that take it (build, sync, jetify) — Maven adds
-     * nothing, it is the default. Quiet is NOT an arg (no CLI flag):
+     * {@code -v}; the resolver adds {@code --maven} or
+     * {@code --gradle} to the commands that take it (build,
+     * sync, jetify), unless the user typed a resolver flag
+     * themselves. Quiet is NOT an arg (no CLI flag):
      * it only filters what is shown live (see postLine).
      */
     private String[] applySettings(String[] args) {
         boolean verbose = AppSettings.VERBOSITY_VERBOSE.equals(
                 AppSettings.getVerbosity(this));
-        boolean gradle = AppSettings.RESOLVER_GRADLE.equals(
-                AppSettings.getResolver(this));
         String command = CliBridge.commandWord(args);
         boolean takesResolver = "build".equals(command) || "sync".equals(command)
                 || "jetify".equals(command);
-        int extra = (verbose ? 1 : 0) + (gradle && takesResolver ? 1 : 0);
+        // The resolver setting is real in both directions:
+        // Maven adds --maven, Gradle adds --gradle. A resolver
+        // flag the user typed themselves always wins.
+        String resolverFlag = null;
+        if (takesResolver) {
+            boolean userChose = false;
+            for (String arg : args) {
+                if ("--maven".equals(arg) || "--gradle".equals(arg)
+                        || arg.startsWith("--maven=")
+                        || arg.startsWith("--gradle=")) {
+                    userChose = true;
+                    break;
+                }
+            }
+            if (!userChose) {
+                resolverFlag = AppSettings.RESOLVER_GRADLE.equals(
+                        AppSettings.getResolver(this))
+                        ? "--gradle" : "--maven";
+            }
+        }
+        int extra = (verbose ? 1 : 0) + (resolverFlag != null ? 1 : 0);
         if (extra == 0) {
             return args;
         }
@@ -703,8 +735,8 @@ public class TerminalActivity extends Activity {
         if (verbose) {
             out[i++] = "-v";
         }
-        if (gradle && takesResolver) {
-            out[i] = "--gradle";
+        if (resolverFlag != null) {
+            out[i] = resolverFlag;
         }
         return out;
     }
@@ -723,8 +755,11 @@ public class TerminalActivity extends Activity {
             // A git command typed in the build box uses the same
             // connected GitHub account as the Git page and the
             // terminal panel; other commands get no token.
+            // commandWord, not args[0]: a global flag in front
+            // ("-v git push") still gets the sign-in, and only
+            // git commands ever do.
             java.util.Map<String, String> gitEnv =
-                    args.length > 0 && "git".equals(args[0])
+                    "git".equals(CliBridge.commandWord(shownArgs))
                             ? GitHubAccount.env(TerminalActivity.this)
                             : null;
             proc = CliBridge.runCli(TerminalActivity.this, args, workDir,
@@ -774,7 +809,10 @@ public class TerminalActivity extends Activity {
                     progressBar.setIndeterminate(false);
                     progressBar.setProgress(0);
                     statusIcon.setVisibility(View.GONE);
-                    statusText.setText(R.string.terminal_status_cancelled);
+                    statusText.setText("build".equals(
+                            CliBridge.commandWord(shownArgs))
+                            ? R.string.terminal_status_cancelled
+                            : R.string.terminal_status_cancelled_command);
                     statusText.setTextColor(getColor(
                             R.color.aixfy_on_surface_variant));
                     timingText.setText("");
@@ -1006,6 +1044,11 @@ public class TerminalActivity extends Activity {
 
     /** Status line + progress bar for a finished run. */
     private void updateBuildStatus(boolean isBuild, int exitCode, double seconds) {
+        if (AppSettings.getHaptics(this)) {
+            statusText.performHapticFeedback(exitCode == 0
+                    ? android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    : android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
         progressBar.setIndeterminate(false);
         progressBar.setProgress(100);
         timingText.setText(formatSeconds(seconds));

@@ -84,5 +84,5 @@
         android:layout_marginStart="@dimen/space_2"
         android:src="@drawable/ic_chevron_right"
         android:tint="@color/aixfy_outline"
-        android:contentDescription="@string/home_create" />
+        android:contentDescription="@string/open_project" />
 </LinearLayout>

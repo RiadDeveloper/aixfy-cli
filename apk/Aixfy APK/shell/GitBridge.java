@@ -68,6 +68,9 @@ public final class GitBridge {
             return false;
         }
         String t = text.trim();
+        if (hasEmbeddedCredentials(t)) {
+            return false;
+        }
         if (t.contains("://") || t.startsWith("git@")) {
             return deriveCloneName(t) != null;
         }
@@ -78,6 +81,123 @@ public final class GitBridge {
         }
         return parts.length >= 3 && parts[0].contains(".")
                 && deriveCloneName(t) != null;
+    }
+
+    /**
+     * True when a URL carries credentials in it
+     * ({@code https://user:token@host/...} or
+     * {@code https://token@host/...}). Those are rejected
+     * everywhere: a credential in a remote URL would be saved
+     * into .git/config in plain text. The SSH form
+     * {@code git@github.com:owner/repo} is not a credential.
+     */
+    public static boolean hasEmbeddedCredentials(String text) {
+        if (text == null) {
+            return false;
+        }
+        String t = text.trim();
+        int scheme = t.indexOf("://");
+        if (scheme < 0) {
+            // Shorthand forms never contain '@' legitimately,
+            // except the SSH git@host:path form.
+            return t.contains("@") && !t.startsWith("git@");
+        }
+        String rest = t.substring(scheme + 3);
+        int slash = rest.indexOf('/');
+        String authority = slash >= 0 ? rest.substring(0, slash) : rest;
+        // ssh://git@host/path is the standard SSH form, not a
+        // credential; any other userinfo (user:pass@, token@)
+        // in an http(s) URL is.
+        if (t.startsWith("ssh://") && authority.startsWith("git@")
+                && !authority.contains(":")) {
+            return false;
+        }
+        return authority.contains("@");
+    }
+
+    /**
+     * Normalises a clone/connect input to the https URL that is
+     * saved as the remote: {@code owner/repo} and
+     * {@code github.com/owner/repo} become
+     * {@code https://github.com/owner/repo}, the SSH forms
+     * {@code git@github.com:owner/repo.git} and
+     * {@code ssh://git@github.com/owner/repo} become the https
+     * equivalent, and a full https URL is kept as typed
+     * (trailing slash dropped). Returns null for input that is
+     * not a usable repository reference or carries credentials.
+     */
+    public static String normalizeRemoteUrl(String text) {
+        if (!isCloneInput(text)) {
+            return null;
+        }
+        String t = text.trim();
+        while (t.endsWith("/")) {
+            t = t.substring(0, t.length() - 1);
+        }
+        if (t.startsWith("git@")) {
+            int colon = t.indexOf(':');
+            if (colon < 0) {
+                return null;
+            }
+            String host = t.substring(4, colon);
+            String path = t.substring(colon + 1);
+            return "https://" + host + "/" + path;
+        }
+        if (t.startsWith("ssh://git@")) {
+            return "https://" + t.substring("ssh://git@".length());
+        }
+        if (t.contains("://")) {
+            return t;
+        }
+        String[] parts = t.split("/");
+        if (parts.length == 2) {
+            return "https://github.com/" + t;
+        }
+        return "https://" + t;
+    }
+
+    /** GitHub repository name: 1-100 of letters, digits, '.', '-', '_'. */
+    public static boolean isValidRepoName(String name) {
+        if (name == null) {
+            return false;
+        }
+        String t = name.trim();
+        if (t.isEmpty() || t.length() > 100 || t.equals(".")
+                || t.equals("..") || t.endsWith(".git")) {
+            return false;
+        }
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (!Character.isLetterOrDigit(c) && c != '.' && c != '-'
+                    && c != '_') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Branch name following git check-ref-format's main rules. */
+    public static boolean isValidBranchName(String name) {
+        if (name == null) {
+            return false;
+        }
+        String t = name.trim();
+        if (t.isEmpty() || t.length() > 200 || t.equals("@")
+                || t.equals("HEAD") || t.startsWith("-")
+                || t.startsWith("/") || t.endsWith("/")
+                || t.startsWith(".") || t.endsWith(".")
+                || t.endsWith(".lock") || t.contains("..")
+                || t.contains("//") || t.contains("@{")
+                || t.contains("/.") || t.contains(".lock/")) {
+            return false;
+        }
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c <= ' ' || c == 0x7f || "~^:?*[\\".indexOf(c) >= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -189,6 +309,10 @@ public final class GitBridge {
 
                     @Override public void onExit(int code) {
                         activity.runOnUiThread(() -> {
+                            if (activity.isFinishing()
+                                    || activity.isDestroyed()) {
+                                return;
+                            }
                             skeleton.clearAnimation();
                             skeleton.setVisibility(View.GONE);
                             loading.setVisibility(View.GONE);

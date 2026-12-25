@@ -145,6 +145,14 @@ public final class CommandCatalog {
                 "Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor.",
                 "--component, --type, --print",
                 "copy --print"));
+        out.add(new Entry("git", GROUP_TOOLING,
+                "Source control: clone, status, commit, push, pull, branches (built in, no git binary needed). Subcommands: status, add, unstage, discard, commit, push, pull, clone, branch, checkout, diff, log, init, remote, publish.",
+                "commit -m, publish --name, publish --private",
+                "git status"));
+        out.add(new Entry("daemon", GROUP_SYSTEM,
+                "Turn the warm build daemons on or off for every build on this machine. Subcommands: enable, disable, status.",
+                "enable / disable / status (no flags)",
+                "daemon status"));
         out.add(new Entry("kotlin-daemon", GROUP_SYSTEM,
                 "Manage the warm Kotlin compiler daemon. Subcommands: start, stop, status.",
                 "start / stop / status (no flags)",

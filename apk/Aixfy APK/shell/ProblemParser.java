@@ -45,7 +45,10 @@ public final class ProblemParser {
             this.error = error;
         }
 
-        /** Short "file:line" label for the panel row, or "Project". */
+        /**
+         * Short "path:line:column" label for the panel row (column
+         * only when known), or "Project".
+         */
         public String locationLabel(File projectDir) {
             if (file == null) {
                 return "Project";
@@ -57,16 +60,17 @@ public final class ProblemParser {
                     path = path.substring(base.length() + 1);
                 }
             }
-            return line > 0 ? path + ":" + line : path;
+            if (line <= 0) {
+                return path;
+            }
+            return column > 0
+                    ? path + ":" + line + ":" + column
+                    : path + ":" + line;
         }
 
         /** One-line copy text: {@code path:line:column — message}. */
         public String copyText(File projectDir) {
-            String location = locationLabel(projectDir);
-            if (line > 0 && column > 0) {
-                location = location + ":" + column;
-            }
-            return location + " — " + message;
+            return locationLabel(projectDir) + " — " + message;
         }
     }
 

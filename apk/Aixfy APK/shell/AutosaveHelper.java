@@ -130,6 +130,28 @@ public final class AutosaveHelper {
         handler.removeCallbacks(pendingSave);
     }
 
+    /**
+     * The user discarded the edits: cancel any pending save and
+     * forget the dirty flag, so a later saveNow() (onPause) does
+     * not write the discarded text back to disk.
+     */
+    public void discardPending() {
+        dirty = false;
+        handler.removeCallbacks(pendingSave);
+        hideStatus();
+    }
+
+    /**
+     * A programmatic edit (undo/redo, replace) changed the text:
+     * mark dirty and (re)schedule the autosave, exactly like a
+     * typed edit would through the watcher.
+     */
+    public void notifyEdited() {
+        dirty = true;
+        hideStatus();
+        scheduleSave();
+    }
+
     /** Saves right now if there is anything unsaved. */
     public void saveNow() {
         handler.removeCallbacks(pendingSave);

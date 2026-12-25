@@ -2,5 +2,5 @@
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <corners android:radius="@dimen/corner_full" />
-    <solid android:color="#26FFD6AA" />
+    <solid android:color="@color/aixfy_badge_java_bg" />
 </shape>

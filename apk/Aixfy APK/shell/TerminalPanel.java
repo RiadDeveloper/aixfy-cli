@@ -183,6 +183,14 @@ final class TerminalPanel extends LinearLayout {
             public void onClick(View v) {
                 if (active != null) {
                     active.output.setText("");
+                    if (!active.exited && active.shell != null) {
+                        // Ctrl+L: readline clears and redraws the
+                        // prompt (with any half-typed line) instead
+                        // of leaving a blank screen with no prompt.
+                        // A newline would execute that half-typed
+                        // line, so it is never sent here.
+                        active.shell.write("\u000c");
+                    }
                     focusSurface(active);
                 }
             }
@@ -264,6 +272,9 @@ final class TerminalPanel extends LinearLayout {
         } else if (active != null) {
             scrollToBottom(active);
             focusSurface(active);
+        } else {
+            // Every session was closed after exiting.
+            newSession();
         }
     }
 
@@ -280,10 +291,18 @@ final class TerminalPanel extends LinearLayout {
     }
 
     private void newSession() {
-        if (sessions.size() >= MAX_SESSIONS) {
+        // The cap counts live shells only: an exited session
+        // kept for its scrollback never blocks a new one.
+        int alive = 0;
+        for (Session other : sessions) {
+            if (!other.exited) {
+                alive++;
+            }
+        }
+        if (alive >= MAX_SESSIONS) {
             if (active != null) {
                 appendText(active, "[max " + MAX_SESSIONS
-                        + " sessions — close one with exit]\n");
+                        + " live sessions — exit one first]\n");
             }
             return;
         }
@@ -337,6 +356,21 @@ final class TerminalPanel extends LinearLayout {
                 focusSurface(s);
             }
         });
+        s.chip.setOnLongClickListener(new OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                // An exited session can be closed and removed;
+                // a live one is closed by typing exit, so a
+                // long-press never kills a running command.
+                if (s.exited) {
+                    closeSession(s);
+                    return true;
+                }
+                appendText(s, "[session is still running — "
+                        + "type exit to close it]\n");
+                return true;
+            }
+        });
         chipRow.addView(s.chip);
         sessions.add(s);
         activate(s);
@@ -359,14 +393,41 @@ final class TerminalPanel extends LinearLayout {
                             @Override
                             public void run() {
                                 s.exited = true;
+                                s.chip.setTextColor(ACCENT);
                                 appendText(s, "\n[session exited: "
-                                        + code + " — tap + for a new one]\n");
+                                        + code + " — tap + for a new one, "
+                                        + "long-press its tab to close it]\n");
                             }
                         });
                     }
                 });
         s.shell.start();
         focusSurface(s);
+    }
+
+    /** Removes an exited session: views, chip and scrollback. */
+    private void closeSession(Session s) {
+        if (!s.exited) {
+            return;
+        }
+        if (s.shell != null) {
+            s.shell.close();
+        }
+        sessions.remove(s);
+        outputHost.removeView(s.scroll);
+        chipRow.removeView(s.chip);
+        // Renumber the remaining tabs so they stay 1..n.
+        for (int i = 0; i < sessions.size(); i++) {
+            sessions.get(i).chip.setText(String.valueOf(i + 1));
+        }
+        if (active == s) {
+            active = null;
+            if (!sessions.isEmpty()) {
+                Session next = sessions.get(sessions.size() - 1);
+                activate(next);
+                focusSurface(next);
+            }
+        }
     }
 
     private void activate(Session s) {

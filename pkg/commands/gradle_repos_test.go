@@ -14,7 +14,7 @@ import (
 // minutes (30-minute job timeout). Central stays in the list as the
 // fallback.
 func TestGradleRepositoriesBlockMirrorFirst(t *testing.T) {
-	block := gradleRepositoriesBlock(nil, nil)
+	block := gradleRepositoriesBlock(nil, nil, "")
 	mirror := "https://maven-central.storage-download.googleapis.com/maven2"
 	if !strings.Contains(block, mirror) {
 		t.Fatalf("repositories block must contain the Google Central mirror, got:\n%s", block)
@@ -31,7 +31,7 @@ func TestGradleRepositoriesBlockMirrorFirst(t *testing.T) {
 }
 
 func TestGradleRepositoriesBlockCustomReposBeforePublic(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, nil)
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, nil, "")
 	if !strings.Contains(block, `maven { url = "https://example.com/maven2" }`) {
 		t.Fatalf("custom repo must be in the block, got:\n%s", block)
 	}
@@ -51,7 +51,7 @@ func TestGradleRepositoriesBlockCustomReposBeforePublic(t *testing.T) {
 // interpolation, so the URL would resolve wrong (or fail on an
 // undefined variable). Go's %q does not escape "$".
 func TestGradleRepositoriesBlockDollarEscaped(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven-$ver/repo"}, nil)
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven-$ver/repo"}, nil, "")
 	if !strings.Contains(block, `maven { url = "https://example.com/maven-\$ver/repo" }`) {
 		t.Fatalf("repo URL with $ must be escaped for Groovy, got:\n%s", block)
 	}
@@ -100,7 +100,7 @@ func TestGradleExcludeRulesGroupOnly(t *testing.T) {
 // of all, exactly as the Maven path serves them before any
 // remote.
 func TestGradleRepositoriesBlockBundledFirst(t *testing.T) {
-	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, []string{"/opt/aixfy/compilers/xtend-runtime", "/opt/aixfy/compilers/kotlin-runtime"})
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven2"}, []string{"/opt/aixfy/compilers/xtend-runtime", "/opt/aixfy/compilers/kotlin-runtime"}, "")
 	bundledIdx := strings.Index(block, "file:///opt/aixfy/compilers/xtend-runtime")
 	kotlinIdx := strings.Index(block, "file:///opt/aixfy/compilers/kotlin-runtime")
 	customIdx := strings.Index(block, "example.com")
@@ -116,7 +116,7 @@ func TestGradleRepositoriesBlockBundledFirst(t *testing.T) {
 // mirror and Central so play-services/androidx files do not
 // 404 twice before google() serves them (phone 2026-12-21).
 func TestGradleRepositoriesBlockGoogleOnlyGroupsFiltered(t *testing.T) {
-	block := gradleRepositoriesBlock(nil, nil)
+	block := gradleRepositoriesBlock(nil, nil, "")
 	if got := strings.Count(block, "excludeGroupByRegex"); got != 10 {
 		t.Fatalf("want 5 group exclusions on each of mirror+Central, got %d:\n%s", got, block)
 	}

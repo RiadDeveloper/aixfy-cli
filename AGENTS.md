@@ -159,6 +159,46 @@ AdMob first build after reinstall re-ran embedded Gradle
   project mirrors make every later update/reinstall a
   fingerprint skip or cache hit for an unchanged project.
 
+## Dependency reuse + cache management seam (2026-12-25)
+
+The Maven store (`dependencies/`) and Gradle's module cache
+used to be blind to each other: sync with one resolver, then
+the other, and everything downloaded twice. Now both
+directions reuse: `gradleRepositoriesBlock` lists the store
+as a file repository right after the bundled trees (before
+custom/public repos, matching the Maven path's
+store-before-remotes order), and after a Gradle sync
+`mirrorGradleArtifacts` (`pkg/commands/dep_store_mirror.go`)
+hardlinks/copies each resolved artifact + its POM (when
+Gradle's cache holds one) + a `.sha1` sidecar into the store.
+The mirror is box-neutral — the box keeps pointing at the
+files Gradle named, fingerprint hashes contents by
+coordinate — so no PipelineLogicVersion bump. Missing local
+`deps/` heal checks the store before any network
+(`healFromDependencyStore`, unambiguous content only). A
+shared resolution snapshot with a missing/resized file now
+restores just that file (other cache first via
+`findCachedArtifactFile`, then direct download,
+size-verified) through the same
+`restoreResolutionSnapshot` the project snapshot uses,
+instead of rejecting the whole snapshot.
+
+`aixfy cache` is the management seam
+(`pkg/commands/cache_manage.go`), JSON is the contract for
+the app's storage screen (Java never resolves cache paths):
+`cache list`, `cache deps`, `cache clear
+<dependencies|build|index|gradle|project|temp>`, `cache deps
+remove <g:a:v>`, `cache deps prune [--dry-run]` (deps-clean
+keep set + `cleanDepStore` rules). Clear takes the build
+lock + store-clean lock + live-marker scan for shared
+categories, refuses temp while a warm daemon runs, and never
+targets the tool tree, keystores, tokens, project `deps/`,
+the dev boxes, or Gradle `init.d`/`gradle.properties`.
+Dependency remove deletes the store + Gradle version dirs
+and invalidates snapshots referencing the coordinate;
+`usedBy` only ever names the current project (other
+projects' boxes are not registered anywhere).
+
 ## Gradle resolver in this sandbox (C5, audit 2026-11-23)
 
 In this sandbox, `aixfy sync` with the Gradle resolver only works for

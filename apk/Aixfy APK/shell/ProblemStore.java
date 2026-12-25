@@ -61,6 +61,12 @@ public final class ProblemStore {
         return new ArrayList<>(lastProblems);
     }
 
+    /** True when a result (even an empty/clean one) was published for this project. */
+    public static boolean hasLast(File projectDir) {
+        return projectDir != null && lastProjectDir != null
+                && lastProjectDir.equals(projectDir);
+    }
+
     public static void addListener(Listener listener) {
         if (listener != null && !LISTENERS.contains(listener)) {
             LISTENERS.add(listener);

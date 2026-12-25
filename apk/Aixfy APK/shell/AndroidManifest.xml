@@ -114,6 +114,14 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Cache & storage screen: cache categories + downloaded
+             libraries, from the aixfy cache JSON seam. -->
+        <activity
+            android:name=".CacheActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Git view (git round): status/log/commit/push/pull/clone. -->
         <activity
             android:name=".GitActivity"

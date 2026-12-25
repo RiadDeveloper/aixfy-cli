@@ -852,6 +852,13 @@ func TestPackageApkSeam(t *testing.T) {
 		if strings.HasPrefix(rel, "apk/") {
 			return true
 		}
+		// AGENTS.md is the repo's working notes: it documents
+		// the APK seam itself (shell layout, package-apk
+		// verification), so it names the seam like the seam
+		// files do. It is notes, not a code reference.
+		if rel == "AGENTS.md" {
+			return true
+		}
 		if rel == "pkg/commands/runner.go" && strings.Contains(line, "AddCommand") {
 			return true
 		}
