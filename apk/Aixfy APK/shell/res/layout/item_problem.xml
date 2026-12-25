@@ -1,12 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One Problems-panel row: severity dot, file:line, message. -->
+<!-- One Problems-panel row: selection checkbox (selection mode
+     only), severity dot, file:line, message. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:background="?android:attr/selectableItemBackground"
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingTop="@dimen/space_1"
     android:paddingBottom="@dimen/space_1">
+
+    <CheckBox
+        android:id="@+id/chk_problem_selected"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:clickable="false"
+        android:focusable="false"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/txt_problem_severity"

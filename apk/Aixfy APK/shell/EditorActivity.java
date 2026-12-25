@@ -2,6 +2,8 @@ package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -9,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.Layout;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.graphics.Bitmap;
@@ -23,6 +26,7 @@ import android.widget.PopupMenu;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -151,6 +155,16 @@ public class EditorActivity extends Activity {
     // Problems panel -----------------------------------------------------
     private View problemsPanel;
     private TextView problemsTitle;
+    /** Red icon + count in the title bar; tap re-opens the panel. */
+    private View problemsBadge;
+    private TextView problemsBadgeCount;
+    private View problemsCopyButton;
+    private View problemsSelectAllButton;
+    /** True after the user closed the panel: restoring the last
+     *  list on resume must not pop it back open (the badge stays). */
+    private boolean problemsDismissed;
+    /** Long-press selection mode: tap rows to (de)select, copy the set. */
+    private boolean problemsSelecting;
     private final List<ProblemParser.Problem> problems = new ArrayList<>();
     private ProblemAdapter problemAdapter;
     private final ProblemStore.Listener problemListener =
@@ -306,6 +320,7 @@ public class EditorActivity extends Activity {
                 new android.widget.LinearLayout.LayoutParams(
                         android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
                         android.widget.LinearLayout.LayoutParams.MATCH_PARENT));
+        setupTerminalResize();
         viewerPane = requireView(R.id.viewer_pane);
         viewerImage = requireView(R.id.img_viewer);
         viewerInfo = requireView(R.id.txt_viewer_info);
@@ -367,7 +382,9 @@ public class EditorActivity extends Activity {
         ProblemStore.addListener(problemListener);
         List<ProblemParser.Problem> last = ProblemStore.getLast(projectDir);
         if (!last.isEmpty()) {
-            showProblems(last);
+            // Restore badge + list only: a panel the user closed
+            // stays closed until they tap the badge.
+            showProblems(last, false);
         }
     }
 
@@ -515,9 +532,23 @@ public class EditorActivity extends Activity {
     }
 
     private void openFile(File file) {
+        openFile(file, null);
+    }
+
+    /**
+     * Opens a file; {@code afterOpen} runs once its tab is active
+     * (immediately for an already-open tab, after the background
+     * read otherwise) — the Problems panel uses it to land on the
+     * exact line even when the file was not open yet. It does not
+     * run when the file opens in the viewer or fails to open.
+     */
+    private void openFile(File file, Runnable afterOpen) {
         OpenTab existing = tabFor(file);
         if (existing != null) {
             switchTab(existing);
+            if (afterOpen != null) {
+                afterOpen.run();
+            }
             return;
         }
         // Any file type is viewable: images open in a viewer, other
@@ -558,6 +589,9 @@ public class EditorActivity extends Activity {
                 tab.text = text;
                 tabs.add(tab);
                 switchTab(tab);
+                if (afterOpen != null) {
+                    afterOpen.run();
+                }
                 selectedDir = file.getParentFile();
                 deleteButton.setVisibility(View.VISIBLE);
                 persistTabs();
@@ -1416,6 +1450,15 @@ public class EditorActivity extends Activity {
 
     /** Moves the cursor to the start of a 1-based line. */
     private void goToLine(int line) {
+        goToLineColumn(line, 1);
+    }
+
+    /**
+     * Moves the cursor to a 1-based line/column and scrolls it
+     * into view (a third down from the top, like VS Code), so a
+     * Problems tap visibly lands on the exact spot.
+     */
+    private void goToLineColumn(int line, int column) {
         if (activeTab == null) {
             return;
         }
@@ -1431,9 +1474,29 @@ public class EditorActivity extends Activity {
             }
             offset++;
         }
-        codeEdit.setSelection(offset);
+        // Advance within the line, never past its end.
+        int advance = Math.max(0, column - 1);
+        while (advance > 0 && offset < text.length()
+                && text.charAt(offset) != '\n') {
+            offset++;
+            advance--;
+        }
+        final int target = offset;
+        codeEdit.setSelection(target);
         codeEdit.requestFocus();
         refreshCursorSpans();
+        codeEdit.post(() -> {
+            Layout layout = codeEdit.getLayout();
+            if (layout == null) {
+                return;
+            }
+            int lineIndex = layout.getLineForOffset(
+                    Math.min(target, layout.getText().length()));
+            int y = Math.max(0, layout.getLineTop(lineIndex)
+                    - codeEdit.getHeight() / 3);
+            codeEdit.scrollTo(0, y);
+            gutter.setScrollY(y);
+        });
     }
 
     private void showQuickOpenDialog() {
@@ -1551,50 +1614,299 @@ public class EditorActivity extends Activity {
     // Problems panel + Check
     // ------------------------------------------------------------------
 
+    private static final String PREF_PROBLEMS_HEIGHT_DP = "problems_height_dp";
+    private static final String PREF_TERMINAL_HEIGHT_DP = "terminal_height_dp";
+    private static final int PROBLEMS_MIN_DP = 120;
+    private static final int PROBLEMS_DEFAULT_DP = 200;
+    private static final int TERMINAL_MIN_DP = 160;
+    private static final int TERMINAL_DEFAULT_DP = 300;
+
+    /**
+     * Problems panel, professional-editor style: a red badge with
+     * the count lives in the title bar whenever problems exist
+     * (tap = open/close, so closing never loses the way back),
+     * the pill on top drags the panel taller/shorter (height
+     * remembered, capped so the editor always keeps room), a tap
+     * jumps to the exact file/line/column, a long-press copies
+     * that problem and starts multi-selection (tap rows to pick,
+     * All selects everything, the copy button copies the set;
+     * without selection it copies all).
+     */
     private void setupProblemsPanel() {
         problemsPanel = requireView(R.id.panel_problems);
         problemsTitle = requireView(R.id.txt_problems_title);
+        problemsBadge = requireView(R.id.btn_problems_badge);
+        problemsBadgeCount = requireView(R.id.txt_problems_badge_count);
+        problemsCopyButton = requireView(R.id.btn_problems_copy);
+        problemsSelectAllButton = requireView(R.id.btn_problems_select_all);
         ListView list = requireView(R.id.list_problems);
         problemAdapter = new ProblemAdapter(this, problems, projectDir);
         list.setAdapter(problemAdapter);
+
+        int heightDp = getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE)
+                .getInt(PREF_PROBLEMS_HEIGHT_DP, PROBLEMS_DEFAULT_DP);
+        ViewGroup.LayoutParams lp = problemsPanel.getLayoutParams();
+        lp.height = dp(Math.max(PROBLEMS_MIN_DP, heightDp));
+        problemsPanel.setLayoutParams(lp);
+        setupPanelDrag(requireView(R.id.problems_drag), problemsPanel,
+                PROBLEMS_MIN_DP, PREF_PROBLEMS_HEIGHT_DP);
+
+        problemsBadge.setOnClickListener(v -> toggleProblemsPanel());
         list.setOnItemClickListener((parent, view, position, id) -> {
-            ProblemParser.Problem problem = problems.get(position);
-            if (problem.file != null && problem.file.isFile()) {
-                openFile(problem.file);
-                if (problem.line > 0) {
-                    goToLine(problem.line);
+            if (problemsSelecting) {
+                if (!problemAdapter.selected.remove(position)) {
+                    problemAdapter.selected.add(position);
                 }
+                if (problemAdapter.selected.isEmpty()) {
+                    exitProblemSelection();
+                }
+                updateProblemsUi();
+                return;
+            }
+            openProblem(problems.get(position));
+        });
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            // Long-press copies this problem right away and starts
+            // selection with it picked, so more can be added and
+            // copied together.
+            copyProblems(java.util.Collections.singletonList(position));
+            problemsSelecting = true;
+            problemAdapter.selecting = true;
+            problemAdapter.selected.add(position);
+            updateProblemsUi();
+            return true;
+        });
+        problemsCopyButton.setOnClickListener(v -> {
+            if (problemsSelecting) {
+                copyProblems(new ArrayList<>(problemAdapter.selected));
             } else {
-                Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show();
+                List<Integer> all = new ArrayList<>();
+                for (int i = 0; i < problems.size(); i++) {
+                    all.add(i);
+                }
+                copyProblems(all);
             }
         });
-        requireView(R.id.btn_problems_close).setOnClickListener(v ->
-                problemsPanel.setVisibility(View.GONE));
+        problemsSelectAllButton.setOnClickListener(v -> {
+            for (int i = 0; i < problems.size(); i++) {
+                problemAdapter.selected.add(i);
+            }
+            updateProblemsUi();
+        });
+        requireView(R.id.btn_problems_close).setOnClickListener(v -> {
+            if (problemsSelecting) {
+                exitProblemSelection();
+                updateProblemsUi();
+            } else {
+                problemsDismissed = true;
+                problemsPanel.setVisibility(View.GONE);
+            }
+        });
+        updateProblemsUi();
+    }
+
+    /** Tap on a problem: open its file at the exact line/column. */
+    private void openProblem(ProblemParser.Problem problem) {
+        if (problem.file == null) {
+            Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!problem.file.isFile()) {
+            Toast.makeText(this, getString(
+                    R.string.editor_problem_file_missing,
+                    problem.locationLabel(projectDir)),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        openFile(problem.file, () -> {
+            if (problem.line > 0) {
+                goToLineColumn(problem.line, problem.column);
+            }
+        });
+    }
+
+    private void exitProblemSelection() {
+        problemsSelecting = false;
+        problemAdapter.selecting = false;
+        problemAdapter.selected.clear();
+    }
+
+    /** Copies the given problems (in list order), one per line. */
+    private void copyProblems(List<Integer> positions) {
+        if (positions.isEmpty()) {
+            return;
+        }
+        List<Integer> sorted = new ArrayList<>(positions);
+        java.util.Collections.sort(sorted);
+        StringBuilder text = new StringBuilder();
+        for (int position : sorted) {
+            if (position < 0 || position >= problems.size()) {
+                continue;
+            }
+            if (text.length() > 0) {
+                text.append('\n');
+            }
+            text.append(problems.get(position).copyText(projectDir));
+        }
+        ClipboardManager clipboard = (ClipboardManager)
+                getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) {
+            return;
+        }
+        clipboard.setPrimaryClip(
+                ClipData.newPlainText("Aixfy problems", text.toString()));
+        Toast.makeText(this, sorted.size() == 1
+                ? getString(R.string.editor_problem_copied)
+                : getString(R.string.editor_problems_copied, sorted.size()),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** Badge, header title and header buttons follow the list. */
+    private void updateProblemsUi() {
+        boolean has = !problems.isEmpty();
+        problemsBadge.setVisibility(has ? View.VISIBLE : View.GONE);
+        problemsBadgeCount.setText(String.valueOf(problems.size()));
+        problemsBadge.setContentDescription(has
+                ? getString(R.string.editor_problems_title, problems.size())
+                : getString(R.string.editor_problems));
+        problemsCopyButton.setVisibility(has ? View.VISIBLE : View.GONE);
+        problemsCopyButton.setContentDescription(getString(problemsSelecting
+                ? R.string.editor_problems_copy_selected
+                : R.string.editor_problems_copy_all));
+        problemsSelectAllButton.setVisibility(
+                problemsSelecting ? View.VISIBLE : View.GONE);
+        problemsTitle.setText(problemsSelecting
+                ? getString(R.string.editor_problems_selected,
+                        problemAdapter.selected.size())
+                : has ? getString(R.string.editor_problems_title,
+                        problems.size())
+                : getString(R.string.editor_problems_none));
+        problemAdapter.notifyDataSetChanged();
     }
 
     private void toggleProblemsPanel() {
         if (problemsPanel.getVisibility() == View.VISIBLE) {
+            problemsDismissed = true;
+            exitProblemSelection();
             problemsPanel.setVisibility(View.GONE);
+            updateProblemsUi();
             return;
         }
+        problemsDismissed = false;
         problemsPanel.setVisibility(View.VISIBLE);
-        if (problems.isEmpty()) {
-            problemsTitle.setText(R.string.editor_problems_none);
-        }
+        updateProblemsUi();
     }
 
     private void showProblems(List<ProblemParser.Problem> list) {
+        showProblems(list, true);
+    }
+
+    /**
+     * New list: badge + rows update; with {@code autoOpen} the
+     * panel opens (a fresh build/check result), without it the
+     * panel keeps whatever visibility the user left it in.
+     */
+    private void showProblems(List<ProblemParser.Problem> list,
+                              boolean autoOpen) {
         problems.clear();
         if (list != null) {
             problems.addAll(list);
         }
-        problemAdapter.notifyDataSetChanged();
-        problemsTitle.setText(problems.isEmpty()
-                ? getString(R.string.editor_problems_none)
-                : getString(R.string.editor_problems_title, problems.size()));
-        if (!problems.isEmpty()) {
+        exitProblemSelection();
+        if (autoOpen && !problems.isEmpty()) {
+            problemsDismissed = false;
             problemsPanel.setVisibility(View.VISIBLE);
         }
+        updateProblemsUi();
+    }
+
+    /**
+     * Drag-to-resize for a bottom panel: pull the handle up to
+     * grow, down to shrink. Height is clamped between
+     * {@code minDp} and 85% of the editor column (the editor
+     * always keeps room) and remembered across sessions.
+     */
+    private void setupPanelDrag(View handle, View panel, int minDp,
+                                String prefKey) {
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            private float startY;
+            private int startHeight;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startY = event.getRawY();
+                        startHeight = panel.getHeight();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int height = startHeight
+                                + Math.round(startY - event.getRawY());
+                        setPanelHeight(panel, height, minDp);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        int heightDp = Math.round(panel.getHeight()
+                                / getResources().getDisplayMetrics().density);
+                        getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE)
+                                .edit().putInt(prefKey, heightDp).apply();
+                        v.performClick();
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
+    /** Clamps and applies a bottom panel's height. */
+    private void setPanelHeight(View panel, int heightPx, int minDp) {
+        int max = Math.round(getResources().getDisplayMetrics()
+                .heightPixels * 0.85f);
+        View parent = (View) panel.getParent();
+        if (parent != null && parent.getHeight() > 0) {
+            max = Math.min(max, Math.round(parent.getHeight() * 0.85f));
+        }
+        int height = Math.max(dp(minDp), Math.min(max, heightPx));
+        ViewGroup.LayoutParams lp = panel.getLayoutParams();
+        lp.height = height;
+        panel.setLayoutParams(lp);
+    }
+
+    /**
+     * Terminal panel height: restored from last time, dragged by
+     * the pill on top of the panel (TerminalPanel reports the
+     * drag; the container height lives here).
+     */
+    private void setupTerminalResize() {
+        int heightDp = getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE)
+                .getInt(PREF_TERMINAL_HEIGHT_DP, TERMINAL_DEFAULT_DP);
+        ViewGroup.LayoutParams lp = terminalPanel.getLayoutParams();
+        lp.height = dp(Math.max(TERMINAL_MIN_DP, heightDp));
+        terminalPanel.setLayoutParams(lp);
+        terminal.setResizeListener(new TerminalPanel.ResizeListener() {
+            private int startHeight;
+
+            @Override
+            public void onDragStart() {
+                startHeight = terminalPanel.getHeight();
+            }
+
+            @Override
+            public void onDrag(float dyFromStart) {
+                setPanelHeight(terminalPanel,
+                        startHeight - Math.round(dyFromStart),
+                        TERMINAL_MIN_DP);
+            }
+
+            @Override
+            public void onDragEnd() {
+                int heightDpNow = Math.round(terminalPanel.getHeight()
+                        / getResources().getDisplayMetrics().density);
+                getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE).edit()
+                        .putInt(PREF_TERMINAL_HEIGHT_DP, heightDpNow).apply();
+            }
+        });
     }
 
     /**
@@ -2012,7 +2324,9 @@ public class EditorActivity extends Activity {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(R.string.editor_find);
         menu.getMenu().add(R.string.editor_check);
-        menu.getMenu().add(R.string.editor_problems);
+        menu.getMenu().add(problems.isEmpty()
+                ? getString(R.string.editor_problems)
+                : getString(R.string.editor_problems_title, problems.size()));
         menu.getMenu().add(R.string.editor_goto_line);
         menu.getMenu().add(R.string.editor_quick_open);
         menu.getMenu().add(R.string.editor_search);
@@ -2025,7 +2339,9 @@ public class EditorActivity extends Activity {
                 toggleFindBar(true);
             } else if (item.getTitle().equals(getString(R.string.editor_check))) {
                 runCheck();
-            } else if (item.getTitle().equals(getString(R.string.editor_problems))) {
+            } else if (item.getTitle().equals(getString(R.string.editor_problems))
+                    || item.getTitle().equals(getString(
+                            R.string.editor_problems_title, problems.size()))) {
                 toggleProblemsPanel();
             } else if (item.getTitle().equals(getString(R.string.editor_goto_line))) {
                 showGoToLineDialog();
@@ -2057,8 +2373,16 @@ public class EditorActivity extends Activity {
     private void toggleTerminalPanel() {
         boolean show = terminalPanel.getVisibility() != View.VISIBLE;
         terminalPanel.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show && terminal != null) {
+        if (terminal == null) {
+            return;
+        }
+        if (show) {
+            // Sessions are kept while the panel is closed: the
+            // shell keeps running, output keeps buffering, and
+            // re-opening lands back in the same session.
             terminal.ensureStarted();
+        } else {
+            terminal.onPanelHidden();
         }
     }
 
@@ -2333,6 +2657,9 @@ public class EditorActivity extends Activity {
         private final Context context;
         private final List<ProblemParser.Problem> items;
         private final File projectDir;
+        /** Multi-selection state, driven by the activity. */
+        final Set<Integer> selected = new HashSet<>();
+        boolean selecting;
 
         ProblemAdapter(Context context, List<ProblemParser.Problem> items, File projectDir) {
             this.context = context;
@@ -2352,6 +2679,12 @@ public class EditorActivity extends Activity {
                         .inflate(R.layout.item_problem, parent, false);
             }
             ProblemParser.Problem problem = getItem(position);
+            CheckBox check = view.findViewById(R.id.chk_problem_selected);
+            check.setVisibility(selecting ? View.VISIBLE : View.GONE);
+            check.setChecked(selected.contains(position));
+            view.setBackgroundColor(selecting && selected.contains(position)
+                    ? context.getColor(R.color.aixfy_surface_container_high)
+                    : 0);
             TextView severity = view.findViewById(R.id.txt_problem_severity);
             severity.setText("●");
             severity.setTextColor(context.getColor(problem.error

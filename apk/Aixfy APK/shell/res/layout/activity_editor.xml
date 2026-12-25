@@ -70,6 +70,37 @@
             android:fontFamily="sans-serif-medium"
             android:visibility="gone" />
 
+        <!-- Problems badge: red icon + count in the title bar
+             whenever problems exist; tap to open/close the panel,
+             so a closed panel is always one tap away. -->
+        <LinearLayout
+            android:id="@+id/btn_problems_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/icon_button_size"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_problems"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_1"
+            android:paddingEnd="@dimen/space_2"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_problem"
+                android:tint="@color/aixfy_error" />
+
+            <TextView
+                android:id="@+id/txt_problems_badge_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:textColor="@color/aixfy_error"
+                android:textSize="14sp"
+                android:fontFamily="sans-serif-medium" />
+        </LinearLayout>
+
         <ImageButton
             android:id="@+id/btn_save"
             android:layout_width="@dimen/icon_button_size"
@@ -421,14 +452,30 @@
                 android:orientation="vertical"
                 android:visibility="gone" />
 
-            <!-- Problems panel -->
+            <!-- Problems panel: drag the pill to resize (height
+                 remembered), long-press a problem to copy it and
+                 start selecting, tap a problem to jump to its line. -->
             <LinearLayout
                 android:id="@+id/panel_problems"
                 android:layout_width="match_parent"
-                android:layout_height="160dp"
+                android:layout_height="200dp"
                 android:background="@color/aixfy_surface_container"
                 android:orientation="vertical"
                 android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/problems_drag"
+                    android:layout_width="match_parent"
+                    android:layout_height="22dp"
+                    android:contentDescription="@string/editor_problems_drag"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:layout_width="48dp"
+                        android:layout_height="5dp"
+                        android:background="@drawable/bg_problems_drag_pill" />
+                </LinearLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -436,8 +483,7 @@
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="@dimen/space_4"
-                    android:paddingEnd="@dimen/space_4"
-                    android:paddingTop="@dimen/space_2">
+                    android:paddingEnd="@dimen/space_2">
 
                     <TextView
                         android:id="@+id/txt_problems_title"
@@ -448,12 +494,32 @@
                         style="@style/Text.Aixfy.Label" />
 
                     <Button
-                        android:id="@+id/btn_problems_close"
+                        android:id="@+id/btn_problems_select_all"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
                         android:minHeight="36dp"
-                        android:text="@string/editor_find_close"
+                        android:text="@string/editor_problems_select_all"
+                        android:visibility="gone"
                         style="@style/Widget.Aixfy.Button.Outlined" />
+
+                    <ImageButton
+                        android:id="@+id/btn_problems_copy"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/editor_problems_copy_all"
+                        android:src="@drawable/ic_copy"
+                        android:tint="@color/aixfy_on_surface_variant"
+                        android:visibility="gone" />
+
+                    <ImageButton
+                        android:id="@+id/btn_problems_close"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/editor_problems_close"
+                        android:src="@drawable/ic_close"
+                        android:tint="@color/aixfy_on_surface_variant" />
                 </LinearLayout>
 
                 <ListView

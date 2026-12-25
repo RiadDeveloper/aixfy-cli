@@ -59,6 +59,15 @@ public final class ProblemParser {
             }
             return line > 0 ? path + ":" + line : path;
         }
+
+        /** One-line copy text: {@code path:line:column — message}. */
+        public String copyText(File projectDir) {
+            String location = locationLabel(projectDir);
+            if (line > 0 && column > 0) {
+                location = location + ":" + column;
+            }
+            return location + " — " + message;
+        }
     }
 
     private static final Pattern ANSI = Pattern.compile("\u001B\\[[0-9;]*[A-Za-z]");

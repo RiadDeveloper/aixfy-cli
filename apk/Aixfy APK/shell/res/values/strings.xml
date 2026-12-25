@@ -129,6 +129,15 @@
     <string name="editor_problems">Problems</string>
     <string name="editor_problems_title">Problems (%1$d)</string>
     <string name="editor_problems_none">No problems found</string>
+    <string name="editor_problems_copy_all">Copy all problems</string>
+    <string name="editor_problems_copy_selected">Copy selected problems</string>
+    <string name="editor_problems_select_all">All</string>
+    <string name="editor_problems_selected">%1$d selected</string>
+    <string name="editor_problem_copied">Problem copied</string>
+    <string name="editor_problems_copied">%1$d problems copied</string>
+    <string name="editor_problems_close">Close problems</string>
+    <string name="editor_problems_drag">Drag to resize the problems panel</string>
+    <string name="editor_problem_file_missing">That file no longer exists: %1$s</string>
     <string name="editor_goto_line">Go to line</string>
     <string name="editor_goto_hint">Line number</string>
     <string name="editor_line_invalid">Enter a line from 1 to %1$d.</string>

@@ -353,14 +353,37 @@ generated rcfile: busybox applets, `aixfy` and `git` (pure-Go
 applet symlinks cannot work); package-manager/OS commands
 (apt/pkg/dpkg/pip/su/mount/mkfs/reboot/...) are functions that
 refuse with a clear message — heavy installs would break the
-tool tree. `TerminalPanel`: up to 4 sessions, history, Ctrl+C
-through the PTY (0x03), Tab completion, ANSI colours; cursor
-addressing is stripped, so full-screen TUIs are approximate.
+tool tree. `TerminalPanel`: up to 4 sessions, Ctrl+C through
+the PTY (0x03), ANSI colours; cursor addressing is stripped,
+so full-screen TUIs are approximate. Typing goes straight
+into the terminal surface (2026-12-25, user screenshot): no
+separate input box — `TerminalSurface` is an EditText whose
+buffer only shell output writes; its input connection + key
+handling forward every keystroke to the PTY (visible-password
+input type stops keyboard composing/autocorrect; composing
+diffs are forwarded if a keyboard composes anyway), bash
+echoes, and history/Tab/line-editing are bash's own. Output
+honours `\r` (rewrite current line) and `\b` (erase) so
+readline redraws look right. Both bottom panels (terminal,
+Problems) drag-resize by a top pill, height remembered in
+`aixfy_editor` prefs, capped at 85% of the editor column.
+Closing the terminal panel only hides the view: sessions keep
+running, output keeps buffering, re-opening scrolls to the
+bottom of the same session. Problems panel (same round): red
+badge + count in the title bar whenever problems exist (tap
+opens/closes — a closed panel is never lost; restoring the
+last list on resume does not re-open a dismissed panel), tap
+a problem opens its file at the exact line/column (afterOpen
+callback — the old code ran goToLine before the async open
+finished, landing in the wrong file), long-press copies that
+problem and starts multi-selection (All + copy-selected;
+header copy copies all when not selecting).
 Sandbox proof: host PTY relay test (prompt/tty/Ctrl+C), shell
-javac, package-apk tests, debug APK verified with the three
-native libs + closure + terminallibs identity inside. Only a
-phone can prove: bash/busybox dlopen with the closure, PTY job
-control, panel feel.
+javac (aapt2 res link + javac all shell sources), package-apk
+tests, debug APK verified with the three native libs +
+closure + terminallibs identity inside. Only a phone can
+prove: bash/busybox dlopen with the closure, PTY job control,
+panel feel, keyboard behaviour per OEM keyboard.
 
 ## AixfyXtend driver (Phase 1, 2026-11-23)
 
