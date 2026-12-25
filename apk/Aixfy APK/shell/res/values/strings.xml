@@ -129,6 +129,7 @@
     <string name="editor_problems">Problems</string>
     <string name="editor_problems_title">Problems (%1$d)</string>
     <string name="editor_problems_none">No problems found</string>
+    <string name="editor_problems_empty">No problems right now. Build or check the project and anything wrong shows up here.</string>
     <string name="editor_problems_copy_all">Copy all problems</string>
     <string name="editor_problems_copy_selected">Copy selected problems</string>
     <string name="editor_problems_select_all">All</string>

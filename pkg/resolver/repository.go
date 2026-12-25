@@ -653,7 +653,7 @@ func NewRemoteRepository(urlStr string, id string, cache *LocalRepository) *Remo
 	if !strings.HasSuffix(urlStr, "/") {
 		urlStr += "/"
 	}
-	return &RemoteRepository{
+	repo := &RemoteRepository{
 		id:         id,
 		URL:        urlStr,
 		LocalCache: cache,
@@ -679,10 +679,21 @@ func NewRemoteRepository(urlStr string, id string, cache *LocalRepository) *Remo
 				ResponseHeaderTimeout: 30 * time.Second,
 				ExpectContinueTimeout: time.Second,
 				IdleConnTimeout:       90 * time.Second,
-				MaxIdleConnsPerHost:   8,
+				MaxIdleConnsPerHost:   16,
 			},
 		},
 	}
+	// Central and Google publish only .sha1/.md5 checksums.
+	// Seeding the memo saves every parallel worker probing
+	// .sha256 and .sha512 first and eating two 404s per file
+	// until one of them happens to set it.
+	for _, host := range []string{"repo1.maven.org", "repo.maven.apache.org", "dl.google.com", "maven-central.storage-download.googleapis.com"} {
+		if strings.Contains(urlStr, host) {
+			repo.checksumAlgoMemo = ".sha1"
+			break
+		}
+	}
+	return repo
 }
 
 func (r *RemoteRepository) ID() string       { return r.id }

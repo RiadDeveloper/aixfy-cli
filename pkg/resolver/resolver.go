@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -230,6 +232,25 @@ func (ar *ArtifactResolver) remoteRepos() []Repository {
 	return ar.repos
 }
 
+// remoteReposFor is remoteRepos minus the repositories that
+// never carry this group (Central for androidx, play-services,
+// Firebase and friends). Asking them first is a guaranteed 404
+// round trip per file on a slow phone link. Custom repositories
+// are never skipped.
+func (ar *ArtifactResolver) remoteReposFor(group string) []Repository {
+	repos := ar.remoteRepos()
+	if !googleOnlyGroup(group) {
+		return repos
+	}
+	var out []Repository
+	for _, repo := range repos {
+		if !skipRepoForGroup(repo, group) {
+			out = append(out, repo)
+		}
+	}
+	return out
+}
+
 // bundledRuntimeDir finds a bundled runtime closure
 // (compilers/<name>: xtend-runtime, kotlin-runtime) under an
 // install root: <storeParent>/compilers/<name> in the new
@@ -383,6 +404,17 @@ func (ar *ArtifactResolver) fetchRawFromCache(repo *LocalRepository, path, label
 		return nil, err
 	}
 	if verr := repo.verifyCached(path, res.Content); verr != nil {
+		// A bundled jar is repacked at setup (stored entries in
+		// the APK, deflated back on the phone), so its bytes
+		// differ from the published jar while every entry is
+		// identical. The .sha1 sidecar still names the published
+		// bytes, so the check fails on a good jar and an offline
+		// build dies. A valid zip from the bundled tree is the
+		// setup-verified content: rewrite its sidecars to match
+		// and serve it. Anything else keeps the old behaviour.
+		if label == "bundled" && repairRepackedSidecars(repo, path, res.Content) {
+			return res, nil
+		}
 		if ar.Offline {
 			ar.warn(fmt.Sprintf("%s %s failed checksum (%v) — offline, so it is not re-downloaded.", label, path, verr))
 		} else {
@@ -391,6 +423,33 @@ func (ar *ArtifactResolver) fetchRawFromCache(repo *LocalRepository, path, label
 		return nil, verr
 	}
 	return res, nil
+}
+
+// repairRepackedSidecars rewrites the checksum sidecars next to
+// a bundled zip-like file so they match the repacked bytes on
+// disk. Reports false when the content is not a readable zip,
+// so a genuinely corrupt bundled file still fails loudly.
+func repairRepackedSidecars(repo *LocalRepository, path string, content []byte) bool {
+	lower := strings.ToLower(path)
+	if !strings.HasSuffix(lower, ".jar") && !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".aar") {
+		return false
+	}
+	if _, err := zip.NewReader(bytes.NewReader(content), int64(len(content))); err != nil {
+		return false
+	}
+	sums := map[string]string{
+		".sha256": computeSHA256(content),
+		".sha512": computeSHA512(content),
+		".sha1":   computeSHA1(content),
+		".md5":    computeMD5(content),
+	}
+	for ext, sum := range sums {
+		sidecar := filepath.Join(repo.RepositoryPath, path+ext)
+		if _, err := os.Stat(sidecar); err == nil {
+			_ = os.WriteFile(sidecar, []byte(sum+"\n"), 0644)
+		}
+	}
+	return true
 }
 
 // fetchPomFromCache is fetchRawFromCache for a coordinate's POM.
@@ -599,7 +658,7 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 		if ar.Offline {
 			attempts = append(attempts, "offline: remote repositories are disabled for this resolution (bundled/local only)")
 		}
-		for _, repo := range ar.remoteRepos() {
+		for _, repo := range ar.remoteReposFor(coord.GroupID) {
 			res, err = repo.FetchPom(coord)
 			if err == nil && res != nil {
 				pomFileContent = res.Content
@@ -1395,6 +1454,11 @@ func (ar *ArtifactResolver) coroutinesAtomicfuVersion(coroutinesVersion string) 
 // The 1.9.0 row was 0.24.0; corrected to 0.25.0 per the 1.9.0 tag's
 // gradle.properties (round 2 verification).
 var coroutinesAtomicfuVersions = map[string]string{
+	"1.6.0":  "0.17.0",
+	"1.6.1":  "0.17.0",
+	"1.6.2":  "0.17.2",
+	"1.6.3":  "0.17.3",
+	"1.6.4":  "0.17.3",
 	"1.7.0":  "0.20.2",
 	"1.7.1":  "0.20.2",
 	"1.7.2":  "0.21.0",
@@ -1938,7 +2002,7 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 		attempts = append(attempts, "offline: remote repositories are disabled for this resolution (bundled/local only)")
 	}
 	stalls := 0
-	for _, repo := range ar.remoteRepos() {
+	for _, repo := range ar.remoteReposFor(coord.GroupID) {
 		res, err = repo.FetchArtifact(coord, art.Packaging)
 		if err == nil && res != nil {
 			// A result here means bytes came over the network: the
@@ -2102,7 +2166,7 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	// surface loudly with the file named instead of vanishing
 	// into the generic not-found text below.
 	var stallErr *downloadStallError
-	for _, repo := range ar.remoteRepos() {
+	for _, repo := range ar.remoteReposFor(coord.GroupID) {
 		// Checksum-verified fetch, the same path artifacts take
 		// (fetchWithCache + verifyChecksums): sources jars used
 		// to be fetched raw and trusted unchecked, so a corrupt

@@ -370,6 +370,8 @@ type resolveTracker struct {
 
 	count     int
 	lastCoord string
+	rootIdx   int
+	rootTotal int
 	started   time.Time
 
 	lastRender time.Time
@@ -389,6 +391,16 @@ func newResolveTracker(lgr *services.Logger) *resolveTracker {
 	}
 }
 
+// setRoot records which declared library the walk is on, so the
+// live line can say "library 3/14" instead of the sync printing
+// one permanent line per library.
+func (t *resolveTracker) setRoot(idx, total int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.rootIdx = idx
+	t.rootTotal = total
+}
+
 // resolved records one POM resolution: the resolver's OnPomResolved
 // hook, fired once per graph node in walk order.
 func (t *resolveTracker) resolved(coord string) {
@@ -405,6 +417,12 @@ func (t *resolveTracker) resolved(coord string) {
 // as the download tracker's live line.
 func (t *resolveTracker) renderLocked() {
 	if !t.live {
+		// On a pipe every line is permanent, so a fast walk
+		// prints nothing here at all. Only a walk that makes
+		// the user wait earns progress lines.
+		if time.Since(t.started) < resolveQuietAfter {
+			return
+		}
 		t.lgr.ProgressThrottled(t.summaryLocked())
 		return
 	}
@@ -416,13 +434,17 @@ func (t *resolveTracker) renderLocked() {
 	t.lgr.Progress(t.summaryLocked())
 }
 
-// summaryLocked builds the live line: the running count first,
-// then the coordinate just resolved, so the user sees both how far
-// the walk has got and what it is working on.
+// summaryLocked builds the live line: which declared library,
+// how many POMs checked so far, then the coordinate just
+// resolved, so the user sees how far the walk has got and what
+// it is working on, in one line.
 //
-//	Resolving dependencies · 23 resolved · com.google.guava:guava:32.1.2-android
+//	Resolving · library 3/14 · 47 checked · com.google.guava:guava:32.1.2-android
 func (t *resolveTracker) summaryLocked() string {
-	return fmt.Sprintf("Resolving dependencies · %d resolved · %s", t.count, t.lastCoord)
+	if t.rootTotal > 0 {
+		return fmt.Sprintf("Resolving · library %d/%d · %d checked · %s", t.rootIdx, t.rootTotal, t.count, t.lastCoord)
+	}
+	return fmt.Sprintf("Resolving · %d checked · %s", t.count, t.lastCoord)
 }
 
 // finishSummary returns the phase's final line, or "" when the

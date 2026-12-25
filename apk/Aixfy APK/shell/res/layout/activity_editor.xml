@@ -82,10 +82,10 @@
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="@dimen/space_1"
-            android:paddingEnd="@dimen/space_2"
-            android:visibility="gone">
+            android:paddingEnd="@dimen/space_2">
 
             <ImageView
+                android:id="@+id/img_problems_badge"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
                 android:src="@drawable/ic_problem"
@@ -419,8 +419,9 @@
                     android:textSize="14sp"
                     android:typeface="monospace"
                     android:inputType="textMultiLine|textNoSuggestions"
+                    android:imeOptions="flagNoExtractUi|flagNoFullscreen"
                     android:scrollbars="vertical"
-                    android:scrollHorizontally="true" />
+                    android:scrollHorizontally="false" />
             </LinearLayout>
 
             <TextView
@@ -540,6 +541,17 @@
                         android:src="@drawable/ic_close"
                         android:tint="@color/aixfy_on_surface_variant" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/txt_problems_empty"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="@string/editor_problems_empty"
+                    android:textColor="@color/aixfy_on_surface_variant"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
 
                 <ListView
                     android:id="@+id/list_problems"

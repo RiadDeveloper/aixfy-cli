@@ -405,11 +405,12 @@ func TestDownloadArtifactsParallel(t *testing.T) {
 func TestResolveTrackerSummary(t *testing.T) {
 	lgr := services.NewLogger()
 	tr := newResolveTracker(lgr)
+	tr.setRoot(1, 3)
 	tr.resolved("com.example:a:1.0")
 	tr.resolved("com.example:b:2.0")
 
 	summary := tr.summaryLocked()
-	if want := "Resolving dependencies · 2 resolved · com.example:b:2.0"; summary != want {
+	if want := "Resolving · library 1/3 · 2 checked · com.example:b:2.0"; summary != want {
 		t.Fatalf("summary %q, want %q", summary, want)
 	}
 }

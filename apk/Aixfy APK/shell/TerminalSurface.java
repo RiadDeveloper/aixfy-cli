@@ -558,16 +558,22 @@ final class TerminalSurface extends View {
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        // Visible-password + no suggestions keeps keyboards from
-        // composing/autocorrecting; keys arrive one by one. No
-        // editor action is declared, so Enter stays Enter — and
-        // performEditorAction below still turns any action a
-        // keyboard does send into \r.
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        // TYPE_NULL asks the keyboard for raw key events, the way
+        // Termux does it: no composing region, no autocorrect, no
+        // suggestion strip rewriting the command. Each key arrives
+        // once through sendKeyEvent and goes straight to the PTY.
+        // The old visible-password type still let some OEM
+        // keyboards compose, and forwarding composing diffs
+        // garbled the line (a word sent twice, backspace eating
+        // the wrong character). A keyboard that composes anyway
+        // is handled by buffering in the connection below: only
+        // committed text ever reaches the PTY.
+        outAttrs.inputType = InputType.TYPE_NULL;
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+                | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        // Gboard: no microphone key in a terminal.
+        outAttrs.privateImeOptions = "nm";
         outAttrs.initialSelStart = 0;
         outAttrs.initialSelEnd = 0;
         return new TerminalInputConnection();
@@ -602,46 +608,43 @@ final class TerminalSurface extends View {
                     .replace('\n', '\r');
         }
 
-        /** Forwards only what changed in the composing text. */
-        private void sendComposingDiff(String next) {
-            int common = 0;
-            while (common < composing.length()
-                    && common < next.length()
-                    && composing.charAt(common) == next.charAt(common)) {
-                common++;
+        // Composing text is buffered here and never forwarded
+        // as it changes. Diffing it into the PTY is what garbled
+        // typing on real keyboards: the keyboard restarts its
+        // composing region (our text before the cursor is not a
+        // real editable), the same word arrives again, and a
+        // backspace arrives both as a delete and as a shorter
+        // composing text. Only committed text reaches the PTY,
+        // exactly once. With TYPE_NULL most keyboards never
+        // compose at all and send raw keys instead.
+        private void flushComposing() {
+            if (!composing.isEmpty()) {
+                typed(composing);
+                composing = "";
             }
-            StringBuilder send = new StringBuilder();
-            for (int i = common; i < composing.length(); i++) {
-                send.append('\u007f');
-            }
-            send.append(next.substring(common));
-            typed(send.toString());
-            composing = next;
         }
 
         @Override
         public boolean commitText(CharSequence text,
                                   int newCursorPosition) {
-            String committed = normalize(text);
-            if (!composing.isEmpty()) {
-                sendComposingDiff(committed);
-                composing = "";
-            } else {
-                typed(committed);
-            }
+            // The committed text replaces the composing buffer,
+            // which was never sent, so send the commit as-is.
+            composing = "";
+            typed(normalize(text));
             return true;
         }
 
         @Override
         public boolean setComposingText(CharSequence text,
                                         int newCursorPosition) {
-            sendComposingDiff(normalize(text));
+            composing = normalize(text);
             return true;
         }
 
         @Override
         public boolean finishComposingText() {
-            composing = "";
+            // Finishing without a commit accepts the buffer.
+            flushComposing();
             return true;
         }
 
@@ -653,18 +656,23 @@ final class TerminalSurface extends View {
         @Override
         public boolean deleteSurroundingText(int beforeLength,
                                              int afterLength) {
+            // Deleting inside the composing buffer only trims
+            // the buffer; those characters never reached the
+            // PTY, so no DEL goes out for them. Only deletions
+            // past the buffer are real backspaces.
+            int fromBuffer = Math.min(beforeLength,
+                    composing.length());
+            if (fromBuffer > 0) {
+                composing = composing.substring(0,
+                        composing.length() - fromBuffer);
+                beforeLength -= fromBuffer;
+            }
             StringBuilder send = new StringBuilder();
             for (int i = 0; i < beforeLength; i++) {
                 send.append('\u007f');
             }
             for (int i = 0; i < afterLength; i++) {
                 send.append("\u001b[3~");
-            }
-            // A keyboard deleting composing text already told us
-            // through the diff; keep the two in step.
-            if (beforeLength > 0 && !composing.isEmpty()) {
-                composing = composing.substring(0, Math.max(0,
-                        composing.length() - beforeLength));
             }
             typed(send.toString());
             return true;
@@ -679,23 +687,50 @@ final class TerminalSurface extends View {
         @Override
         public boolean performEditorAction(int editorAction) {
             // Some keyboards send an editor action instead of a
-            // newline. In a terminal that is Enter.
+            // newline. In a terminal that is Enter. Any buffered
+            // composing text lands first, in order.
+            flushComposing();
             typed("\r");
             return true;
         }
 
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && handleKey(event)) {
+            if (event.getAction() == KeyEvent.ACTION_MULTIPLE
+                    && event.getCharacters() != null) {
+                flushComposing();
+                typed(normalize(event.getCharacters()));
                 return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                // A raw key while composing: the buffer is the
+                // older text, so it goes out first. Enter and
+                // backspace are the exceptions: Enter accepts
+                // the buffer then runs the line, backspace eats
+                // the buffer before the line.
+                int code = event.getKeyCode();
+                if (code == KeyEvent.KEYCODE_DEL
+                        && !composing.isEmpty()) {
+                    composing = composing.substring(0,
+                            composing.length() - 1);
+                    return true;
+                }
+                flushComposing();
+                if (handleKey(event)) {
+                    return true;
+                }
             }
             return super.sendKeyEvent(event);
         }
 
         @Override
         public CharSequence getTextBeforeCursor(int length, int flags) {
-            return "";
+            // The composing buffer is the only text the keyboard
+            // may reason about; reporting empty here made it
+            // restart composing and resend whole words.
+            String text = composing;
+            return text.length() <= length ? text
+                    : text.substring(text.length() - length);
         }
 
         @Override
@@ -712,9 +747,9 @@ final class TerminalSurface extends View {
         public ExtractedText getExtractedText(
                 ExtractedTextRequest request, int flags) {
             ExtractedText text = new ExtractedText();
-            text.text = "";
-            text.selectionStart = 0;
-            text.selectionEnd = 0;
+            text.text = composing;
+            text.selectionStart = composing.length();
+            text.selectionEnd = composing.length();
             return text;
         }
 

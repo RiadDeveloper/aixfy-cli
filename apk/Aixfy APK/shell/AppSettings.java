@@ -87,7 +87,7 @@ public final class AppSettings {
     public static final boolean DEFAULT_AUTO_SAVE = true;
     public static final int DEFAULT_AUTO_SAVE_DELAY_MS = 1000;
     public static final boolean DEFAULT_SHOW_LINE_NUMBERS = true;
-    public static final boolean DEFAULT_WORD_WRAP = false;
+    public static final boolean DEFAULT_WORD_WRAP = true;
     public static final boolean DEFAULT_HAPTICS = true;
     public static final String DEFAULT_VERBOSITY = VERBOSITY_NORMAL;
     /** Maven: Gradle falls back to Maven on Android anyway (see DESIGN.md). */

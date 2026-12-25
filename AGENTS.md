@@ -1,5 +1,25 @@
 # aixfy-cli-go — working notes
 
+## Phone fixes: repacked jars, downloads, typing (2026-12-26)
+
+- Repacked bundled jars (solid XZ payload) have different bytes
+  than the published jar, so their shipped .sha1 sidecars fail
+  verification and offline Xtend builds died. Setup rewrites the
+  sidecars after extraction (BundleExtract.fixChecksumSidecars)
+  and the resolver repairs them on sight for a valid bundled zip
+  (repairRepackedSidecars), which also heals already-installed
+  phones. Do not remove either half.
+- Downloads: 16 workers, google-only groups skip Central in the
+  POM/artifact/sources walks too (remoteReposFor), checksum memo
+  seeded .sha1 for Central/Google. Resolving prints no per-root
+  lines; the tracker line carries library i/N.
+- Terminal input is TYPE_NULL raw keys; composing text is
+  buffered and only committed text reaches the PTY. Forwarding
+  composing diffs garbled typing on OEM keyboards. Editor:
+  word wrap default on, gutter mirrors visual (wrapped) lines,
+  visible-password input type against autocorrect, undo
+  snapshots coalesced per typing burst.
+
 ## Install layout (redesigned 2026-11-23, Phase 2)
 
 The install root holds the tool tree at its top level — no `lib/`

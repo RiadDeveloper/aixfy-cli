@@ -2183,7 +2183,7 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 	for sc, cList := range coords {
 		for _, coord := range cList {
 			rootIdx++
-			dc.lgr.Info(fmt.Sprintf("Resolving %d/%d %s", rootIdx, totalRoots, coord))
+			resolveTrk.setRoot(rootIdx, totalRoots)
 			resolved, err := res.ResolveArtifact(coord, sc, exclude)
 			if err != nil {
 				// Clear the live "Resolving dependencies" line
@@ -2426,11 +2426,11 @@ func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver,
 }
 
 // parallelDownloadWorkers is the number of concurrent artifact
-// downloads in a sync. Eight keeps eight slow files in flight
-// without opening an unreasonable number of connections to one
-// host; the HTTP client has no per-host connection cap, so the
-// pool is the limit.
-const parallelDownloadWorkers = 8
+// downloads in a sync. Most files are small, so the wait is
+// round trips, not bytes: sixteen in flight hides that latency
+// on a slow phone link without hammering one host. The HTTP
+// client's idle pool matches, so connections get reused.
+const parallelDownloadWorkers = 16
 
 func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []resolver.Artifact) bool {
 	if cfg == nil {

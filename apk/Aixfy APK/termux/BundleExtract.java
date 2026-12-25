@@ -192,6 +192,7 @@ final class BundleExtract {
                 new ProgressReporter(label, totalBytes, progress);
         reporter.report(0, true);
         Map<String, HeldEntry> held = new HashMap<>();
+        List<String> repacked = new ArrayList<>();
         List<HardLink> hardLinks = new ArrayList<>();
         List<DirMode> dirModes = new ArrayList<>();
         InputStream tar = new XZInputStream(
@@ -243,6 +244,7 @@ final class BundleExtract {
                             long written = writeRepackedZip(dest,
                                     destCanonical, name, entry.mode,
                                     reader.dataStream());
+                            repacked.add(name);
                             reader.skipData();
                             reporter.add(entry.originalSize > 0
                                     ? entry.originalSize : written);
@@ -294,12 +296,23 @@ final class BundleExtract {
                     long written = writeRepackedZip(dest, destCanonical,
                             name, h.mode,
                             new java.io.ByteArrayInputStream(h.data));
+                    repacked.add(name);
                     reporter.add(h.originalSize > 0
                             ? h.originalSize : written);
                 } else {
                     writeTarBytes(dest, destCanonical, name, h.mode, h.data);
                     reporter.add(h.data.length);
                 }
+            }
+            // A repacked jar's bytes differ from the published
+            // jar, so a checksum sidecar next to it (.sha1 and
+            // friends, shipped for the bundled Maven trees) now
+            // names the wrong bytes and the resolver rejects a
+            // good jar. Rewrite the sidecars that exist to match
+            // what landed on disk. Done here, after every entry,
+            // because a sidecar may extract after its jar.
+            for (String name : repacked) {
+                fixChecksumSidecars(new File(dest, name));
             }
             // Directory modes go on last: a read-only directory
             // applied early would refuse its own children.
@@ -579,6 +592,53 @@ final class BundleExtract {
             }
         }
         return out.length();
+    }
+
+    // Rewrites the checksum sidecars next to a repacked jar so
+    // they match its new bytes. Only sidecars that already exist
+    // are touched, and a failure here is not fatal: the resolver
+    // repairs the same sidecars when it meets them.
+    private static void fixChecksumSidecars(File jar) {
+        String[][] algos = {
+            {".sha1", "SHA-1"},
+            {".md5", "MD5"},
+            {".sha256", "SHA-256"},
+            {".sha512", "SHA-512"},
+        };
+        for (String[] algo : algos) {
+            File sidecar = new File(jar.getPath() + algo[0]);
+            if (!sidecar.isFile()) {
+                continue;
+            }
+            try {
+                java.security.MessageDigest digest =
+                        java.security.MessageDigest.getInstance(algo[1]);
+                InputStream in = new BufferedInputStream(
+                        new FileInputStream(jar), BUFFER_BYTES);
+                try {
+                    byte[] buf = new byte[BUFFER_BYTES];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        digest.update(buf, 0, n);
+                    }
+                } finally {
+                    in.close();
+                }
+                StringBuilder hex = new StringBuilder();
+                for (byte b : digest.digest()) {
+                    hex.append(String.format("%02x", b));
+                }
+                OutputStream out = new FileOutputStream(sidecar);
+                try {
+                    out.write((hex + "\n").getBytes(
+                            StandardCharsets.UTF_8));
+                } finally {
+                    out.close();
+                }
+            } catch (Exception ignored) {
+                // The resolver side repairs it later.
+            }
+        }
     }
 
     /**

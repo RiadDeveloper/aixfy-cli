@@ -180,6 +180,9 @@ public class TerminalActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Screenshots always work in this app.
+        getWindow().clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE);
         themeAtCreate = AppSettings.getTheme(this);
 
         String dir = getIntent().getStringExtra(EXTRA_WORK_DIR);

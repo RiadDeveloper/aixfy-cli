@@ -84,7 +84,6 @@ final class TerminalPanel extends LinearLayout {
         outputHost.setOrientation(VERTICAL);
         addView(outputHost, new LayoutParams(
                 LayoutParams.MATCH_PARENT, 0, 1f));
-        buildExtraKeys(ctx);
     }
 
     void setResizeListener(ResizeListener listener) {
@@ -103,7 +102,11 @@ final class TerminalPanel extends LinearLayout {
         handle.setContentDescription(
                 "Drag to resize the terminal panel");
         View pill = new View(ctx);
-        pill.setBackgroundColor(DRAG_PILL);
+        android.graphics.drawable.GradientDrawable pillBg =
+                new android.graphics.drawable.GradientDrawable();
+        pillBg.setColor(DRAG_PILL);
+        pillBg.setCornerRadius(dp(3));
+        pill.setBackground(pillBg);
         handle.addView(pill, new LayoutParams(dp(48), dp(5)));
         handle.setOnTouchListener(new OnTouchListener() {
             private float startY;
@@ -182,6 +185,10 @@ final class TerminalPanel extends LinearLayout {
         }));
         addView(header, new LayoutParams(LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT));
+        View divider = new View(ctx);
+        divider.setBackgroundColor(CHIP_BG);
+        addView(divider, new LayoutParams(
+                LayoutParams.MATCH_PARENT, dp(1)));
     }
 
     private Button headerButton(Context ctx, String text,
@@ -196,111 +203,6 @@ final class TerminalPanel extends LinearLayout {
         b.setPadding(dp(8), dp(2), dp(8), dp(2));
         b.setOnClickListener(listener);
         return b;
-    }
-
-    /**
-     * The keys a phone keyboard lacks. Every press hands focus
-     * straight back to the terminal so typing continues there.
-     */
-    private void buildExtraKeys(Context ctx) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(HORIZONTAL);
-        row.setPadding(dp(6), dp(2), dp(6), dp(6));
-        row.addView(extraKey(ctx, "Ctrl+C", new Runnable() {
-            @Override
-            public void run() {
-                writeActive("\u0003");
-            }
-        }));
-        row.addView(extraKey(ctx, "Tab", new Runnable() {
-            @Override
-            public void run() {
-                writeActive("\t");
-            }
-        }));
-        row.addView(extraKey(ctx, "←", new Runnable() {
-            @Override
-            public void run() {
-                writeArrow('D');
-            }
-        }));
-        row.addView(extraKey(ctx, "↑", new Runnable() {
-            @Override
-            public void run() {
-                writeArrow('A');
-            }
-        }));
-        row.addView(extraKey(ctx, "↓", new Runnable() {
-            @Override
-            public void run() {
-                writeArrow('B');
-            }
-        }));
-        row.addView(extraKey(ctx, "→", new Runnable() {
-            @Override
-            public void run() {
-                writeArrow('C');
-            }
-        }));
-        row.addView(extraKey(ctx, "Esc", new Runnable() {
-            @Override
-            public void run() {
-                writeActive("\u001b");
-            }
-        }));
-        row.addView(extraKey(ctx, "Paste", new Runnable() {
-            @Override
-            public void run() {
-                if (active != null) {
-                    active.surface.paste();
-                }
-            }
-        }));
-        addView(row, new LayoutParams(LayoutParams.MATCH_PARENT,
-                LayoutParams.WRAP_CONTENT));
-    }
-
-    private Button extraKey(Context ctx, String label,
-                            final Runnable action) {
-        Button b = new Button(ctx);
-        b.setText(label);
-        b.setTextColor(FG);
-        b.setTextSize(11);
-        b.setTypeface(Typeface.MONOSPACE);
-        b.setBackgroundColor(CHIP_BG);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        LayoutParams lp = new LayoutParams(0, dp(30), 1f);
-        lp.setMargins(dp(2), 0, dp(2), 0);
-        b.setLayoutParams(lp);
-        b.setPadding(0, 0, 0, 0);
-        b.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (active == null) {
-                    return;
-                }
-                action.run();
-                // The button took focus; typing belongs in
-                // the terminal, so hand it straight back.
-                focusSurface(active);
-            }
-        });
-        return b;
-    }
-
-    private void writeActive(String text) {
-        if (active != null && active.shell != null) {
-            active.surface.snapToBottom();
-            active.shell.write(text);
-        }
-    }
-
-    private void writeArrow(char direction) {
-        if (active != null && active.shell != null) {
-            active.surface.snapToBottom();
-            active.shell.write(active.surface.arrowSequence(direction));
-        }
     }
 
     // ------------------------------------------------------------------
@@ -508,8 +410,11 @@ final class TerminalPanel extends LinearLayout {
         active = s;
         for (Session other : sessions) {
             other.surface.setVisibility(other == s ? VISIBLE : GONE);
-            other.chip.setBackgroundColor(
-                    other == s ? CHIP_ACTIVE_BG : CHIP_BG);
+            android.graphics.drawable.GradientDrawable chipBg =
+                    new android.graphics.drawable.GradientDrawable();
+            chipBg.setColor(other == s ? CHIP_ACTIVE_BG : CHIP_BG);
+            chipBg.setCornerRadius(dp(14));
+            other.chip.setBackground(chipBg);
         }
     }
 

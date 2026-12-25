@@ -152,6 +152,15 @@ public class EditorActivity extends Activity {
     /** Text + cursor captured before the current edit (for undo). */
     private String pendingHistoryText;
     private int pendingHistorySel;
+    /** Last undo snapshot time; typing bursts share one snapshot. */
+    private long lastHistoryAt;
+    private boolean gutterPending;
+    private final Runnable gutterRunnable = () -> {
+        gutterPending = false;
+        updateGutter();
+    };
+    private final Runnable cursorSpansRunnable =
+            () -> refreshCursorSpans();
 
     private int tabSize = AppSettings.DEFAULT_TAB_SIZE;
     private boolean checkRunning;
@@ -175,7 +184,9 @@ public class EditorActivity extends Activity {
     private TextView problemsTitle;
     /** Red icon + count in the title bar; tap re-opens the panel. */
     private View problemsBadge;
+    private android.widget.ImageView problemsBadgeIcon;
     private TextView problemsBadgeCount;
+    private View problemsEmpty;
     private View problemsCopyButton;
     private View problemsSelectAllButton;
     /** True after the user closed the panel: restoring the last
@@ -216,6 +227,9 @@ public class EditorActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Screenshots always work in this app.
+        getWindow().clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE);
         themeAtCreate = AppSettings.getTheme(this);
         setContentView(R.layout.activity_editor);
 
@@ -347,7 +361,20 @@ public class EditorActivity extends Activity {
         viewerInfo = requireView(R.id.txt_viewer_info);
 
         codeEdit.addTextChangedListener(editorWatcher);
-        codeEdit.setOnSelectionChangedListener((start, end) -> refreshCursorSpans());
+        codeEdit.setOnSelectionChangedListener((start, end) -> {
+            // Debounced: clearing and re-adding cursor spans on
+            // every keystroke stutters typing in a big file.
+            uiHandler.removeCallbacks(cursorSpansRunnable);
+            uiHandler.postDelayed(cursorSpansRunnable, 120);
+        });
+        // Width changes rewrap the text; the gutter follows.
+        codeEdit.addOnLayoutChangeListener((v, l, t, r, b,
+                ol, ot, orr, ob) -> {
+            if (r - l != orr - ol) {
+                gutterLines = -1;
+                scheduleGutter();
+            }
+        });
         codeEdit.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) ->
                 gutter.setScrollY(scrollY));
         codeEdit.setOnClickListener(v -> refreshCursorSpans());
@@ -498,7 +525,20 @@ public class EditorActivity extends Activity {
         boolean wrap = AppSettings.getWordWrap(this);
         codeEdit.setHorizontallyScrolling(!wrap);
         codeEdit.setHorizontalScrollBarEnabled(!wrap);
-        updateGutter();
+        // No autocorrect in code. No password variation either:
+        // some phones block screenshots while a password field
+        // is focused, and screenshots must always work here.
+        codeEdit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        codeEdit.setImeOptions(
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                        | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        codeEdit.setVerticalScrollBarEnabled(true);
+        codeEdit.setScrollbarFadingEnabled(true);
+        gutterLines = -1;
+        gutterText = "";
+        scheduleGutter();
     }
 
     // ------------------------------------------------------------------
@@ -1062,6 +1102,16 @@ public class EditorActivity extends Activity {
                 pendingHistoryText = null;
                 return;
             }
+            // One snapshot per typing burst, not per keystroke:
+            // copying the whole file before every character is
+            // the typing lag in a big file. Undo steps back over
+            // the burst, which is how editors normally group it.
+            long now = System.currentTimeMillis();
+            if (now - lastHistoryAt < 700) {
+                pendingHistoryText = null;
+                return;
+            }
+            lastHistoryAt = now;
             pendingHistoryText = s.toString();
             pendingHistorySel = codeEdit.getSelectionStart();
         }
@@ -1096,7 +1146,7 @@ public class EditorActivity extends Activity {
                 refreshTabs();
             }
             saveButton.setVisibility(View.VISIBLE);
-            updateGutter();
+            scheduleGutter();
             updateUndoRedoButtons();
             scheduleHighlight();
         }
@@ -1193,29 +1243,65 @@ public class EditorActivity extends Activity {
     }
 
     private int gutterLines = -1;
+    private String gutterText = "";
 
+    /** Coalesced gutter refresh, off the typing path. */
+    private void scheduleGutter() {
+        if (gutterPending) {
+            return;
+        }
+        gutterPending = true;
+        uiHandler.postDelayed(gutterRunnable, 80);
+    }
+
+    // The gutter mirrors the editor's visual lines: with word
+    // wrap on, a long line takes several rows and only the first
+    // row carries its number, the wrapped rows stay blank. That
+    // keeps numbers beside their code at any screen width.
     private void updateGutter() {
         if (gutter.getVisibility() != View.VISIBLE) {
             return;
         }
         Editable text = codeEdit.getText();
-        int lines = 1;
-        if (text != null) {
+        if (text == null) {
+            return;
+        }
+        android.text.Layout layout = codeEdit.getLayout();
+        StringBuilder numbers = new StringBuilder();
+        if (layout != null) {
+            int logical = 0;
+            for (int i = 0; i < layout.getLineCount(); i++) {
+                int start = layout.getLineStart(i);
+                boolean lineStart = start == 0
+                        || (start <= text.length()
+                                && text.charAt(start - 1) == '\n');
+                if (lineStart) {
+                    logical++;
+                    numbers.append(logical);
+                }
+                numbers.append('\n');
+            }
+            gutterLines = logical;
+        } else {
+            int lines = 1;
             for (int i = 0; i < text.length(); i++) {
                 if (text.charAt(i) == '\n') {
                     lines++;
                 }
             }
+            if (lines == gutterLines) {
+                return;
+            }
+            gutterLines = lines;
+            for (int i = 1; i <= lines; i++) {
+                numbers.append(i).append('\n');
+            }
         }
-        if (lines == gutterLines) {
-            return;
+        String built = numbers.toString();
+        if (!built.equals(gutterText)) {
+            gutterText = built;
+            gutter.setText(built);
         }
-        gutterLines = lines;
-        StringBuilder numbers = new StringBuilder(lines * 3);
-        for (int i = 1; i <= lines; i++) {
-            numbers.append(i).append('\n');
-        }
-        gutter.setText(numbers.toString());
     }
 
     private void scheduleHighlight() {
@@ -1841,7 +1927,9 @@ public class EditorActivity extends Activity {
         problemsPanel = requireView(R.id.panel_problems);
         problemsTitle = requireView(R.id.txt_problems_title);
         problemsBadge = requireView(R.id.btn_problems_badge);
+        problemsBadgeIcon = requireView(R.id.img_problems_badge);
         problemsBadgeCount = requireView(R.id.txt_problems_badge_count);
+        problemsEmpty = requireView(R.id.txt_problems_empty);
         problemsCopyButton = requireView(R.id.btn_problems_copy);
         problemsSelectAllButton = requireView(R.id.btn_problems_select_all);
         ListView list = requireView(R.id.list_problems);
@@ -1972,8 +2060,16 @@ public class EditorActivity extends Activity {
     /** Badge, header title and header buttons follow the list. */
     private void updateProblemsUi() {
         boolean has = !problems.isEmpty();
-        problemsBadge.setVisibility(has ? View.VISIBLE : View.GONE);
+        // The icon always shows; the red count joins it only
+        // when there is something to count.
+        problemsBadge.setVisibility(View.VISIBLE);
+        problemsBadgeIcon.setColorFilter(getColor(has
+                ? R.color.aixfy_error
+                : R.color.aixfy_on_surface_variant));
+        problemsBadgeCount.setVisibility(
+                has ? View.VISIBLE : View.GONE);
         problemsBadgeCount.setText(String.valueOf(problems.size()));
+        problemsEmpty.setVisibility(has ? View.GONE : View.VISIBLE);
         problemsBadge.setContentDescription(has
                 ? getString(R.string.editor_problems_title, problems.size())
                 : getString(R.string.editor_problems));
