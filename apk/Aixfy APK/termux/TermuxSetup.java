@@ -34,8 +34,21 @@ import java.util.Set;
  *
  * <p>Asset contract (worker A packs these into the APK):
  * <ul>
- *   <li>{@code termux/bootstrap-aarch64.zip} -- the bootstrap zip from
- *       {@code apk/Aixfy APK/termux/bootstrap/} in this repo.</li>
+ *   <li>{@code termux/bootstrap-aarch64.tar.xz} -- the bootstrap
+ *       (from {@code apk/Aixfy APK/termux/bootstrap/} in this
+ *       repo) as a solid XZ tar, stream-extracted at setup.
+ *       {@code termux/bootstrap-aarch64.zip} is the old form,
+ *       still accepted when the tar.xz is absent. The native
+ *       toolchain ({@code termux/native-toolchain.tar.xz} /
+ *       {@code .zip}) and the CLI bundle follow the same rule:
+ *       tar.xz first, zip fallback.</li>
+ *   <li>{@code cli/aixfy-payload.info} -- uncompressed totals
+ *       for the three tar.xz payloads plus every bundle entry's
+ *       original size, for the space checks and the delta plan
+ *       (a stream has no central directory to ask).</li>
+ *   <li>{@code cli/bundle-manifest.json} -- copy of the bundle
+ *       manifest, so a delta can plan without reading it out of
+ *       the tar stream.</li>
  *   <li>{@code termux/aapt2-libs/*} -- aapt2's shared-library closure
  *       (one file per SONAME, from {@code apk/Aixfy APK/aapt2-libs/}
  *       in this repo), copied by {@link #installAapt2Libs} into
@@ -60,11 +73,15 @@ import java.util.Set;
  *       never depends on the apt-installed aapt2, and
  *       {@code AIXFY_AAPT2_LIBS} at its closure dir so the
  *       loader finds the closure (see {@link #installAapt2Libs}).</li>
- *   <li>{@code cli/aixfy-android-bundle.zip} -- the CLI bundle
- *       (tool tree, bundled JDK, {@code aixfy} binary), packed by
- *       {@code aixfy package-apk} and extracted by
- *       {@link #installCliBundle} into the files directory
- *       ({@code AIXFY_HOME}) so the CLI finds its tools and JDK.</li>
+ *   <li>{@code cli/aixfy-android-bundle.tar.xz} (or the old
+ *       {@code .zip}) -- the CLI bundle (tool tree, bundled JDK,
+ *       {@code aixfy} binary), packed by {@code aixfy
+ *       package-apk} and extracted by {@link #installCliBundle}
+ *       into the files directory ({@code AIXFY_HOME}) so the
+ *       CLI finds its tools and JDK. Big jars inside the tar
+ *       ride as stored-entry zips (pax {@code aixfy.repack=zip})
+ *       so the solid XZ sees through them; setup writes them
+ *       back out deflated.</li>
  *   <li>{@code cli/aixfy-content.identity} -- one
  *       {@code key=sha256hex} line per extracted payload (bundle,
  *       template, bootstrap, aapt2libs), stamped by
@@ -109,10 +126,30 @@ public final class TermuxSetup {
     public static final String PROXY_URL_PREF_KEY = "proxy_url";
 
     private static final String BOOTSTRAP_ASSET = "termux/bootstrap-aarch64.zip";
+    /** Solid XZ form of the bootstrap; preferred over the zip. */
+    private static final String BOOTSTRAP_TAR_XZ_ASSET =
+            "termux/bootstrap-aarch64.tar.xz";
     private static final String PROXY_URL_FILE = "termux-proxy.url";
     private static final String TEMPLATE_ASSET_PREFIX = "apk-template";
     private static final String TEMPLATE_VERSION_FILE = ".template-version";
     private static final String BUNDLE_ASSET = "cli/aixfy-android-bundle.zip";
+    /** Solid XZ form of the CLI bundle; preferred over the zip. */
+    private static final String BUNDLE_TAR_XZ_ASSET =
+            "cli/aixfy-android-bundle.tar.xz";
+    /**
+     * Payload totals and bundle entry sizes for the tar.xz
+     * payloads (see BundleExtract.parsePayloadInfo): a stream
+     * has no central directory to ask for them.
+     */
+    private static final String PAYLOAD_INFO_ASSET = "cli/aixfy-payload.info";
+    /**
+     * Copy of the bundle manifest, as its own asset, so a delta
+     * can plan without reading it out of the tar stream (where
+     * it may sit anywhere). Absent on zip-packed APKs, which
+     * read it from the staged zip instead.
+     */
+    private static final String BUNDLE_MANIFEST_ASSET =
+            "cli/bundle-manifest.json";
     /** Content identity stamped by package-apk (see BundleIdentity). */
     private static final String IDENTITY_ASSET = "cli/aixfy-content.identity";
     /** Asset subtree holding aapt2's shared-library closure. */
@@ -125,9 +162,12 @@ public final class TermuxSetup {
     /** Where the terminal closure lives on-device, under the prefix. */
     private static final String TERMINAL_LIBS_DIR_NAME = "terminal";
     private static final String TERMINAL_LIBS_VERSION_FILE = ".terminal-libs-version";
-    /** Asset holding the on-device C/C++ toolchain zip. */
+    /** Zip fallback asset for the on-device C/C++ toolchain. */
     private static final String NATIVE_TOOLCHAIN_ASSET =
             "termux/native-toolchain.zip";
+    /** Solid XZ form of the toolchain; preferred over the zip. */
+    private static final String NATIVE_TOOLCHAIN_TAR_XZ_ASSET =
+            "termux/native-toolchain.tar.xz";
     /** Where the toolchain tree lives on-device, under the prefix. */
     private static final String NATIVE_TOOLCHAIN_DIR_NAME = "native-toolchain";
     private static final String NATIVE_TOOLCHAIN_VERSION_FILE =
@@ -146,7 +186,7 @@ public final class TermuxSetup {
     private static final String BUSYBOX_LIB_NAME = "libaixfy_busybox.so";
     private static final String PTY_LIB_NAME = "libaixfy_pty.so";
     private static final String BUNDLE_VERSION_FILE = ".bundle-version";
-    /** Per-file SHA-256 manifest inside the bundle zip (delta updates). */
+    /** Per-file SHA-256 manifest inside the bundle (delta updates). */
     private static final String BUNDLE_MANIFEST_FILE =
             "aixfy-android-bundle.manifest.json";
     /**
@@ -547,8 +587,9 @@ public final class TermuxSetup {
 
     /**
      * Extracts the CLI bundle from the APK assets
-     * ({@code cli/aixfy-android-bundle.zip}, packed by {@code aixfy
-     * package-apk}) into the app's files directory -- which is also
+     * ({@code cli/aixfy-android-bundle.tar.xz}, or the old
+     * {@code .zip}; packed by {@code aixfy package-apk}) into
+     * the app's files directory -- which is also
      * {@code AIXFY_HOME} (see {@link #env}) -- so the CLI finds its
      * tool tree and its bundled JDK there: {@code ResolveLibPath("jdk")}
      * resolves to {@code <filesDir>/jdk} and {@code BundledJDKHome()}
@@ -582,12 +623,14 @@ public final class TermuxSetup {
      * <p>A failed extraction used to leave the phone worse than
      * before: the old tree was deleted first, so a disk-full or
      * interrupted run destroyed a working JDK and left nothing.
-     * The zip is therefore staged first and the free space is
-     * checked BEFORE anything is deleted: the staged zip's own
-     * size up front, then exactly what will land (delta bytes,
-     * or the extracted tree minus the refundable old tree) --
-     * a doomed extraction fails with the old tree still intact
-     * and a message naming the megabytes needed.
+     * The free space is therefore checked BEFORE anything is
+     * deleted, against exactly what will land (delta bytes, or
+     * the extracted tree minus the refundable old tree) -- a
+     * doomed extraction fails with the old tree still intact
+     * and a message naming the megabytes needed. The tar.xz
+     * form streams straight from the asset, so no staged zip
+     * needs room of its own; the zip fallback stages first and
+     * demands the staged zip's size up front.
      */
     public static void installCliBundle(Context ctx, ProgressListener listener)
             throws IOException {
@@ -608,60 +651,87 @@ public final class TermuxSetup {
         if (listener != null) {
             emitProgress(listener, "Extracting CLI bundle...");
         }
-        // The asset stream can only be read once, but the Unix modes
-        // live in the zip central directory, which is read separately
-        // from the entries -- so stage the zip as a file first (same
-        // pattern as the bootstrap path in setupIfNeeded). Staging
-        // happens BEFORE the old tree is touched, so a failure here
-        // (or in the space check below) leaves a working tree alone.
-        // The pre-copy gate demands the staged zip's own size plus
-        // margin -- not the whole APK: on a delta update the staged
-        // zip is nearly all the space setup needs, and demanding
-        // apkBytes refused updates that would have fitted.
-        long stagingBytes = assetSize(ctx, BUNDLE_ASSET);
-        if (stagingBytes <= 0) {
-            try {
-                String apkPath = ctx.getApplicationInfo().sourceDir;
-                if (apkPath != null) {
-                    stagingBytes = new File(apkPath).length();
+        // The tar.xz form streams straight from the asset: no
+        // staged file, and the payload info carries the totals
+        // and entry sizes a stream cannot be asked for. Without
+        // that info there is no honest space check before the
+        // old tree is touched, so a tar.xz packed without it
+        // fails here, with the old tree still intact.
+        boolean tarXz = assetExists(ctx, BUNDLE_TAR_XZ_ASSET);
+        BundleExtract.PayloadInfo info = tarXz ? payloadInfo(ctx) : null;
+        if (tarXz && (info == null || info.bundleTotal <= 0)) {
+            throw new IOException("CLI bundle payload info is missing "
+                    + "from the APK (" + PAYLOAD_INFO_ASSET
+                    + ") — reinstall the app.");
+        }
+        File bundleZip = null;
+        if (!tarXz) {
+            // Zip fallback: the asset stream can only be read
+            // once, but the Unix modes live in the zip central
+            // directory, which is read separately from the
+            // entries -- so stage the zip as a file first (same
+            // pattern as the bootstrap path in setupIfNeeded).
+            // Staging happens BEFORE the old tree is touched, so
+            // a failure here (or in the space check below) leaves
+            // a working tree alone. The pre-copy gate demands the
+            // staged zip's own size plus margin -- not the whole
+            // APK: on a delta update the staged zip is nearly all
+            // the space setup needs, and demanding apkBytes
+            // refused updates that would have fitted.
+            long stagingBytes = assetSize(ctx, BUNDLE_ASSET);
+            if (stagingBytes <= 0) {
+                try {
+                    String apkPath = ctx.getApplicationInfo().sourceDir;
+                    if (apkPath != null) {
+                        stagingBytes = new File(apkPath).length();
+                    }
+                } catch (RuntimeException ignored) {
+                    // Unknown size: the precise check after staging applies.
                 }
-            } catch (RuntimeException ignored) {
-                // Unknown size: the precise check after staging applies.
             }
+            if (stagingBytes > 0 && filesDir.getUsableSpace()
+                    < stagingBytes + SETUP_FREE_SPACE_MARGIN_BYTES) {
+                throw new IOException("Not enough free storage to extract "
+                        + "the CLI bundle: need about " + mb(stagingBytes
+                        + SETUP_FREE_SPACE_MARGIN_BYTES)
+                        + " MB free, have about "
+                        + mb(filesDir.getUsableSpace())
+                        + " MB. Free some storage and reopen the app to retry.");
+            }
+            bundleZip = new File(filesDir, "aixfy-android-bundle.zip");
+            copyAsset(ctx, BUNDLE_ASSET, bundleZip, listener,
+                    "Preparing CLI bundle");
         }
-        if (stagingBytes > 0 && filesDir.getUsableSpace()
-                < stagingBytes + SETUP_FREE_SPACE_MARGIN_BYTES) {
-            throw new IOException("Not enough free storage to extract "
-                    + "the CLI bundle: need about " + mb(stagingBytes
-                    + SETUP_FREE_SPACE_MARGIN_BYTES)
-                    + " MB free, have about " + mb(filesDir.getUsableSpace())
-                    + " MB. Free some storage and reopen the app to retry.");
-        }
-        File bundleZip = new File(filesDir, "aixfy-android-bundle.zip");
-        copyAsset(ctx, BUNDLE_ASSET, bundleZip, listener, "Preparing CLI bundle");
         try {
-            // Delta or full? When a complete tree and both manifests
-            // (installed + the new bundle's, read from the staged
-            // zip) are readable, only new/changed files extract and
-            // removed files delete -- the JDK/Gradle/compiler jars
-            // that dominate the bundle usually do not change between
-            // releases, so an update writes a fraction of the tree
-            // instead of all ~573 MB. Anything unreadable (first
-            // install, missing files, corrupt manifest) falls back
-            // to the full extraction below.
+            // Delta or full? When a complete tree and both
+            // manifests (installed + the new bundle's: its own
+            // asset on the tar.xz path, read from the staged zip
+            // on the fallback) and the entry sizes are readable,
+            // only new/changed files extract and removed files
+            // delete -- the JDK/Gradle/compiler jars that
+            // dominate the bundle usually do not change between
+            // releases, so an update writes a fraction of the
+            // tree instead of all of it. Anything unreadable
+            // (first install, missing files, corrupt manifest)
+            // falls back to the full extraction below.
             Map<String, String> installedManifest = null;
             Map<String, String> nextManifest = null;
+            Map<String, Long> entrySizes = tarXz
+                    ? info.bundleEntrySizes
+                    : BundleExtract.entrySizes(bundleZip);
             if (complete) {
                 File installedFile = new File(filesDir, BUNDLE_MANIFEST_FILE);
                 if (installedFile.isFile()) {
                     installedManifest = BundleExtract.parseManifestFiles(
                             readWholeFile(installedFile));
                 }
-                nextManifest = BundleExtract.parseManifestFiles(
-                        BundleExtract.readEntryText(bundleZip,
+                nextManifest = BundleExtract.parseManifestFiles(tarXz
+                        ? readAssetText(ctx, BUNDLE_MANIFEST_ASSET)
+                        : BundleExtract.readEntryText(bundleZip,
                                 BUNDLE_MANIFEST_FILE));
                 if (installedManifest == null || installedManifest.isEmpty()
-                        || nextManifest == null || nextManifest.isEmpty()) {
+                        || nextManifest == null || nextManifest.isEmpty()
+                        || entrySizes.isEmpty()) {
                     installedManifest = null;
                     nextManifest = null;
                 }
@@ -672,18 +742,22 @@ public final class TermuxSetup {
             long have = filesDir.getUsableSpace();
             if (delta) {
                 plan = BundleExtract.planDelta(installedManifest,
-                        nextManifest, BundleExtract.entrySizes(bundleZip),
-                        filesDir, PROTECTED_TOP_ENTRIES);
-                // Only the changed bytes land; the staged zip is
-                // already written (counted in usable space) and the
-                // unchanged tree stays, so neither is demanded again.
+                        nextManifest, entrySizes, filesDir,
+                        PROTECTED_TOP_ENTRIES,
+                        tarXz ? info.bundleRepackEntries : null);
+                // Only the changed bytes land and the unchanged
+                // tree stays, so neither is demanded again. (On
+                // the zip path the staged zip is already written
+                // and counted in usable space; the tar.xz path
+                // stages nothing at all.)
                 need = plan.extractBytes + SETUP_FREE_SPACE_MARGIN_BYTES;
             } else {
-                long extractedBytes = zipUncompressedBytes(bundleZip);
+                long extractedBytes = tarXz ? info.bundleTotal
+                        : zipUncompressedBytes(bundleZip);
                 // The old tree is deleted below, freeing its size;
                 // count it as space we will have, not space we need.
-                // The staged zip is already on disk, so it is not
-                // demanded a second time either.
+                // The staged zip, when there is one, is already on
+                // disk, so it is not demanded a second time either.
                 long refundable = sizeOfEntries(filesDir, BUNDLE_TOOL_ENTRIES);
                 need = extractedBytes + SETUP_FREE_SPACE_MARGIN_BYTES;
                 have += refundable;
@@ -718,10 +792,21 @@ public final class TermuxSetup {
                         + plan.extract.size() + " files changed, "
                         + plan.unchanged + " unchanged ("
                         + mb(plan.extractBytes) + " MB to write)...");
-                BundleExtract.applyDelta(bundleZip, filesDir,
-                        installedManifest, nextManifest,
-                        PROTECTED_TOP_ENTRIES,
-                        "Updating CLI bundle", progressAdapter(listener));
+                if (tarXz) {
+                    BundleExtract.applyDeltaTarXz(
+                            ctx.getAssets().open(BUNDLE_TAR_XZ_ASSET),
+                            filesDir, installedManifest, nextManifest,
+                            entrySizes, PROTECTED_TOP_ENTRIES,
+                            info.bundleRepackEntries,
+                            "Updating CLI bundle",
+                            progressAdapter(listener),
+                            plan.extractBytes, symlinkCreator());
+                } else {
+                    BundleExtract.applyDelta(bundleZip, filesDir,
+                            installedManifest, nextManifest,
+                            PROTECTED_TOP_ENTRIES,
+                            "Updating CLI bundle", progressAdapter(listener));
+                }
             } else {
                 // Re-extracting over an old tree would leave stale
                 // files behind (entries removed from a newer
@@ -732,16 +817,30 @@ public final class TermuxSetup {
                 for (String entry : BUNDLE_TOOL_ENTRIES) {
                     deleteRecursively(new File(filesDir, entry));
                 }
-                BundleExtract.extractZip(bundleZip, filesDir, null,
-                        BundleExtract.manifestLastEntries(),
-                        "Extracting CLI bundle", progressAdapter(listener));
+                if (tarXz) {
+                    BundleExtract.extractTarXz(
+                            ctx.getAssets().open(BUNDLE_TAR_XZ_ASSET),
+                            filesDir, null,
+                            BundleExtract.manifestLastEntries(),
+                            "Extracting CLI bundle",
+                            progressAdapter(listener), info.bundleTotal,
+                            symlinkCreator());
+                } else {
+                    BundleExtract.extractZip(bundleZip, filesDir, null,
+                            BundleExtract.manifestLastEntries(),
+                            "Extracting CLI bundle",
+                            progressAdapter(listener));
+                }
             }
         } finally {
-            bundleZip.delete();
+            if (bundleZip != null) {
+                bundleZip.delete();
+            }
         }
         // The extraction returned without an exception, but that only
-        // proves the zip was readable -- prove the files landed before
-        // the marker claims success, or the next launch trusts a lie.
+        // proves the archive was readable -- prove the files landed
+        // before the marker claims success, or the next launch
+        // trusts a lie.
         if (!isBundleComplete(filesDir)) {
             throw new IOException("CLI bundle extraction finished but files "
                     + "are missing (jdk/ not found) — the bundle is "
@@ -813,6 +912,98 @@ public final class TermuxSetup {
             }
         } catch (IOException | RuntimeException ignored) {
             return -1;
+        }
+    }
+
+    /**
+     * True when the APK carries this asset. Asked through the
+     * parent directory's listing, so checking for a several-
+     * hundred-MB payload asset opens nothing.
+     */
+    private static boolean assetExists(Context ctx, String asset) {
+        int slash = asset.lastIndexOf('/');
+        String parent = slash >= 0 ? asset.substring(0, slash) : "";
+        String name = slash >= 0 ? asset.substring(slash + 1) : asset;
+        try {
+            String[] children = ctx.getAssets().list(parent);
+            if (children != null) {
+                for (String child : children) {
+                    if (child.equals(name)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            // No such asset directory: the asset is absent.
+        }
+        return false;
+    }
+
+    /** Whole asset as UTF-8 text, or null when absent/unreadable. */
+    private static String readAssetText(Context ctx, String asset) {
+        InputStream in = null;
+        try {
+            in = ctx.getAssets().open(asset);
+            java.io.ByteArrayOutputStream out =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[BundleExtract.BUFFER_BYTES];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            return null;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    /** Cached payload info parse; the asset cannot change per process. */
+    private static volatile BundleExtract.PayloadInfo cachedPayloadInfo;
+    private static volatile boolean payloadInfoRead;
+
+    /**
+     * This APK's payload info ({@code cli/aixfy-payload.info}),
+     * parsed once per process, or null when the asset is absent
+     * or malformed (a zip-packed APK has none).
+     */
+    private static BundleExtract.PayloadInfo payloadInfo(Context ctx) {
+        if (!payloadInfoRead) {
+            cachedPayloadInfo = BundleExtract.parsePayloadInfo(
+                    readAssetText(ctx, PAYLOAD_INFO_ASSET));
+            payloadInfoRead = true;
+        }
+        return cachedPayloadInfo;
+    }
+
+    /**
+     * Free-space gate for a staging extraction that coexists
+     * with the tree it will replace (bootstrap, native
+     * toolchain): the staging tree needs its full uncompressed
+     * size plus margin free before anything is touched, so a
+     * doomed extraction fails with the old tree intact and a
+     * message naming the megabytes needed. An unknown total
+     * (no payload info) skips the gate -- extraction into
+     * staging still cannot hurt the old tree.
+     */
+    private static void checkStagingSpace(File filesDir, long totalBytes,
+                                          String what) throws IOException {
+        if (totalBytes <= 0) {
+            return;
+        }
+        long need = totalBytes + SETUP_FREE_SPACE_MARGIN_BYTES;
+        long have = filesDir.getUsableSpace();
+        if (have < need) {
+            throw new IOException("Not enough free storage to extract "
+                    + "the " + what + ": need about " + mb(need)
+                    + " MB free, have about " + mb(have)
+                    + " MB. Free some storage and reopen the app to retry.");
         }
     }
 
@@ -1093,7 +1284,7 @@ public final class TermuxSetup {
      * not be again.
      *
      * <p>Install steps, in readiness order (setupStages): the CLI
-     * bundle first, then the bootstrap zip extracted to a staging
+     * bundle first, then the bootstrap extracted to a staging
      * directory next to the prefix (modes restored, SYMLINKS.txt
      * applied, staging moved into place, old prefix moved aside
      * first and deleted after the move succeeds), then the
@@ -1189,15 +1380,32 @@ public final class TermuxSetup {
             if (listener != null) {
                 emitProgress(listener, "Extracting Termux bootstrap " + BOOTSTRAP_VERSION + "...");
             }
-            // The asset stream can only be read once, but the Unix modes live
-            // in the zip central directory, which is read separately from the
-            // entries — so stage the zip as a file first.
-            File bootstrapZip = new File(filesDir, "bootstrap-aarch64.zip");
-            copyAsset(ctx, BOOTSTRAP_ASSET, bootstrapZip, listener,
-                    "Preparing Termux bootstrap");
-            BundleExtract.extractZip(bootstrapZip, staging, null, null,
-                    "Extracting Termux bootstrap", progressAdapter(listener));
-            bootstrapZip.delete();
+            if (assetExists(ctx, BOOTSTRAP_TAR_XZ_ASSET)) {
+                // Stream straight from the asset into staging;
+                // the old prefix stays in place until the swap,
+                // so the staging tree needs its full size free.
+                BundleExtract.PayloadInfo info = payloadInfo(ctx);
+                long total = info != null ? info.bootstrapTotal : 0;
+                checkStagingSpace(filesDir, total, "Termux bootstrap");
+                BundleExtract.extractTarXz(
+                        ctx.getAssets().open(BOOTSTRAP_TAR_XZ_ASSET),
+                        staging, null, null,
+                        "Extracting Termux bootstrap",
+                        progressAdapter(listener), total,
+                        symlinkCreator());
+            } else {
+                // Zip fallback: the asset stream can only be read
+                // once, but the Unix modes live in the zip central
+                // directory, which is read separately from the
+                // entries — so stage the zip as a file first.
+                File bootstrapZip = new File(filesDir, "bootstrap-aarch64.zip");
+                copyAsset(ctx, BOOTSTRAP_ASSET, bootstrapZip, listener,
+                        "Preparing Termux bootstrap");
+                BundleExtract.extractZip(bootstrapZip, staging, null, null,
+                        "Extracting Termux bootstrap",
+                        progressAdapter(listener));
+                bootstrapZip.delete();
+            }
             applySymlinks(staging, listener);
 
             // NOTE: the bootstrap's own etc/termux/bootstrap/
@@ -1421,15 +1629,16 @@ public final class TermuxSetup {
     }
 
     /**
-     * Extracts the on-device C/C++ toolchain zip
-     * ({@code termux/native-toolchain.zip}: the clang/lld
-     * shared-library closure, resource headers and trimmed
-     * sysroot) into {@link #nativeToolchainDir}, so the
-     * native-library clang/lld can load and compile. Identity-
-     * gated like the aapt2 closure; extraction lands in a
-     * staging sibling and swaps in by rename, so a half-extracted
-     * tree is never marked current. A missing asset fails
-     * loudly -- the APK was packed without the toolchain.
+     * Extracts the on-device C/C++ toolchain
+     * ({@code termux/native-toolchain.tar.xz}, or the old
+     * {@code .zip}: the clang/lld shared-library closure,
+     * resource headers and trimmed sysroot) into
+     * {@link #nativeToolchainDir}, so the native-library
+     * clang/lld can load and compile. Identity-gated like the
+     * aapt2 closure; extraction lands in a staging sibling and
+     * swaps in by rename, so a half-extracted tree is never
+     * marked current. A missing asset fails loudly -- the APK
+     * was packed without the toolchain.
      */
     public static void installNativeToolchain(Context ctx,
             ProgressListener listener) throws IOException {
@@ -1452,12 +1661,26 @@ public final class TermuxSetup {
                 NATIVE_TOOLCHAIN_DIR_NAME + "-old");
         deleteRecursively(staging);
         deleteRecursively(old);
-        File zip = new File(ctx.getFilesDir(), "native-toolchain.zip");
-        copyAsset(ctx, NATIVE_TOOLCHAIN_ASSET, zip, listener,
-                "Preparing C/C++ compiler");
-        BundleExtract.extractZip(zip, staging, null, null,
-                "Extracting C/C++ compiler", progressAdapter(listener));
-        zip.delete();
+        if (assetExists(ctx, NATIVE_TOOLCHAIN_TAR_XZ_ASSET)) {
+            // Stream straight from the asset into staging; the
+            // old tree stays in place until the swap, so the
+            // staging tree needs its full size free.
+            BundleExtract.PayloadInfo info = payloadInfo(ctx);
+            long total = info != null ? info.nativeTotal : 0;
+            checkStagingSpace(ctx.getFilesDir(), total, "C/C++ compiler");
+            BundleExtract.extractTarXz(
+                    ctx.getAssets().open(NATIVE_TOOLCHAIN_TAR_XZ_ASSET),
+                    staging, null, null,
+                    "Extracting C/C++ compiler",
+                    progressAdapter(listener), total, symlinkCreator());
+        } else {
+            File zip = new File(ctx.getFilesDir(), "native-toolchain.zip");
+            copyAsset(ctx, NATIVE_TOOLCHAIN_ASSET, zip, listener,
+                    "Preparing C/C++ compiler");
+            BundleExtract.extractZip(zip, staging, null, null,
+                    "Extracting C/C++ compiler", progressAdapter(listener));
+            zip.delete();
+        }
         if (expected != null) {
             writeMarker(new File(staging, NATIVE_TOOLCHAIN_VERSION_FILE),
                     expected);
@@ -1636,7 +1859,13 @@ public final class TermuxSetup {
      */
     private static void applySymlinks(File prefix, ProgressListener listener)
             throws IOException {
-        BundleExtract.applySymlinks(prefix, new BundleExtract.LinkCreator() {
+        BundleExtract.applySymlinks(prefix, symlinkCreator(),
+                progressAdapter(listener));
+    }
+
+    /** The Android symlink spelling, shared by every extractor. */
+    private static BundleExtract.LinkCreator symlinkCreator() {
+        return new BundleExtract.LinkCreator() {
             @Override
             public boolean create(String target, File link)
                     throws IOException {
@@ -1655,7 +1884,7 @@ public final class TermuxSetup {
                     return createLinkWithLn(target, link);
                 }
             }
-        }, progressAdapter(listener));
+        };
     }
 
     /** Fallback symlink creation via /system/bin/ln -sfn. */

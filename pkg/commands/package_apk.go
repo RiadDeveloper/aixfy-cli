@@ -362,8 +362,11 @@ type packageApkTemplate struct {
 	// (closure + resource + trimmed sysroot); the clang/lld/
 	// strip binaries ship as native libraries instead.
 	nativeToolchainZip string
-	versionCode        int
-	versionName        string
+	// xzJar is the XZ decoder the shell uses to open the
+	// compressed setup payloads (shell/libs/xz.jar).
+	xzJar       string
+	versionCode int
+	versionName string
 }
 
 // resolvePackageApkTemplate resolves the template dir (--template
@@ -454,6 +457,10 @@ func resolvePackageApkTemplate(fs *services.FileService, templateFlag string, ve
 	t.nativeToolchainZip = filepath.Join(dir, "native-toolchain", "toolchain.zip")
 	if fi, err := os.Stat(t.nativeToolchainZip); err != nil || fi.IsDir() {
 		return nil, fmt.Errorf("cannot find the native toolchain %s — fetch it with scripts/fetch-native-toolchain.sh (see apk/Aixfy APK/native-toolchain/README.md)", t.nativeToolchainZip)
+	}
+	t.xzJar = filepath.Join(dir, "shell", "libs", "xz.jar")
+	if fi, err := os.Stat(t.xzJar); err != nil || fi.IsDir() {
+		return nil, fmt.Errorf("cannot find the XZ decoder %s — the shell needs it to open the compressed setup payloads", t.xzJar)
 	}
 	versionPath := filepath.Join(dir, "packaging", "version.txt")
 	versionData, err := os.ReadFile(versionPath)
@@ -1721,13 +1728,41 @@ func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string,
 		}
 	}
 	for _, asset := range assets {
-		var err error
-		if asset.data != nil {
-			err = writeStoredBytes("assets/"+asset.name, asset.data)
-		} else {
-			err = writeStored("assets/"+asset.name, asset.path)
+		// Payload archives are already compressed and stay
+		// stored; everything else (template sources, library
+		// closures) deflates — AssetManager reads either form,
+		// and the closures alone save several MB.
+		if strings.HasSuffix(asset.name, ".tar.xz") ||
+			strings.HasSuffix(asset.name, ".zip") {
+			var err error
+			if asset.data != nil {
+				err = writeStoredBytes("assets/"+asset.name, asset.data)
+			} else {
+				err = writeStored("assets/"+asset.name, asset.path)
+			}
+			if err != nil {
+				return fail(fmt.Errorf("cannot add asset %s: %v", asset.name, err))
+			}
+			continue
 		}
+		data := asset.data
+		if data == nil {
+			var err error
+			data, err = os.ReadFile(asset.path)
+			if err != nil {
+				return fail(fmt.Errorf("cannot add asset %s: %v", asset.name, err))
+			}
+		}
+		hdr := &zip.FileHeader{
+			Name:     "assets/" + asset.name,
+			Method:   zip.Deflate,
+			Modified: fixedTime,
+		}
+		w, err := zw.CreateHeader(hdr)
 		if err != nil {
+			return fail(err)
+		}
+		if _, err := w.Write(data); err != nil {
 			return fail(fmt.Errorf("cannot add asset %s: %v", asset.name, err))
 		}
 	}
@@ -1959,7 +1994,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	}
 
 	steps.step("Compiling the shell Java")
-	javacArgs := []string{"-encoding", "UTF-8", "-cp", tools.androidJar, "-d", classesDir}
+	javacArgs := []string{"-encoding", "UTF-8", "-cp", tools.androidJar + string(os.PathListSeparator) + template.xzJar, "-d", classesDir}
 	javacArgs = append(javacArgs, template.javaFiles...)
 	javacArgs = append(javacArgs, rJava...)
 	if err := runTool(tools.javac, apkJavacArgs(runtime.GOOS, javacArgs), javaEnv); err != nil {
@@ -1996,6 +2031,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		"--min-api", strconv.Itoa(template.manifest.minSdk),
 	)
 	d8Args = append(d8Args, classFiles...)
+	d8Args = append(d8Args, template.xzJar)
 	steps.step("Dexing with D8")
 	if err := runTool(tools.java, d8Args, javaEnv); err != nil {
 		return "", fmt.Errorf("D8 failed while dexing the shell app: %v", err)
@@ -2011,15 +2047,42 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	}
 
-	// 5. Assemble, zipalign (pure Go), sign.
+	// 5. Assemble, zipalign (pure Go), sign. The three big
+	// payloads ship as solid XZ tar when xz is available
+	// (package_apk_payload.go), plain zip otherwise.
 	unsignedApk := filepath.Join(workDir, "unsigned.apk")
-	assets := []packageApkAsset{
-		{name: "cli/" + packageApkBundleName, path: bundlePath},
-		{name: "termux/bootstrap-aarch64.zip", path: template.bootstrapZip},
+	steps.step("Compressing setup payloads")
+	bundlePayload, err := convertPackageApkPayload(bundlePath,
+		"cli/aixfy-android-bundle.tar.xz", "cli/"+packageApkBundleName, workDir)
+	if err != nil {
+		return "", err
+	}
+	bootstrapPayload, err := convertPackageApkPayload(template.bootstrapZip,
+		"termux/bootstrap-aarch64.tar.xz", "termux/bootstrap-aarch64.zip", workDir)
+	if err != nil {
+		return "", err
+	}
+	nativePayload, err := convertPackageApkPayload(template.nativeToolchainZip,
+		"termux/native-toolchain.tar.xz", "termux/native-toolchain.zip", workDir)
+	if err != nil {
+		return "", err
+	}
+	if !bundlePayload.xz {
+		fmt.Println("Note: xz not found, payloads ship as plain zip (bigger APK).")
+	}
+	assets := []packageApkAsset{bundlePayload.asset, bootstrapPayload.asset, nativePayload.asset}
+	assets = append(assets, packageApkAsset{
+		name: packageApkPayloadInfoAsset,
+		data: packageApkPayloadInfo(bundlePayload, bootstrapPayload, nativePayload),
+	})
+	if bundlePayload.manifest != nil {
+		assets = append(assets, packageApkAsset{
+			name: packageApkBundleManifestAsset,
+			data: bundlePayload.manifest,
+		})
 	}
 	assets = append(assets, aapt2LibAssets...)
 	assets = append(assets, terminalLibAssets...)
-	assets = append(assets, packageApkAsset{name: "termux/native-toolchain.zip", path: template.nativeToolchainZip})
 	if gradleJar != "" {
 		assets = append(assets, packageApkAsset{name: "tools/" + packageApkGradleJar, path: gradleJar})
 	}

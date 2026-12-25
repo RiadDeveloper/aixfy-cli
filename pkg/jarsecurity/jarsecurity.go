@@ -386,6 +386,16 @@ func VerifyJar(installRoot, jarPath string) error {
 	if err != nil {
 		return fmt.Errorf("jar security: cannot hash %s: %w", jarPath, err)
 	}
+	if !strings.EqualFold(got, strings.TrimSpace(want)) {
+		// The bundle manifests hash jar contents, not the
+		// container bytes (see canonical.go): a jar the phone
+		// setup rebuilt from the compressed payload has
+		// different bytes but the same entries.
+		if canonical, cerr := CanonicalFileHash(abs); cerr == nil &&
+			strings.EqualFold(canonical, strings.TrimSpace(want)) {
+			got = canonical
+		}
+	}
 	var verdict verifyVerdict
 	switch {
 	case !strings.EqualFold(got, strings.TrimSpace(want)):

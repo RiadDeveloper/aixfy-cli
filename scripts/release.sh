@@ -467,8 +467,8 @@ if $ANDROID_BUNDLE; then
     exit 1
   fi
   mkdir -p "$BUNDLE_STAGE/dependencies" "$BUNDLE_STAGE/cache"
-  cp "$OUT_DIR/$TOOLS_MANIFEST" "$BUNDLE_STAGE/.aixfy-tools-manifest.json"
-  cp "$OUT_DIR/$TOOLS_MANIFEST.sig" "$BUNDLE_STAGE/.aixfy-tools-manifest.json.sig"
+  # The bundle tools manifest is written after the prune below,
+  # with canonical hashes (see there).
   # Bundle-only prune (2026-12-07, APK slimming): files the
   # on-device CLI never reads, removed from the stage BEFORE the
   # bundle manifest is written below — the manifest is generated
@@ -534,31 +534,25 @@ if $ANDROID_BUNDLE; then
     printf '%s\n' "$broken" >&2
     exit 1
   fi
-  # Bundle manifest: every file in the stage, sorted, same shape
-  # as the tools manifest (the writer above, reused by hand).
-  # It cannot list itself or its own .sig: neither exists yet
-  # when it is written (the .sig is created by the signing step
-  # below, and the manifest is copied into the stage after that).
-  # The zip therefore holds exactly the manifest's files plus
-  # those two — the smoke test asserts exactly that, so a missing
-  # or extra file in the bundle cannot slip through.
-  {
-    printf '{\n  "version": "%s",\n  "key_id": "%s",\n  "files": {\n' "$VERSION" "$(jarsec_kid)"
-    first=1
-    # find -L: the Termux JDK's legal/ LICENSE files are symlinks
-    # to ../java.base/* — plain -type f skips them, but zip
-    # dereferences them into real files, so the manifest would
-    # otherwise cover fewer files than the zip contains.
-    (cd "$BUNDLE_STAGE" && find -L . -type f | sort) | while IFS= read -r f; do
-      rel="${f#./}"
-      sum=$(sha256_file "$BUNDLE_STAGE/$rel")
-      if [ "$first" -eq 1 ]; then first=0; else printf ',\n'; fi
-      esc="${rel//\\/\\\\}"
-      esc="${esc//\"/\\\"}"
-      printf '    "%s": "%s"' "$esc" "$sum"
-    done
-    printf '\n  }\n}\n'
-  } > "$OUT_DIR/$BUNDLE_MANIFEST"
+  # Bundle manifests carry canonical hashes (jar contents, not
+  # container bytes — scripts/canonical_hash.py): package-apk
+  # ships big jars opened up inside a solid XZ stream and the
+  # phone setup repacks them, so their bytes differ from the
+  # stage while every class inside is identical. The desktop
+  # tools manifest keeps plain file hashes so older binaries
+  # can still upgrade; the bundle copy is its own signed
+  # manifest over the five managed dirs as pruned for the phone.
+  python3 scripts/write_bundle_manifest.py "$BUNDLE_STAGE" "$VERSION" \
+    "$(jarsec_kid)" "$BUNDLE_STAGE/.aixfy-tools-manifest.json" \
+    platform runtime compilers optimizers tools
+  jarsec_sign_manifest "$BUNDLE_STAGE/.aixfy-tools-manifest.json"
+  jarsec_verify_manifest "$BUNDLE_STAGE/.aixfy-tools-manifest.json"
+  # Bundle manifest: every file in the stage. It cannot list
+  # itself or its own .sig: neither exists yet when it is
+  # written. The zip therefore holds exactly the manifest's
+  # files plus those two.
+  python3 scripts/write_bundle_manifest.py "$BUNDLE_STAGE" "$VERSION" \
+    "$(jarsec_kid)" "$OUT_DIR/$BUNDLE_MANIFEST"
   jarsec_sign_manifest "$OUT_DIR/$BUNDLE_MANIFEST"
   jarsec_verify_manifest "$OUT_DIR/$BUNDLE_MANIFEST"
   cp "$OUT_DIR/$BUNDLE_MANIFEST" "$BUNDLE_STAGE/$BUNDLE_MANIFEST"

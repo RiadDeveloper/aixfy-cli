@@ -393,18 +393,22 @@ generated rcfile: busybox applets, `aixfy` and `git` (pure-Go
 applet symlinks cannot work); package-manager/OS commands
 (apt/pkg/dpkg/pip/su/mount/mkfs/reboot/...) are functions that
 refuse with a clear message — heavy installs would break the
-tool tree. `TerminalPanel`: up to 4 sessions, Ctrl+C through
-the PTY (0x03), ANSI colours; cursor addressing is stripped,
-so full-screen TUIs are approximate. Typing goes straight
-into the terminal surface (2026-12-25, user screenshot): no
-separate input box — `TerminalSurface` is an EditText whose
-buffer only shell output writes; its input connection + key
-handling forward every keystroke to the PTY (visible-password
-input type stops keyboard composing/autocorrect; composing
-diffs are forwarded if a keyboard composes anyway), bash
-echoes, and history/Tab/line-editing are bash's own. Output
-honours `\r` (rewrite current line) and `\b` (erase) so
-readline redraws look right. Both bottom panels (terminal,
+tool tree. `TerminalPanel`: up to 4 sessions. The surface is
+a real terminal grid (2026-12-25 rewrite after the user's
+phone report: typing jumped around, Enter did nothing):
+`TerminalEmulator` is a pure-Java cell grid with scrollback,
+cursor addressing, colours, alternate screen and bracketed
+paste; `TerminalSurface` is a custom View (not an EditText —
+the old EditText buffer destroyed cursor/composing on every
+output chunk) that draws the grid, forwards keystrokes,
+composing diffs, backspace and editor-action Enter to the
+PTY, and scrolls back on drag. The surface measures its own
+cols/rows and resizes the PTY through the relay (an
+`ESC] aixfy-resize;cols;rows BEL` control sequence the relay
+intercepts into TIOCSWINSZ, so bash gets SIGWINCH and the
+grid always matches the phone width — the old fixed 100x30
+was half the bug). Resize does not reflow old lines; Bengali
+conjuncts do not join in the cell grid; no mouse reporting. Both bottom panels (terminal,
 Problems) drag-resize by a top pill, height remembered in
 `aixfy_editor` prefs, capped at 85% of the editor column.
 Closing the terminal panel only hides the view: sessions keep
@@ -1466,3 +1470,33 @@ build three ways; all fixed, do not regress:
   ShadowType, DefaultValueType entirely — @Shadow never
   compiled. Added from the processor build classes (1980
   timestamps); regenerate the tools manifest after jar edits.
+
+## APK payloads are solid XZ (2026-12-25)
+
+The three setup payloads (CLI bundle, bootstrap, native
+toolchain) ship as `*.tar.xz` assets, not zips: one solid XZ
+stream over a tar, so repeated class bytes across jars are
+paid once. APK 557 MB -> about 311 MB, nothing dropped, no
+first-use download. Big jars inside ride in stored-entry form
+(pax header `aixfy.repack=zip`, nested zips too) so the XZ
+dictionary sees through them; setup (`BundleExtract`)
+streams the tar to disk and repacks those jars deflated on
+the way. Stored entries must carry preset sizes, never data
+descriptors — Java's ZipInputStream refuses those. Without
+an `xz` encoder on the packaging machine the old plain zip
+assets ship and setup reads either form. Conversion results
+cache by source hash in `~/.cache/aixfy/payloads` (preset 6
+takes minutes on the bundle). `cli/aixfy-payload.info`
+carries uncompressed totals + bundle entry sizes for space
+checks and delta planning; `cli/bundle-manifest.json` is the
+next manifest, read before streaming. Because a repacked jar
+is not byte-identical to the shipped one, jar security and
+the bundle manifest hash zip-like files canonically (entry
+names + contents, recursively — `pkg/jarsecurity/canonical.go`,
+`scripts/canonical_hash.py`); `VerifyJar` accepts the plain
+file hash or the canonical one, and the desktop tools
+manifest keeps plain hashes so older binaries still upgrade.
+The XZ decoder is XZ for Java 1.9 (public domain) in
+`apk/Aixfy APK/shell/libs/xz.jar`, on the shell javac
+classpath and in the D8 inputs. Small APK assets deflate;
+payload archives and native libs stay stored.

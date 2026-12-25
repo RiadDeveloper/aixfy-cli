@@ -19,7 +19,13 @@
  * strips cursor moves; it is not a full VT emulator).
  *
  * Window size comes from AIXFY_TERM_COLS / AIXFY_TERM_ROWS when
- * set (the panel measures itself), else 80x24.
+ * set (the panel measures itself), else 80x24. Later resizes
+ * (panel drag, rotation, keyboard) arrive on stdin as a private
+ * control sequence, ESC ] aixfy-resize;cols;rows BEL, which the
+ * relay intercepts: it sets TIOCSWINSZ (the kernel sends
+ * SIGWINCH to the foreground job) and never forwards the bytes
+ * to the shell. Anything that only looks like the sequence is
+ * forwarded untouched.
  *
  * Ships as lib/arm64-v8a/libaixfy_pty.so in the APK (Android 10+
  * only lets an app exec from nativeLibraryDir), built by
@@ -46,6 +52,137 @@ static int env_int(const char *name, int fallback) {
     long n = strtol(v, &end, 10);
     if (end == v || n < 1 || n > 1000) return fallback;
     return (int)n;
+}
+
+static void write_all(int fd, const char *buf, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = write(fd, buf + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return;
+        }
+        off += (size_t)w;
+    }
+}
+
+/*
+ * Resize control sequence parser, fed the panel's stdin bytes.
+ * Normal bytes pass through to the PTY master; a complete
+ * ESC ] aixfy-resize;cols;rows BEL is swallowed and applied.
+ * Partial matches are held (the sequence can split across
+ * reads); if the bytes turn out not to be the sequence after
+ * all, they are forwarded exactly as typed.
+ */
+static const char RESIZE_PREFIX[] = "\x1b]aixfy-resize;";
+#define RESIZE_PREFIX_LEN (sizeof(RESIZE_PREFIX) - 1)
+
+struct resize_parser {
+    int matched;     /* prefix bytes matched so far */
+    int in_numbers;  /* prefix done, reading cols;rows */
+    int seen_semi;
+    int digits;      /* digits in the current number */
+    int cols;
+    int rows;
+    char held[64];   /* sequence bytes, for verbatim replay */
+    size_t held_len;
+};
+
+static void parser_reset(struct resize_parser *p) {
+    p->matched = 0;
+    p->in_numbers = 0;
+    p->seen_semi = 0;
+    p->digits = 0;
+    p->cols = 0;
+    p->rows = 0;
+    p->held_len = 0;
+}
+
+static void apply_resize(int master, int cols, int rows) {
+    if (cols < 1) cols = 1;
+    if (cols > 1000) cols = 1000;
+    if (rows < 1) rows = 1;
+    if (rows > 1000) rows = 1000;
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_col = (unsigned short)cols;
+    ws.ws_row = (unsigned short)rows;
+    ioctl(master, TIOCSWINSZ, &ws);
+}
+
+/* Forwards one stdin chunk, intercepting resize sequences. */
+static void forward_input(int master, struct resize_parser *p,
+                          const char *buf, ssize_t n) {
+    char out[8192];
+    size_t out_len = 0;
+    for (ssize_t i = 0; i < n; i++) {
+        char c = buf[i];
+        if (p->in_numbers) {
+            if (c >= '0' && c <= '9' && p->held_len < sizeof(p->held)) {
+                int *value = p->seen_semi ? &p->rows : &p->cols;
+                *value = *value * 10 + (c - '0');
+                if (*value > 10000) goto malformed;
+                p->digits++;
+                p->held[p->held_len++] = c;
+                continue;
+            }
+            if (c == ';' && !p->seen_semi && p->digits > 0
+                    && p->held_len < sizeof(p->held)) {
+                p->seen_semi = 1;
+                p->digits = 0;
+                p->held[p->held_len++] = c;
+                continue;
+            }
+            if (c == '\a' && p->seen_semi && p->digits > 0) {
+                apply_resize(master, p->cols, p->rows);
+                parser_reset(p);
+                continue;
+            }
+            goto malformed;
+        }
+        if (c == RESIZE_PREFIX[p->matched]) {
+            p->held[p->held_len++] = c;
+            p->matched++;
+            if ((size_t)p->matched == RESIZE_PREFIX_LEN) {
+                p->in_numbers = 1;
+                p->seen_semi = 0;
+                p->digits = 0;
+                p->cols = 0;
+                p->rows = 0;
+            }
+            continue;
+        }
+        if (p->matched > 0) {
+            /* Looked like the sequence, was not: replay the
+             * held bytes, then re-read this byte from scratch
+             * (it may itself start a real sequence). */
+            if (out_len + p->held_len > sizeof(out)) {
+                write_all(master, out, out_len);
+                out_len = 0;
+            }
+            memcpy(out + out_len, p->held, p->held_len);
+            out_len += p->held_len;
+            parser_reset(p);
+            i--;
+            continue;
+        }
+        if (out_len == sizeof(out)) {
+            write_all(master, out, out_len);
+            out_len = 0;
+        }
+        out[out_len++] = c;
+        continue;
+    malformed:
+        if (out_len + p->held_len > sizeof(out)) {
+            write_all(master, out, out_len);
+            out_len = 0;
+        }
+        memcpy(out + out_len, p->held, p->held_len);
+        out_len += p->held_len;
+        parser_reset(p);
+        i--; /* re-read the offending byte as normal input */
+    }
+    if (out_len > 0) write_all(master, out, out_len);
 }
 
 int main(int argc, char **argv) {
@@ -104,6 +241,8 @@ int main(int argc, char **argv) {
     /* Parent: relay stdin -> master, master -> stdout. */
     signal(SIGPIPE, SIG_IGN);
     int stdin_open = 1;
+    struct resize_parser parser;
+    parser_reset(&parser);
     char buf[8192];
     for (;;) {
         fd_set rfds;
@@ -122,17 +261,14 @@ int main(int argc, char **argv) {
         if (stdin_open && FD_ISSET(STDIN_FILENO, &rfds)) {
             ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
             if (n > 0) {
-                ssize_t off = 0;
-                while (off < n) {
-                    ssize_t w = write(master, buf + off, (size_t)(n - off));
-                    if (w < 0) {
-                        if (errno == EINTR) continue;
-                        break;
-                    }
-                    off += w;
-                }
+                forward_input(master, &parser, buf, n);
             } else if (n == 0) {
-                /* Panel closed its side: hang up the session. */
+                /* Panel closed its side: replay any held partial
+                 * sequence, then hang up the session. */
+                if (parser.held_len > 0) {
+                    write_all(master, parser.held, parser.held_len);
+                    parser_reset(&parser);
+                }
                 stdin_open = 0;
                 kill(pid, SIGHUP);
             }

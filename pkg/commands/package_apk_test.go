@@ -52,6 +52,7 @@ func writePackageApkFixtureTemplate(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "terminal-libs"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	writePackageApkFixtureFile(t, dir, "shell/libs/xz.jar", "PK\x03\x04fake xz")
 	writePackageApkFixtureFile(t, dir, "native-toolchain/toolchain.zip", "PK\x03\x04fake toolchain")
 	writePackageApkFixtureFile(t, dir, "packaging/version.txt", "versionCode=1\nversionName=1.0.0\n")
 	return dir
@@ -464,7 +465,7 @@ func TestPackageApkAssemble(t *testing.T) {
 		"lib/arm64-v8a/libaixfy_llvm_strip.so": zip.Store,
 		"assets/termux/native-toolchain.zip":   zip.Store,
 		"assets/cli/aixfy-android-bundle.zip":  zip.Store,
-		"assets/tools/aixfy-gradle-9.9.4.jar":  zip.Store,
+		"assets/tools/aixfy-gradle-9.9.4.jar":  zip.Deflate,
 	}
 	if len(methods) != len(want) {
 		t.Fatalf("assembled entries = %v, want %v", methods, want)
@@ -821,7 +822,9 @@ func TestPackageApkSeam(t *testing.T) {
 		".properties": true, ".bat": true, ".ps1": true,
 	}
 	allowed := func(rel, line string) bool {
-		if rel == "pkg/commands/package_apk.go" || rel == "pkg/commands/package_apk_test.go" {
+		if rel == "pkg/commands/package_apk.go" || rel == "pkg/commands/package_apk_test.go" ||
+			rel == "pkg/commands/package_apk_payload.go" ||
+			rel == "pkg/commands/package_apk_payload_test.go" {
 			return true
 		}
 		// The LD_LIBRARY_PATH contract test lives in the same APK

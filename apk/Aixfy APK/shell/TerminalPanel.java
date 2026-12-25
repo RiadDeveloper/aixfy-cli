@@ -1,31 +1,17 @@
 package com.riaddeveloper.aixfy;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputType;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
-import android.text.style.StyleSpan;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputConnection;
-import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
@@ -37,29 +23,25 @@ import java.util.List;
  * editor, Termux-style but fully inside the app. The play-icon
  * build box is untouched — this panel is separate.
  *
- * <p>Typing goes straight into the terminal surface, like a real
- * terminal: there is no separate input box. Every keystroke is
- * forwarded to the PTY as typed and bash echoes it back, so
- * history (up/down), Tab completion, Ctrl+C and line editing are
- * bash's own. The extra-keys row sends the keys a phone keyboard
- * lacks. Output renders ANSI colours via {@link AnsiParser};
- * carriage returns rewrite the current line and backspaces erase,
- * so readline redraws and progress bars look right; other
- * cursor-addressing sequences are stripped (full-screen TUIs are
- * approximate).
+ * <p>Each session is a shell, a {@link TerminalEmulator} grid
+ * and a {@link TerminalSurface} that draws the grid. Typing
+ * goes straight to the PTY and bash echoes it back, so history,
+ * Tab completion, Ctrl+C and line editing are bash's own. The
+ * surface measures itself in cells and the PTY is started and
+ * resized at exactly that size, so readline wrapping and
+ * redraws line up with what is on screen. The extra-keys row
+ * sends the keys a phone keyboard lacks.</p>
  *
  * <p>Sessions survive the panel closing: hiding the panel only
  * hides the view — shells keep running and output keeps
- * buffering, and re-opening lands back in the same session at
- * the bottom. The pill on top drags the panel taller/shorter
- * (the activity owns the container height and remembers it).</p>
+ * buffering, and re-opening lands back in the same session.
+ * The pill on top drags the panel taller/shorter (the activity
+ * owns the container height and remembers it).</p>
  */
 final class TerminalPanel extends LinearLayout {
 
     private static final int MAX_SESSIONS = 4;
-    private static final int MAX_OUTPUT_CHARS = 200_000;
-    private static final int BG = 0xFF141218;
-    private static final int FG = 0xFFE6E0E9;
+    private static final int FG = TerminalSurface.FG;
     private static final int ACCENT = 0xFFB39DDB;
     private static final int CHIP_BG = 0xFF2A2733;
     private static final int CHIP_ACTIVE_BG = 0xFF4527A0;
@@ -74,10 +56,12 @@ final class TerminalPanel extends LinearLayout {
 
     private static final class Session {
         ShellSession shell;
-        ScrollView scroll;
-        TerminalSurface output;
+        TerminalEmulator emulator;
+        TerminalSurface surface;
         Button chip;
         boolean exited;
+        /** Pending debounced PTY resize. */
+        Runnable pendingResize;
     }
 
     private final File projectDir;
@@ -93,7 +77,7 @@ final class TerminalPanel extends LinearLayout {
         super(ctx);
         this.projectDir = projectDir;
         setOrientation(VERTICAL);
-        setBackgroundColor(BG);
+        setBackgroundColor(TerminalSurface.BG);
         buildDragHandle(ctx);
         buildHeader(ctx);
         outputHost = new LinearLayout(ctx);
@@ -181,18 +165,19 @@ final class TerminalPanel extends LinearLayout {
         header.addView(headerButton(ctx, "Clear", new OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (active != null) {
-                    active.output.setText("");
-                    if (!active.exited && active.shell != null) {
-                        // Ctrl+L: readline clears and redraws the
-                        // prompt (with any half-typed line) instead
-                        // of leaving a blank screen with no prompt.
-                        // A newline would execute that half-typed
-                        // line, so it is never sent here.
-                        active.shell.write("\u000c");
-                    }
-                    focusSurface(active);
+                if (active == null) {
+                    return;
                 }
+                // Wipe scrollback and screen, then Ctrl+L so
+                // readline (or vi/less) redraws its prompt with
+                // any half-typed line. A newline would execute
+                // that line, so it is never sent here.
+                active.emulator.clearAll();
+                active.surface.snapToBottom();
+                if (!active.exited && active.shell != null) {
+                    active.shell.write("\u000c");
+                }
+                focusSurface(active);
             }
         }));
         addView(header, new LayoutParams(LayoutParams.MATCH_PARENT,
@@ -213,22 +198,70 @@ final class TerminalPanel extends LinearLayout {
         return b;
     }
 
+    /**
+     * The keys a phone keyboard lacks. Every press hands focus
+     * straight back to the terminal so typing continues there.
+     */
     private void buildExtraKeys(Context ctx) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(HORIZONTAL);
         row.setPadding(dp(6), dp(2), dp(6), dp(6));
-        row.addView(extraKey(ctx, "Ctrl+C", "\u0003"));
-        row.addView(extraKey(ctx, "Tab", "\t"));
-        row.addView(extraKey(ctx, "↑", "\u001b[A"));
-        row.addView(extraKey(ctx, "↓", "\u001b[B"));
-        row.addView(extraKey(ctx, "Esc", "\u001b"));
-        row.addView(extraKey(ctx, "Ctrl+D", "\u0004"));
+        row.addView(extraKey(ctx, "Ctrl+C", new Runnable() {
+            @Override
+            public void run() {
+                writeActive("\u0003");
+            }
+        }));
+        row.addView(extraKey(ctx, "Tab", new Runnable() {
+            @Override
+            public void run() {
+                writeActive("\t");
+            }
+        }));
+        row.addView(extraKey(ctx, "←", new Runnable() {
+            @Override
+            public void run() {
+                writeArrow('D');
+            }
+        }));
+        row.addView(extraKey(ctx, "↑", new Runnable() {
+            @Override
+            public void run() {
+                writeArrow('A');
+            }
+        }));
+        row.addView(extraKey(ctx, "↓", new Runnable() {
+            @Override
+            public void run() {
+                writeArrow('B');
+            }
+        }));
+        row.addView(extraKey(ctx, "→", new Runnable() {
+            @Override
+            public void run() {
+                writeArrow('C');
+            }
+        }));
+        row.addView(extraKey(ctx, "Esc", new Runnable() {
+            @Override
+            public void run() {
+                writeActive("\u001b");
+            }
+        }));
+        row.addView(extraKey(ctx, "Paste", new Runnable() {
+            @Override
+            public void run() {
+                if (active != null) {
+                    active.surface.paste();
+                }
+            }
+        }));
         addView(row, new LayoutParams(LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT));
     }
 
-    private Button extraKey(Context ctx, final String label,
-                            final String send) {
+    private Button extraKey(Context ctx, String label,
+                            final Runnable action) {
         Button b = new Button(ctx);
         b.setText(label);
         b.setTextColor(FG);
@@ -244,15 +277,30 @@ final class TerminalPanel extends LinearLayout {
         b.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (active != null && active.shell != null) {
-                    active.shell.write(send);
-                    // The button took focus; typing belongs in
-                    // the terminal, so hand it straight back.
-                    focusSurface(active);
+                if (active == null) {
+                    return;
                 }
+                action.run();
+                // The button took focus; typing belongs in
+                // the terminal, so hand it straight back.
+                focusSurface(active);
             }
         });
         return b;
+    }
+
+    private void writeActive(String text) {
+        if (active != null && active.shell != null) {
+            active.surface.snapToBottom();
+            active.shell.write(text);
+        }
+    }
+
+    private void writeArrow(char direction) {
+        if (active != null && active.shell != null) {
+            active.surface.snapToBottom();
+            active.shell.write(active.surface.arrowSequence(direction));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -263,14 +311,14 @@ final class TerminalPanel extends LinearLayout {
      * Panel shown: start the first session once, then keep it.
      * Closing and re-opening the panel never restarts a shell —
      * the same session, scrollback and running command are
-     * still there, scrolled to the bottom and ready to type.
+     * still there, ready to type.
      */
     void ensureStarted() {
         if (!started) {
             started = true;
             newSession();
         } else if (active != null) {
-            scrollToBottom(active);
+            active.surface.snapToBottom();
             focusSurface(active);
         } else {
             // Every session was closed after exiting.
@@ -285,7 +333,7 @@ final class TerminalPanel extends LinearLayout {
                     .getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
                 imm.hideSoftInputFromWindow(
-                        active.output.getWindowToken(), 0);
+                        active.surface.getWindowToken(), 0);
             }
         }
     }
@@ -301,24 +349,65 @@ final class TerminalPanel extends LinearLayout {
         }
         if (alive >= MAX_SESSIONS) {
             if (active != null) {
-                appendText(active, "[max " + MAX_SESSIONS
-                        + " live sessions — exit one first]\n");
+                feed(active, "\r\n[max " + MAX_SESSIONS
+                        + " live sessions — exit one first]\r\n");
             }
             return;
         }
         final Session s = new Session();
         Context ctx = getContext();
-        s.output = new TerminalSurface(ctx);
-        s.output.setTextColor(FG);
-        s.output.setTypeface(Typeface.MONOSPACE);
-        s.output.setTextSize(12);
-        s.output.setBackgroundColor(Color.TRANSPARENT);
-        s.output.setPadding(dp(10), dp(6), dp(10), dp(6));
-        s.output.setGravity(Gravity.TOP | Gravity.START);
-        // A fresh session has two lines of text; the surface
-        // still fills the panel so tapping anywhere types.
-        s.output.setMinHeight(dp(240));
-        s.output.setTypingListener(new TerminalSurface.TypingListener() {
+
+        // First size guess from the panel (or the screen when
+        // the panel has not been laid out yet); the surface
+        // corrects it on its first layout and the PTY follows.
+        s.emulator = new TerminalEmulator(80, 24);
+        s.surface = new TerminalSurface(ctx, s.emulator);
+        int widthPx = getWidth() > 0 ? getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        int heightPx = getHeight() > 0
+                ? getHeight() - dp(110) : dp(220);
+        int cols = s.surface.measureCols(widthPx);
+        int rows = s.surface.measureRows(heightPx);
+        s.emulator.resize(cols, rows);
+
+        s.shell = new ShellSession(ctx, projectDir,
+                new ShellSession.Listener() {
+                    @Override
+                    public void onOutput(final String text) {
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                feed(s, text);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onExit(final int code) {
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                s.exited = true;
+                                s.chip.setTextColor(ACCENT);
+                                feed(s, "\r\n[session exited: "
+                                        + code + " — tap + for a new one, "
+                                        + "long-press its tab to close it]\r\n");
+                            }
+                        });
+                    }
+                }, cols, rows);
+        s.emulator.setResponseListener(
+                new TerminalEmulator.ResponseListener() {
+                    @Override
+                    public void onResponse(String response) {
+                        // Cursor-position / device-attribute
+                        // answers the program asked for.
+                        if (s.shell != null) {
+                            s.shell.write(response);
+                        }
+                    }
+                });
+        s.surface.setTypingListener(new TerminalSurface.TypingListener() {
             @Override
             public void onTyped(String text) {
                 if (s.shell != null) {
@@ -326,17 +415,26 @@ final class TerminalPanel extends LinearLayout {
                 }
             }
         });
-        s.scroll = new ScrollView(ctx);
-        s.scroll.addView(s.output, new ScrollView.LayoutParams(
-                ScrollView.LayoutParams.MATCH_PARENT,
-                ScrollView.LayoutParams.WRAP_CONTENT));
-        s.scroll.setOnClickListener(new OnClickListener() {
+        s.surface.setSizeListener(new TerminalSurface.SizeListener() {
             @Override
-            public void onClick(View v) {
-                focusSurface(s);
+            public void onSizeChanged(final int cols, final int rows) {
+                // Dragging the panel fires this per frame; the
+                // grid resizes at once, the PTY once it settles.
+                if (s.pendingResize != null) {
+                    ui.removeCallbacks(s.pendingResize);
+                }
+                s.pendingResize = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (s.shell != null) {
+                            s.shell.resize(cols, rows);
+                        }
+                    }
+                };
+                ui.postDelayed(s.pendingResize, 60);
             }
         });
-        outputHost.addView(s.scroll, new LayoutParams(
+        outputHost.addView(s.surface, new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         s.chip = new Button(ctx);
@@ -366,41 +464,14 @@ final class TerminalPanel extends LinearLayout {
                     closeSession(s);
                     return true;
                 }
-                appendText(s, "[session is still running — "
-                        + "type exit to close it]\n");
+                feed(s, "\r\n[session is still running — "
+                        + "type exit to close it]\r\n");
                 return true;
             }
         });
         chipRow.addView(s.chip);
         sessions.add(s);
         activate(s);
-
-        s.shell = new ShellSession(ctx, projectDir,
-                new ShellSession.Listener() {
-                    @Override
-                    public void onOutput(final String text) {
-                        ui.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                appendText(s, text);
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onExit(final int code) {
-                        ui.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                s.exited = true;
-                                s.chip.setTextColor(ACCENT);
-                                appendText(s, "\n[session exited: "
-                                        + code + " — tap + for a new one, "
-                                        + "long-press its tab to close it]\n");
-                            }
-                        });
-                    }
-                });
         s.shell.start();
         focusSurface(s);
     }
@@ -410,11 +481,14 @@ final class TerminalPanel extends LinearLayout {
         if (!s.exited) {
             return;
         }
+        if (s.pendingResize != null) {
+            ui.removeCallbacks(s.pendingResize);
+        }
         if (s.shell != null) {
             s.shell.close();
         }
         sessions.remove(s);
-        outputHost.removeView(s.scroll);
+        outputHost.removeView(s.surface);
         chipRow.removeView(s.chip);
         // Renumber the remaining tabs so they stay 1..n.
         for (int i = 0; i < sessions.size(); i++) {
@@ -433,127 +507,35 @@ final class TerminalPanel extends LinearLayout {
     private void activate(Session s) {
         active = s;
         for (Session other : sessions) {
-            other.scroll.setVisibility(other == s ? VISIBLE : GONE);
+            other.surface.setVisibility(other == s ? VISIBLE : GONE);
             other.chip.setBackgroundColor(
                     other == s ? CHIP_ACTIVE_BG : CHIP_BG);
         }
-        scrollToBottom(s);
     }
 
-    /** Focus the surface, cursor at the end, keyboard up. */
+    /** Focus the surface and raise the keyboard. */
     private void focusSurface(final Session s) {
-        s.output.post(new Runnable() {
+        s.surface.post(new Runnable() {
             @Override
             public void run() {
-                if (s.output.requestFocus()) {
-                    s.output.setSelection(s.output.getText().length());
-                    InputMethodManager imm = (InputMethodManager)
-                            getContext().getSystemService(
-                                    Context.INPUT_METHOD_SERVICE);
-                    if (imm != null) {
-                        imm.showSoftInput(s.output,
-                                InputMethodManager.SHOW_IMPLICIT);
-                    }
-                }
+                s.surface.focusAndShowKeyboard();
             }
         });
     }
 
-    // ------------------------------------------------------------------
-    // Output
-    // ------------------------------------------------------------------
-
-    private void appendText(Session s, String raw) {
-        String text = raw.replace("\r\n", "\n");
-        SpannableStringBuilder sb = new SpannableStringBuilder(
-                s.output.getText());
-        for (AnsiParser.Segment seg : AnsiParser.parse(text)) {
-            appendSegment(sb, seg);
-        }
-        if (sb.length() > MAX_OUTPUT_CHARS) {
-            sb.delete(0, sb.length() - MAX_OUTPUT_CHARS);
-        }
-        s.output.setText(sb, TextView.BufferType.SPANNABLE);
-        if (s.output.hasFocus()) {
-            s.output.setSelection(sb.length());
-        }
-        if (s == active) {
-            scrollToBottom(s);
-        }
-    }
-
-    /**
-     * Appends one styled run, honouring the control characters a
-     * real terminal would: {@code \r} rewrites the current line
-     * (readline redraws, progress bars), {@code \b} erases the
-     * last character (backspace echo), bell and other controls
-     * are dropped. Plain runs append in one go.
-     */
-    private void appendSegment(SpannableStringBuilder sb,
-                               AnsiParser.Segment seg) {
-        String text = seg.text;
-        if (text.indexOf('\r') < 0 && text.indexOf('\b') < 0) {
-            appendStyled(sb, text, seg);
-            return;
-        }
-        StringBuilder run = new StringBuilder();
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\r') {
-                appendStyled(sb, run.toString(), seg);
-                run.setLength(0);
-                int lineStart = sb.length();
-                while (lineStart > 0
-                        && sb.charAt(lineStart - 1) != '\n') {
-                    lineStart--;
-                }
-                sb.delete(lineStart, sb.length());
-            } else if (c == '\b') {
-                appendStyled(sb, run.toString(), seg);
-                run.setLength(0);
-                if (sb.length() > 0
-                        && sb.charAt(sb.length() - 1) != '\n') {
-                    sb.delete(sb.length() - 1, sb.length());
-                }
-            } else if (c == '\u0007' || (c < 0x20 && c != '\n'
-                    && c != '\t')) {
-                // Bell / stray controls: never rendered.
-            } else {
-                run.append(c);
-            }
-        }
-        appendStyled(sb, run.toString(), seg);
-    }
-
-    private void appendStyled(SpannableStringBuilder sb, String text,
-                              AnsiParser.Segment seg) {
-        if (text.isEmpty()) {
-            return;
-        }
-        int start = sb.length();
-        sb.append(text);
-        if (seg.fgColor != AnsiParser.NO_COLOR) {
-            sb.setSpan(new ForegroundColorSpan(seg.fgColor), start,
-                    sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        if (seg.bold) {
-            sb.setSpan(new StyleSpan(Typeface.BOLD), start,
-                    sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-    }
-
-    private void scrollToBottom(final Session s) {
-        s.scroll.post(new Runnable() {
-            @Override
-            public void run() {
-                s.scroll.fullScroll(ScrollView.FOCUS_DOWN);
-            }
-        });
+    /** Shell output into the grid; the surface redraws. */
+    private void feed(Session s, String text) {
+        int before = s.emulator.scrollbackSize();
+        s.emulator.feed(text);
+        s.surface.outputArrived(s.emulator.scrollbackSize() - before);
     }
 
     /** Editor is going away: stop every shell. */
     void destroy() {
         for (Session s : sessions) {
+            if (s.pendingResize != null) {
+                ui.removeCallbacks(s.pendingResize);
+            }
             if (s.shell != null) {
                 s.shell.close();
             }
@@ -566,241 +548,5 @@ final class TerminalPanel extends LinearLayout {
     private int dp(int value) {
         return Math.round(value
                 * getResources().getDisplayMetrics().density);
-    }
-
-    /**
-     * The terminal surface itself: an EditText whose buffer is
-     * only ever written by shell output. Typed text never lands
-     * in the buffer — the input connection and key handling
-     * forward every keystroke to the PTY, and bash's echo is
-     * what appears, exactly like a real terminal. The visible-
-     * password input type keeps phone keyboards from composing,
-     * autocorrecting or suggesting, so keys arrive one by one.
-     * Long-press selection and copy still work on the output;
-     * paste forwards the clipboard to the shell instead of
-     * editing the buffer.
-     */
-    static final class TerminalSurface extends EditText {
-
-        interface TypingListener {
-            void onTyped(String text);
-        }
-
-        private TypingListener typingListener;
-
-        TerminalSurface(Context ctx) {
-            super(ctx);
-            setFocusable(true);
-            setFocusableInTouchMode(true);
-            setCursorVisible(true);
-            setInputType(InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                    | EditorInfo.IME_FLAG_NO_FULLSCREEN);
-        }
-
-        void setTypingListener(TypingListener listener) {
-            typingListener = listener;
-        }
-
-        private void typed(String text) {
-            if (typingListener != null && text != null
-                    && !text.isEmpty()) {
-                typingListener.onTyped(text);
-            }
-        }
-
-        @Override
-        public InputConnection onCreateInputConnection(
-                EditorInfo outAttrs) {
-            InputConnection base = super.onCreateInputConnection(outAttrs);
-            if (base == null) {
-                return null;
-            }
-            outAttrs.imeOptions |= EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                    | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-            return new InputConnectionWrapper(base, true) {
-                // Some keyboards still compose despite the input
-                // type; forward only the diff so nothing doubles.
-                private String composing = "";
-
-                private void sendDiff(String next) {
-                    int common = 0;
-                    while (common < composing.length()
-                            && common < next.length()
-                            && composing.charAt(common)
-                                    == next.charAt(common)) {
-                        common++;
-                    }
-                    StringBuilder send = new StringBuilder();
-                    for (int i = common; i < composing.length(); i++) {
-                        send.append('\u007f');
-                    }
-                    send.append(next.substring(common));
-                    typed(send.toString());
-                    composing = next;
-                }
-
-                @Override
-                public boolean commitText(CharSequence text,
-                                          int newCursorPosition) {
-                    String committed = text == null ? "" : text.toString();
-                    if (!composing.isEmpty()) {
-                        sendDiff(committed);
-                        composing = "";
-                    } else {
-                        typed(committed);
-                    }
-                    return true;
-                }
-
-                @Override
-                public boolean setComposingText(CharSequence text,
-                                                int newCursorPosition) {
-                    sendDiff(text == null ? "" : text.toString());
-                    return true;
-                }
-
-                @Override
-                public boolean finishComposingText() {
-                    composing = "";
-                    return true;
-                }
-
-                @Override
-                public boolean deleteSurroundingText(int beforeLength,
-                                                     int afterLength) {
-                    StringBuilder send = new StringBuilder();
-                    for (int i = 0; i < beforeLength; i++) {
-                        send.append('\u007f');
-                    }
-                    for (int i = 0; i < afterLength; i++) {
-                        send.append("\u001b[3~");
-                    }
-                    typed(send.toString());
-                    return true;
-                }
-
-                @Override
-                public boolean sendKeyEvent(KeyEvent event) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN
-                            && handleKey(event)) {
-                        return true;
-                    }
-                    return super.sendKeyEvent(event);
-                }
-
-                @Override
-                public boolean performContextMenuAction(int id) {
-                    return onTextContextMenuItem(id);
-                }
-
-                @Override
-                public boolean performPrivateCommand(String action,
-                                                     Bundle data) {
-                    return true;
-                }
-            };
-        }
-
-        @Override
-        public boolean onKeyDown(int keyCode, KeyEvent event) {
-            if (handleKey(event)) {
-                return true;
-            }
-            return super.onKeyDown(keyCode, event);
-        }
-
-        @Override
-        public boolean onTextContextMenuItem(int id) {
-            if (id == android.R.id.paste) {
-                ClipboardManager clipboard = (ClipboardManager)
-                        getContext().getSystemService(
-                                Context.CLIPBOARD_SERVICE);
-                if (clipboard != null && clipboard.hasPrimaryClip()) {
-                    ClipData clip = clipboard.getPrimaryClip();
-                    if (clip != null && clip.getItemCount() > 0) {
-                        CharSequence text = clip.getItemAt(0)
-                                .coerceToText(getContext());
-                        if (text != null) {
-                            typed(text.toString());
-                        }
-                    }
-                }
-                return true;
-            }
-            if (id == android.R.id.cut) {
-                // Output is not editable; cut would corrupt it.
-                return true;
-            }
-            return super.onTextContextMenuItem(id);
-        }
-
-        /** One key to the PTY, terminal-style. True when handled. */
-        private boolean handleKey(KeyEvent event) {
-            switch (event.getKeyCode()) {
-                case KeyEvent.KEYCODE_ENTER:
-                case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                    typed("\n");
-                    return true;
-                case KeyEvent.KEYCODE_DEL:
-                    typed("\u007f");
-                    return true;
-                case KeyEvent.KEYCODE_FORWARD_DEL:
-                    typed("\u001b[3~");
-                    return true;
-                case KeyEvent.KEYCODE_TAB:
-                    typed("\t");
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_UP:
-                    typed("\u001b[A");
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_DOWN:
-                    typed("\u001b[B");
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_RIGHT:
-                    typed("\u001b[C");
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_LEFT:
-                    typed("\u001b[D");
-                    return true;
-                case KeyEvent.KEYCODE_MOVE_HOME:
-                    typed("\u001b[H");
-                    return true;
-                case KeyEvent.KEYCODE_MOVE_END:
-                    typed("\u001b[F");
-                    return true;
-                case KeyEvent.KEYCODE_PAGE_UP:
-                    typed("\u001b[5~");
-                    return true;
-                case KeyEvent.KEYCODE_PAGE_DOWN:
-                    typed("\u001b[6~");
-                    return true;
-                case KeyEvent.KEYCODE_ESCAPE:
-                    typed("\u001b");
-                    return true;
-                default:
-                    break;
-            }
-            if (event.isCtrlPressed()) {
-                int code = event.getKeyCode();
-                if (code >= KeyEvent.KEYCODE_A
-                        && code <= KeyEvent.KEYCODE_Z) {
-                    typed(String.valueOf(
-                            (char) (code - KeyEvent.KEYCODE_A + 1)));
-                    return true;
-                }
-            }
-            int unicode = event.getUnicodeChar(event.getMetaState());
-            if (unicode != 0) {
-                typed(String.valueOf((char) unicode));
-                return true;
-            }
-            return false;
-        }
     }
 }

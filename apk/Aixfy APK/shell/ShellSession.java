@@ -109,16 +109,37 @@ final class ShellSession {
     private Process process;
     private OutputStream stdin;
     private volatile boolean closed;
-    /** Guards process/stdin/pendingInput against close() racing start. */
+    /** Guards process/stdin/outQueue against close() racing start. */
     private final Object lock = new Object();
-    /** Keystrokes typed before bash is up; flushed once stdin exists. */
-    private final StringBuilder pendingInput = new StringBuilder();
-    private static final int MAX_PENDING_INPUT = 8192;
+    /**
+     * Input waiting for the writer thread. Typing and paste go
+     * through a queue so a full PTY buffer (a big paste while a
+     * command is not reading) never blocks the UI thread.
+     * Keystrokes typed before bash is up wait here too.
+     */
+    private final java.util.ArrayDeque<byte[]> outQueue =
+            new java.util.ArrayDeque<>();
+    private int queuedBytes;
+    private boolean writerReady;
+    private static final int MAX_QUEUED_BYTES = 1 << 20;
+    /**
+     * Terminal size in cells, measured by the panel. The relay
+     * starts the PTY at this size; later changes go through
+     * {@link #resize}. Guarded by {@link #lock}.
+     */
+    private int cols;
+    private int rows;
+    /** Size the running PTY was started at; -1 before spawn. */
+    private int startedCols = -1;
+    private int startedRows = -1;
 
-    ShellSession(Context ctx, File workDir, Listener listener) {
+    ShellSession(Context ctx, File workDir, Listener listener,
+                 int cols, int rows) {
         this.ctx = ctx.getApplicationContext();
         this.workDir = workDir;
         this.listener = listener;
+        this.cols = Math.max(2, cols);
+        this.rows = Math.max(1, rows);
     }
 
     /**
@@ -130,10 +151,22 @@ final class ShellSession {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                writerLoop();
+            }
+        }, "aixfy-shell-writer").start();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
                 try {
                     startBlocking();
                 } catch (Exception e) {
-                    if (!closed) {
+                    boolean report;
+                    synchronized (lock) {
+                        report = !closed;
+                        closed = true;
+                        lock.notifyAll();
+                    }
+                    if (report) {
                         listener.onOutput("\r\n[aixfy terminal could not start: "
                                 + e.getMessage() + "]\r\n");
                         listener.onExit(1);
@@ -178,8 +211,15 @@ final class ShellSession {
                         + ":" + prefixLib);
         penv.put("TERM", "xterm-256color");
         penv.put("LANG", "C.UTF-8");
-        penv.put("AIXFY_TERM_COLS", "100");
-        penv.put("AIXFY_TERM_ROWS", "30");
+        synchronized (lock) {
+            // The panel's measured size, not a guess: bash
+            // readline wraps at the PTY width, so a wrong width
+            // makes every redraw land in the wrong place.
+            penv.put("AIXFY_TERM_COLS", String.valueOf(cols));
+            penv.put("AIXFY_TERM_ROWS", String.valueOf(rows));
+            startedCols = cols;
+            startedRows = rows;
+        }
         File cli = CliBridge.cliBinary(ctx);
         if (cli != null) {
             penv.put("AIXFY_BIN", cli.getAbsolutePath());
@@ -192,20 +232,27 @@ final class ShellSession {
             }
         }
         Process spawned = pb.start();
-        String buffered;
         synchronized (lock) {
             process = spawned;
             stdin = spawned.getOutputStream();
-            buffered = pendingInput.toString();
-            pendingInput.setLength(0);
+            if (cols != startedCols || rows != startedRows) {
+                // The panel measured itself again while bash was
+                // starting; correct the PTY before any typing
+                // that was queued in the meantime.
+                byte[] seq = resizeSequence(cols, rows)
+                        .getBytes(StandardCharsets.UTF_8);
+                outQueue.addFirst(seq);
+                queuedBytes += seq.length;
+                startedCols = cols;
+                startedRows = rows;
+            }
             if (closed) {
                 // close() raced the spawn: kill it now, leak nothing.
                 spawned.destroy();
                 return;
             }
-        }
-        if (!buffered.isEmpty()) {
-            write(buffered);
+            writerReady = true;
+            lock.notifyAll();
         }
         readLoop(spawned.getInputStream());
         int code;
@@ -233,7 +280,9 @@ final class ShellSession {
                 if (n == 0) {
                     continue;
                 }
-                bytes.clear();
+                // Keep the tail bytes of a UTF-8 character split
+                // across reads: compact() carries them into the
+                // next chunk instead of dropping them.
                 bytes.put(buf, 0, n);
                 bytes.flip();
                 chars.clear();
@@ -242,35 +291,65 @@ final class ShellSession {
                 if (chars.hasRemaining()) {
                     listener.onOutput(chars.toString());
                 }
+                bytes.compact();
             }
         } catch (IOException ignored) {
             // Process ended; onExit follows from waitFor.
         }
     }
 
-    /** Writes raw text to the shell, exactly as typed. */
+    /**
+     * Writes raw text to the shell, exactly as typed. Never
+     * blocks the caller: bytes queue for the writer thread.
+     */
     void write(String text) {
-        OutputStream out;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         synchronized (lock) {
             if (closed) {
                 return;
             }
-            out = stdin;
-            if (out == null) {
-                // Shell still starting: buffer the keystrokes and
-                // deliver them the moment bash is ready, instead
-                // of dropping what the user typed.
-                if (pendingInput.length() < MAX_PENDING_INPUT) {
-                    pendingInput.append(text);
-                }
-                return;
+            if (queuedBytes > 0
+                    && queuedBytes + bytes.length > MAX_QUEUED_BYTES) {
+                return; // Shell is not reading; drop, never hang.
             }
+            outQueue.addLast(bytes);
+            queuedBytes += bytes.length;
+            lock.notifyAll();
         }
-        try {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
-            out.flush();
-        } catch (IOException ignored) {
-            // Shell already gone; onExit reports it.
+    }
+
+    /** Drains {@link #outQueue} into the relay's stdin. */
+    private void writerLoop() {
+        for (;;) {
+            byte[] chunk;
+            OutputStream out;
+            synchronized (lock) {
+                while (!closed && (outQueue.isEmpty() || !writerReady)) {
+                    try {
+                        lock.wait();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                if (closed) {
+                    return;
+                }
+                chunk = outQueue.pollFirst();
+                queuedBytes -= chunk.length;
+                out = stdin;
+            }
+            try {
+                out.write(chunk);
+                out.flush();
+            } catch (IOException e) {
+                // Shell already gone; onExit reports it. Drop
+                // whatever was still queued behind it.
+                synchronized (lock) {
+                    outQueue.clear();
+                    queuedBytes = 0;
+                }
+            }
         }
     }
 
@@ -279,11 +358,44 @@ final class ShellSession {
         write("\u0003");
     }
 
+    /**
+     * The panel changed size (drag, rotation, keyboard). Before
+     * bash is up this only records the size it will start at;
+     * after that the relay intercepts the control sequence and
+     * resizes the PTY, so bash gets SIGWINCH and redraws at the
+     * real width. The sequence never reaches the shell.
+     */
+    void resize(int newCols, int newRows) {
+        String seq;
+        synchronized (lock) {
+            newCols = Math.max(2, newCols);
+            newRows = Math.max(1, newRows);
+            if (closed || (newCols == cols && newRows == rows)) {
+                return;
+            }
+            cols = newCols;
+            rows = newRows;
+            if (stdin == null) {
+                return;
+            }
+            seq = resizeSequence(cols, rows);
+            startedCols = cols;
+            startedRows = rows;
+        }
+        write(seq);
+    }
+
+    private static String resizeSequence(int cols, int rows) {
+        return "\u001b]aixfy-resize;" + cols + ";" + rows + "\u0007";
+    }
+
     void close() {
         Process p;
         synchronized (lock) {
             closed = true;
-            pendingInput.setLength(0);
+            outQueue.clear();
+            queuedBytes = 0;
+            lock.notifyAll();
             p = process;
         }
         if (p != null) {
