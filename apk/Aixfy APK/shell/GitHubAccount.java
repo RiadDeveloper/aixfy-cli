@@ -39,6 +39,16 @@ public final class GitHubAccount {
         return user(ctx) != null && token(ctx) != null;
     }
 
+    /**
+     * An account was connected before but its saved token can no
+     * longer be read (Keystore key gone or ciphertext damaged).
+     * The user is not "not connected" — they need to sign in
+     * again, and the UI says exactly that.
+     */
+    public static boolean needsReconnect(Context ctx) {
+        return user(ctx) != null && token(ctx) == null;
+    }
+
     public static String user(Context ctx) {
         return prefs(ctx).getString(KEY_USER, null);
     }

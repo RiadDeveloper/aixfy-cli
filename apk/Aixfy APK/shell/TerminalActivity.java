@@ -720,8 +720,15 @@ public class TerminalActivity extends Activity {
         }
         Process proc;
         try {
+            // A git command typed in the build box uses the same
+            // connected GitHub account as the Git page and the
+            // terminal panel; other commands get no token.
+            java.util.Map<String, String> gitEnv =
+                    args.length > 0 && "git".equals(args[0])
+                            ? GitHubAccount.env(TerminalActivity.this)
+                            : null;
             proc = CliBridge.runCli(TerminalActivity.this, args, workDir,
-                    (java.util.Map<String, String>) null,
+                    gitEnv,
                     new TermuxSetup.ProgressListener() {
                         @Override
                         public void onProgress(String line) {

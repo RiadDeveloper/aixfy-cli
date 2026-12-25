@@ -328,6 +328,7 @@ Binary file — viewable here, not editable as text.</string>
     <string name="git_token_hint">ghp_… or github_pat_…</string>
     <string name="git_connect_failed">Could not connect. Check the token and try again.</string>
     <string name="git_connected_as">GitHub: %1$s</string>
+    <string name="git_reconnect">GitHub sign-in expired — tap to sign in again</string>
     <string name="git_disconnect">Disconnect account</string>
     <string name="git_disconnected">GitHub disconnected</string>
     <string name="git_my_repos">My repositories</string>

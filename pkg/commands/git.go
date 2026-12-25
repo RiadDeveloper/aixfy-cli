@@ -61,7 +61,16 @@ func gitFail(err error) {
 	if strings.Contains(msg, "authentication required") ||
 		strings.Contains(msg, "authorization required") ||
 		strings.Contains(msg, "401") || strings.Contains(msg, "403") {
-		fmt.Fprintln(os.Stderr, "Error: GitHub sign-in failed. Connect your GitHub account in the app first, then try again.")
+		// Say which sign-in problem it is. A connected account
+		// whose token GitHub rejects must not be told to
+		// "connect first" — it already is connected; the saved
+		// sign-in needs renewing. And with no token at all the
+		// fix really is connecting, with the place named.
+		if strings.TrimSpace(os.Getenv("AIXFY_GIT_TOKEN")) == "" {
+			fmt.Fprintln(os.Stderr, "Error: this needs GitHub sign-in and no account is connected. In the app, open the Git page (or the GitHub account card on Home), tap Connect GitHub account, sign in, then try again.")
+		} else {
+			fmt.Fprintln(os.Stderr, "Error: GitHub rejected the saved sign-in (it may have expired or been revoked, or the account cannot access this repository). In the app, open the Git page, disconnect the GitHub account, connect it again, then try again. Detail:", msg)
+		}
 	} else if strings.Contains(lower, "certificate") ||
 		strings.Contains(lower, "x509") {
 		fmt.Fprintln(os.Stderr, "Error: secure connection to GitHub failed (certificate). Check the phone date/time and network, then try again. Detail:", msg)
@@ -888,6 +897,11 @@ func githubAPI(path string, parse func([]byte) (string, error)) (string, error) 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return "", err
+	}
+	if resp.StatusCode == 403 &&
+		(strings.Contains(string(body), "rate limit") ||
+			resp.Header.Get("X-RateLimit-Remaining") == "0") {
+		return "", fmt.Errorf("GitHub API rate limit reached; wait a few minutes and try again")
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return "", fmt.Errorf("authentication required (GitHub rejected the token)")

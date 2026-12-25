@@ -218,6 +218,8 @@ public class GitActivity extends Activity {
         if (GitHubAccount.isConnected(this)) {
             accountView.setText(getString(R.string.git_connected_as,
                     GitHubAccount.displayName(this)));
+        } else if (GitHubAccount.needsReconnect(this)) {
+            accountView.setText(R.string.git_reconnect);
         } else {
             accountView.setText(R.string.git_connect);
         }

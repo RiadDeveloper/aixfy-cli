@@ -155,6 +155,14 @@ final class ShellSession {
         }
         Map<String, String> penv = pb.environment();
         penv.putAll(env);
+        // The connected GitHub account rides into the shell so
+        // `git push/pull/clone` and `aixfy git ...` in the
+        // terminal use the same sign-in as the Git page. The
+        // rcfile immediately captures these into unexported
+        // variables and unsets the exported copies, so `env` /
+        // `printenv` in the terminal never prints the token;
+        // only the git/aixfy functions pass it, for that one run.
+        penv.putAll(GitHubAccount.env(ctx));
         // The terminal closure first, then the prefix libs.
         String prefixLib = new File(TermuxSetup.prefixDir(ctx), "lib")
                 .getAbsolutePath();
@@ -277,8 +285,29 @@ final class ShellSession {
                         .append(" \"$@\"; }\n");
             }
         }
-        sb.append("aixfy() { \"$AIXFY_BIN\" \"$@\"; }\n");
-        sb.append("git() { \"$AIXFY_BIN\" git \"$@\"; }\n");
+        // Capture the GitHub sign-in out of the exported
+        // environment (see startBlocking): unexported variables
+        // do not show in `env`/`printenv` and are not inherited
+        // by other commands. Only git/aixfy runs receive them.
+        sb.append("_aixfy_git_token=\"$AIXFY_GIT_TOKEN\"\n");
+        sb.append("_aixfy_git_user=\"$AIXFY_GIT_USER\"\n");
+        sb.append("_aixfy_git_name=\"$AIXFY_GIT_NAME\"\n");
+        sb.append("_aixfy_git_email=\"$AIXFY_GIT_EMAIL\"\n");
+        sb.append("unset AIXFY_GIT_TOKEN AIXFY_GIT_USER "
+                + "AIXFY_GIT_NAME AIXFY_GIT_EMAIL\n");
+        sb.append("aixfy() { AIXFY_GIT_TOKEN=\"$_aixfy_git_token\" "
+                + "AIXFY_GIT_USER=\"$_aixfy_git_user\" "
+                + "AIXFY_GIT_NAME=\"$_aixfy_git_name\" "
+                + "AIXFY_GIT_EMAIL=\"$_aixfy_git_email\" "
+                + "\"$AIXFY_BIN\" \"$@\"; }\n");
+        // `git login` prints the raw token for the app to capture;
+        // in a terminal that would put it on screen. Point at the
+        // app's connect screen instead.
+        sb.append("git() { if [ \"$1\" = login ]; then "
+                + "echo \"Connect GitHub from the app instead: "
+                + "open the Git page and tap Connect GitHub "
+                + "account.\" >&2; return 1; fi; "
+                + "aixfy git \"$@\"; }\n");
         for (String cmd : BLOCKED) {
             sb.append(cmd).append("() { echo \"")
                     .append(cmd)
