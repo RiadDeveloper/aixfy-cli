@@ -2660,7 +2660,14 @@ release, verifies its checksum, and opens the Android installer.`,
 	testCmd.Flags().BoolVar(&testInitFlag, "init", false, "Scaffold a first test for every component and exit (components that already have a test are skipped).")
 	testCmd.Flags().BoolVar(&testNoBuildFlag, "no-build", false, "Skip compiling the extension; use the classes from the last build.")
 	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
-	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Run tests under Robolectric (not in this version yet).")
+	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Put Robolectric on the test classpath so android.* shadows run on the JVM.")
+	var testCoverageFlag bool
+	testCmd.Flags().BoolVar(&testCoverageFlag, "coverage", false, "Collect JaCoCo coverage into .AIXFY/jacoco.exec.")
+	testCmd.PreRun = func(cmd *cobra.Command, args []string) {
+		if testCoverageFlag {
+			os.Setenv("AIXFY_TEST_COVERAGE", "1")
+		}
+	}
 	testCmd.Flags().StringVar(&testYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// CI Command — generates the GitHub Actions workflow for the
@@ -2754,6 +2761,7 @@ release, verifies its checksum, and opens the Android installer.`,
 	daemonCmd := newDaemonConfigCmd()
 	daemonCmd.GroupID = "tooling"
 	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, daemonCmd, kotlinDaemonCmd, xtendDaemonCmd, javacDaemonCmd, d8DaemonCmd, r8DaemonCmd, newGitCmd())
+	registerProposalCommands(rootCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

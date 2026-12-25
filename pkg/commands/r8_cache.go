@@ -126,7 +126,16 @@ func phaseCacheDirs(fs *services.FileService, sharedDir string) []string {
 	if sharedDir == "" || fs == nil {
 		return nil
 	}
-	return []string{sharedDir, filepath.Join(fs.DotAIXFYDir(), "cache", filepath.Base(sharedDir))}
+	dirs := []string{sharedDir, filepath.Join(fs.DotAIXFYDir(), "cache", filepath.Base(sharedDir))}
+	// Shared/remote build cache (proposal 4): point
+	// AIXFY_SHARED_CACHE at a folder shared between machines
+	// (synced drive, NFS, CI cache restore) and every phase
+	// cache reads/writes there too — keys are content hashes,
+	// so a hit from another machine is as sound as a local one.
+	if shared := os.Getenv("AIXFY_SHARED_CACHE"); shared != "" {
+		dirs = append([]string{filepath.Join(shared, filepath.Base(sharedDir))}, dirs...)
+	}
+	return dirs
 }
 
 // r8CacheFilePaths names the three files of one entry.

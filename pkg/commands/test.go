@@ -53,9 +53,12 @@ const (
 )
 
 type TestCommand struct {
-	fs  *services.FileService
-	lgr *services.Logger
-	lib *services.LibService
+	fs          *services.FileService
+	lgr         *services.Logger
+	lib         *services.LibService
+	robolectric bool
+	coverage    bool
+	jacocoAgent string
 }
 
 func NewTestCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *TestCommand {
@@ -95,10 +98,7 @@ func (tc *TestCommand) kotlinTestRuntimeJars(ktVer string) []string {
 // robolectric is not implemented in this version and fails with a clear
 // message.
 func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool) int {
-	if robolectric {
-		tc.lgr.Err("Robolectric support is not in this version yet — tests that touch android.* cannot run on a plain JVM. Keep the logic in pure-Java helpers so `aixfy test` can cover it.")
-		return 1
-	}
+	tc.robolectric = robolectric
 	// Two flag pairs that used to be silently ignored (P2-02): --init
 	// scaffolds tests and never compiles anything, so --list (list
 	// the tests already there) and --no-build (skip a build that
@@ -253,6 +253,28 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 	testCp := append([]string{}, compileClasspath...)
 	testCp = append(testCp, tc.fs.BuildClassesDir())
 	testCp = append(testCp, consoleJars...)
+	if tc.robolectric {
+		roboJars, err := tc.resolveTool(res, "org.robolectric:robolectric:4.14.1")
+		if err != nil {
+			tc.lgr.Err(fmt.Sprintf("Could not fetch Robolectric: %v", err))
+			return 1
+		}
+		testCp = append(testCp, roboJars...)
+		tc.lgr.Log("Robolectric on the test classpath — android.* shadows are available")
+	}
+	if os.Getenv("AIXFY_TEST_COVERAGE") == "1" {
+		tc.coverage = true
+		agentJars, err := tc.resolveTool(res, "org.jacoco:org.jacoco.agent:0.8.12")
+		if err != nil {
+			tc.lgr.Err(fmt.Sprintf("Could not fetch JaCoCo agent: %v", err))
+			return 1
+		}
+		for _, j := range agentJars {
+			if strings.Contains(filepath.Base(j), "agent") {
+				tc.jacocoAgent = j
+			}
+		}
+	}
 
 	// Compile the test sources into a fresh test-classes dir.
 	testClassesDir := tc.fs.TestClassesDir()
@@ -2180,13 +2202,19 @@ func (tc *TestCommand) runTests(bc *BuildCommand, consoleJar string, testCp []st
 	// --scan-classpath root is silently ignored and no tests are found.
 	runtimeCp := append([]string{}, testCp...)
 	runtimeCp = append(runtimeCp, testClassesDir)
-	args := []string{
+	var args []string
+	if tc.coverage && tc.jacocoAgent != "" {
+		execFile := filepath.Join(tc.fs.DotAIXFYDir(), "jacoco.exec")
+		args = append(args, "-javaagent:"+tc.jacocoAgent+"=destfile="+execFile)
+		defer tc.lgr.Log("Coverage data: " + execFile + " (open with JaCoCo report tools)")
+	}
+	args = append(args,
 		"-jar", consoleJar,
 		"execute",
 		"--classpath", strings.Join(runtimeCp, getCpSeparator()),
 		"--reports-dir", reportsDir,
 		"--details", "summary",
-	}
+	)
 	// --scan-classpath and --select-class cannot be combined: with a
 	// filter, select the chosen classes explicitly; otherwise scan the
 	// whole test-classes dir.
