@@ -105,6 +105,12 @@ func newGitCmd() *cobra.Command {
 		Use:     "git",
 		Short:   "Source control: clone, status, commit, push, pull, branches (built in, no git binary needed)",
 		GroupID: "tooling",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf("unknown command %q for %q — run `aixfy git --help` for the command list", args[0], cmd.CommandPath())
+			}
+			return cmd.Help()
+		},
 	}
 
 	statusCmd := &cobra.Command{

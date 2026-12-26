@@ -201,7 +201,12 @@ func newDaemonConfigCmd() *cobra.Command {
 		Use:   "daemon",
 		Short: "Turn the warm build daemons on or off for every build on this machine.",
 		Long:  "The five warm daemons (Kotlin, Xtend, javac, R8, D8) keep one JVM per tool hot across builds, so repeat builds skip the compiler JVM startup — a Kotlin edit compiles in ~1s instead of ~17s cold, for example. They are on by default on desktop and Android alike. Together they hold about 1.09 GB of RAM while running; each one exits by itself after 1800s idle.\n\n`aixfy daemon disable` turns them off persistently for every later build on this machine (for a machine that cannot spare the RAM), and `aixfy daemon enable` turns them back on — no per-shell environment variables either way. A per-tool environment variable (AIXFY_KOTLIN_DAEMON=1 and friends) still overrides the config in both directions, and --no-daemon / AIXFY_NO_DAEMON=1 on a build always wins. The individual *-daemon commands (kotlin-daemon, xtend-daemon, javac-daemon, r8-daemon, d8-daemon) start, stop and inspect each daemon by hand.",
-		Args:  noPositionalArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf("unknown command %q for %q — run `aixfy daemon --help` for the command list", args[0], cmd.CommandPath())
+			}
+			return cmd.Help()
+		},
 	}
 	enableCmd := &cobra.Command{
 		Use:   "enable",
