@@ -589,7 +589,7 @@ public class GitActivity extends Activity {
                 logLines, getString(R.string.git_no_commits));
     }
 
-    // Bottom navigation: Home, Editor, Repos, Git, Settings.
+    // Bottom navigation: Home, Repos, Git, Settings.
     private View bottomNav(String active) {
         LinearLayout nav = row();
         nav.setBackgroundColor(Palette.card);
@@ -600,14 +600,6 @@ public class GitActivity extends Activity {
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(intent);
             finish();
-        }));
-        nav.addView(navItem(IconView.CODE, "Editor", active, v -> {
-            if (accountMode) {
-                Toasts.show(this, "Open a project first",
-                        Toast.LENGTH_SHORT);
-            } else {
-                EditorActivity.start(this, projectDir);
-            }
         }));
         nav.addView(navItem(IconView.FOLDER, "Repos", active, v -> {
             if (GitHubAccount.isConnected(this)) {
@@ -3294,15 +3286,11 @@ public class GitActivity extends Activity {
         };
     }
 
-    /** Teal button with an optional icon drawn left of the label. */
+    /** Teal button with an optional icon beside the label. */
     private Button tealButton(String label, int icon,
                               View.OnClickListener onClick) {
-        Button button = baseButton(label, Palette.onPrimary, Palette.primary);
-        if (icon != 0) {
-            button.setCompoundDrawablesWithIntrinsicBounds(
-                    new IconDrawable(icon, Palette.onPrimary, dp(19)), null, null, null);
-            button.setCompoundDrawablePadding(dp(8));
-        }
+        Button button = baseButton(label, Palette.onPrimary, Palette.primary,
+                icon, Palette.onPrimary);
         if (onClick != null) {
             button.setOnClickListener(onClick);
         }
@@ -3311,7 +3299,7 @@ public class GitActivity extends Activity {
     }
 
     private Button darkButton(String label, View.OnClickListener onClick) {
-        Button button = baseButton(label, Palette.text, Palette.card);
+        Button button = baseButton(label, Palette.text, Palette.card, 0, 0);
         button.setBackground(cardBg(14, Palette.card, Palette.border));
         button.setOnClickListener(onClick);
         buttons.add(button);
@@ -3320,15 +3308,19 @@ public class GitActivity extends Activity {
 
     private Button darkButtonWithIcon(String label, int icon,
                                       View.OnClickListener onClick) {
-        Button button = darkButton(label, onClick);
-        button.setCompoundDrawablesWithIntrinsicBounds(
-                new IconDrawable(icon, Palette.text, dp(19)), null, null, null);
-        button.setCompoundDrawablePadding(dp(8));
+        Button button = baseButton(label, Palette.text, Palette.card,
+                icon, Palette.text);
+        button.setBackground(cardBg(14, Palette.card, Palette.border));
+        button.setOnClickListener(onClick);
+        buttons.add(button);
         return button;
     }
 
-    private Button baseButton(String label, int fg, int bg) {
-        Button button = new Button(this);
+    private Button baseButton(String label, int fg, int bg,
+                              int icon, int iconColor) {
+        Button button = icon != 0
+                ? new IconLabelButton(icon, iconColor)
+                : new Button(this);
         button.setText(label);
         button.setAllCaps(false);
         button.setTextSize(16);
@@ -3444,31 +3436,49 @@ public class GitActivity extends Activity {
     // Icons, drawn in code (no shared drawables touched)
     // ------------------------------------------------------------------
 
-    /** The same drawing as a Drawable, for button compound icons. */
-    private final class IconDrawable extends android.graphics.drawable.Drawable {
-        private final int type;
-        private final int color;
-        private final int size;
+    /**
+     * Button whose icon sits right beside the label, the pair
+     * centered together. A compound drawable would stick to the
+     * left edge while the label centers on its own.
+     */
+    private final class IconLabelButton extends Button {
+        private final int icon;
+        private final int iconColor;
+        private final int iconSize = dp(19);
+        private final int gap = dp(8);
 
-        IconDrawable(int type, int color, int size) {
-            this.type = type;
-            this.color = color;
-            this.size = size;
+        IconLabelButton(int icon, int iconColor) {
+            super(GitActivity.this);
+            this.icon = icon;
+            this.iconColor = iconColor;
         }
 
         @Override
-        public void draw(Canvas canvas) {
-            IconView.drawIcon(canvas, type, color, size);
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            super.onMeasure(widthSpec, heightSpec);
+            if (MeasureSpec.getMode(widthSpec) != MeasureSpec.EXACTLY) {
+                setMeasuredDimension(
+                        getMeasuredWidth() + iconSize + gap,
+                        getMeasuredHeight());
+            }
         }
 
-        @Override public void setAlpha(int alpha) { }
-        @Override public void setColorFilter(android.graphics.ColorFilter filter) { }
-        @Override public int getOpacity() {
-            return android.graphics.PixelFormat.TRANSLUCENT;
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float shift = (iconSize + gap) / 2f;
+            canvas.save();
+            canvas.translate(shift, 0);
+            super.onDraw(canvas);
+            canvas.restore();
+            float textWidth = getPaint().measureText(getText().toString());
+            float left = Math.max(getPaddingLeft(),
+                    (getWidth() - textWidth - iconSize - gap) / 2f);
+            float top = (getHeight() - iconSize) / 2f;
+            canvas.save();
+            canvas.translate(left, top);
+            IconView.drawIcon(canvas, icon, iconColor, iconSize);
+            canvas.restore();
         }
-
-        @Override public int getIntrinsicWidth() { return size; }
-        @Override public int getIntrinsicHeight() { return size; }
     }
 
     private static final class IconView extends View {

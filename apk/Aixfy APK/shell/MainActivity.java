@@ -168,7 +168,6 @@ public class MainActivity extends Activity {
             searchInput.setText("");
             projectList.smoothScrollToPosition(0);
         });
-        findViewById(R.id.nav_editor).setOnClickListener(v -> openRecentInEditor());
         findViewById(R.id.nav_repos).setOnClickListener(v -> {
             if (projectsDir != null) {
                 GitActivity.startAccount(this, projectsDir);
@@ -362,28 +361,6 @@ public class MainActivity extends Activity {
         return name == null || name.isEmpty() ? base : base + ", " + name;
     }
 
-    /** Bottom-nav Editor: opens the most recent project. */
-    private void openRecentInEditor() {
-        if (projects.isEmpty()) {
-            Toasts.show(this, "Create a project first",
-                    Toast.LENGTH_SHORT);
-            showCreateDialog();
-            return;
-        }
-        File dir = projects.get(0).dir;
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putLong("last_opened:" + dir.getAbsolutePath(),
-                        System.currentTimeMillis())
-                .apply();
-        try {
-            EditorActivity.start(this, dir);
-        } catch (Throwable e) {
-            CrashLog.log(this, e);
-            Toasts.show(this, getString(R.string.editor_open_failed)
-                    + " (" + CrashLog.shortCauseChain(e) + ")",
-                    Toast.LENGTH_LONG);
-        }
-    }
 
     // ------------------------------------------------------------------
     // Stitch styling helpers (shared drawables stay untouched)

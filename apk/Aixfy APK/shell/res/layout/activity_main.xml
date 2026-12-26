@@ -425,16 +425,16 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:paddingTop="18dp">
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="14dp">
 
             <ImageView
                 android:id="@+id/home_logo"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:contentDescription="@string/app_name"
-                android:padding="11dp"
+                android:padding="9dp"
                 android:src="@drawable/ic_code"
                 android:tint="@color/aixfy_primary" />
 
@@ -446,7 +446,7 @@
                 android:fontFamily="sans-serif-medium"
                 android:text="@string/app_name"
                 android:textColor="@color/aixfy_text"
-                android:textSize="21sp" />
+                android:textSize="17sp" />
 
             <LinearLayout
                 android:id="@+id/sdk_pill"
@@ -475,11 +475,11 @@
 
             <ImageButton
                 android:id="@+id/btn_menu"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_marginStart="10dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
                 android:contentDescription="@string/more_options"
-                android:padding="12dp"
+                android:padding="10dp"
                 android:src="@drawable/ic_more_vert"
                 android:tint="@color/aixfy_text" />
         </LinearLayout>
@@ -488,29 +488,29 @@
             android:id="@+id/txt_greeting"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="20dp"
-            android:layout_marginTop="22dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginTop="18dp"
             android:fontFamily="sans-serif-medium"
             android:textColor="@color/aixfy_text"
-            android:textSize="30sp" />
+            android:textSize="25sp" />
 
         <TextView
             android:id="@+id/txt_home_subtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="20dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
             android:layout_marginTop="6dp"
             android:textColor="@color/aixfy_muted"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/txt_folder_path"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="20dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
             android:layout_marginTop="4dp"
             android:ellipsize="middle"
             android:singleLine="true"
@@ -522,10 +522,10 @@
         <LinearLayout
             android:id="@+id/search_box"
             android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="20dp"
-            android:layout_marginTop="20dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginTop="16dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="16dp"
@@ -550,22 +550,22 @@
                 android:singleLine="true"
                 android:textColor="@color/aixfy_text"
                 android:textColorHint="@color/aixfy_muted"
-                android:textSize="15sp" />
+                android:textSize="14sp" />
         </LinearLayout>
 
         <!-- New Project + Clone Repo -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="20dp"
-            android:layout_marginTop="14dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginTop="12dp"
             android:orientation="horizontal">
 
             <LinearLayout
                 android:id="@+id/btn_new_project"
                 android:layout_width="0dp"
-                android:layout_height="60dp"
+                android:layout_height="50dp"
                 android:layout_weight="1"
                 android:clickable="true"
                 android:focusable="true"
@@ -573,8 +573,8 @@
                 android:orientation="horizontal">
 
                 <ImageView
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:contentDescription="@string/home_create"
                     android:src="@drawable/ic_add"
                     android:tint="@color/aixfy_on_primary" />
@@ -585,14 +585,14 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="New Project"
                     android:textColor="@color/aixfy_on_primary"
-                    android:textSize="16sp" />
+                    android:textSize="15sp" />
             </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/btn_clone_home"
                 android:layout_width="0dp"
-                android:layout_height="60dp"
-                android:layout_marginStart="14dp"
+                android:layout_height="50dp"
+                android:layout_marginStart="12dp"
                 android:layout_weight="1"
                 android:clickable="true"
                 android:focusable="true"
@@ -600,8 +600,8 @@
                 android:orientation="horizontal">
 
                 <ImageView
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:contentDescription="@string/home_clone"
                     android:src="@drawable/ic_clone"
                     android:tint="@color/aixfy_primary" />
@@ -612,17 +612,17 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="Clone Repo"
                     android:textColor="@color/aixfy_text"
-                    android:textSize="16sp" />
+                    android:textSize="15sp" />
             </LinearLayout>
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="20dp"
-            android:layout_marginTop="26dp"
-            android:layout_marginBottom="14dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginTop="20dp"
+            android:layout_marginBottom="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -633,7 +633,7 @@
                 android:fontFamily="sans-serif-medium"
                 android:text="Recent Projects"
                 android:textColor="@color/aixfy_text"
-                android:textSize="19sp" />
+                android:textSize="17sp" />
 
             <TextView
                 android:id="@+id/btn_view_all"
@@ -655,8 +655,8 @@
             android:clipToPadding="false"
             android:divider="@null"
             android:dividerHeight="0dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:paddingBottom="16dp" />
 
         <LinearLayout
@@ -686,7 +686,7 @@
                 android:gravity="center"
                 android:lineSpacingMultiplier="1.35"
                 android:textColor="@color/aixfy_muted"
-                android:textSize="15sp" />
+                android:textSize="14sp" />
         </LinearLayout>
 
         <!-- Bottom nav -->
@@ -695,8 +695,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingTop="10dp"
-            android:paddingBottom="12dp">
+            android:paddingTop="8dp"
+            android:paddingBottom="10dp">
 
             <LinearLayout
                 android:id="@+id/nav_home"
@@ -708,8 +708,8 @@
                 android:gravity="center"
                 android:orientation="vertical">
                 <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
                     android:contentDescription="Home"
                     android:src="@drawable/ic_folder_open"
                     android:tint="@color/aixfy_primary" />
@@ -722,29 +722,6 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <LinearLayout
-                android:id="@+id/nav_editor"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:contentDescription="Editor"
-                    android:src="@drawable/ic_code"
-                    android:tint="@color/aixfy_muted" />
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Editor"
-                    android:textColor="@color/aixfy_muted"
-                    android:textSize="12sp" />
-            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/nav_repos"
@@ -756,8 +733,8 @@
                 android:gravity="center"
                 android:orientation="vertical">
                 <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
                     android:contentDescription="Repos"
                     android:src="@drawable/ic_folder"
                     android:tint="@color/aixfy_muted" />
@@ -780,8 +757,8 @@
                 android:gravity="center"
                 android:orientation="vertical">
                 <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
                     android:contentDescription="Git"
                     android:src="@drawable/ic_clone"
                     android:tint="@color/aixfy_muted" />
@@ -804,8 +781,8 @@
                 android:gravity="center"
                 android:orientation="vertical">
                 <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
                     android:contentDescription="@string/home_settings"
                     android:src="@drawable/ic_settings"
                     android:tint="@color/aixfy_muted" />
@@ -826,8 +803,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:layout_marginStart="20dp"
-        android:layout_marginEnd="20dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
         android:layout_marginBottom="96dp"
         android:padding="16dp"
         android:textColor="@color/aixfy_text"
