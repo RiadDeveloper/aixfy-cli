@@ -37,6 +37,8 @@ import java.util.Locale;
  */
 public class MigrateActivity extends Activity {
 
+    private String themeAtCreate;
+
     public static final String EXTRA_PROJECTS_DIR = "com.riaddeveloper.aixfy.PROJECTS_DIR";
 
     private static final int REQ_MIGRATE_PICK = 2001;
@@ -78,8 +80,15 @@ public class MigrateActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        themeAtCreate = AppSettings.getTheme(this);
         String dirPath = getIntent().getStringExtra(EXTRA_PROJECTS_DIR);
         if (dirPath == null || dirPath.isEmpty()) {
             Toasts.show(this, R.string.migrate_failed, Toast.LENGTH_LONG);

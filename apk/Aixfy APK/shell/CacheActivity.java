@@ -59,6 +59,8 @@ import java.util.Locale;
  */
 public class CacheActivity extends Activity {
 
+    private String themeAtCreate;
+
     public static final String EXTRA_PROJECT_DIR = "project_dir";
 
     // Stitch palette.
@@ -129,8 +131,15 @@ public class CacheActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        themeAtCreate = AppSettings.getTheme(this);
         setContentView(R.layout.activity_cache);
         findViewById(R.id.btn_back).setOnClickListener(v -> finish());
         findViewById(R.id.btn_refresh).setOnClickListener(v -> load());

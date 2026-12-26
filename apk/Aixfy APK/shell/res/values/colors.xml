@@ -92,4 +92,5 @@
     <color name="aixfy_amber_container">#FEF3C7</color>
     <color name="aixfy_blue">#0284C7</color>
     <color name="aixfy_blue_container">#E0F2FE</color>
+    <color name="aixfy_highlight">#2600796B</color>
 </resources>

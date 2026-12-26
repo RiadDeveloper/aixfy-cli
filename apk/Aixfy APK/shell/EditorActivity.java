@@ -2541,12 +2541,13 @@ public class EditorActivity extends Activity {
         if (problemsPanel.getVisibility() == View.VISIBLE) {
             problemsDismissed = true;
             exitProblemSelection();
-            problemsPanel.setVisibility(View.GONE);
+            Anim.out(problemsPanel);
             updateProblemsUi();
             return;
         }
         problemsDismissed = false;
         problemsPanel.setVisibility(View.VISIBLE);
+        Anim.in(problemsPanel);
         setPanelHeight(problemsPanel,
                 problemsPanel.getLayoutParams().height, PROBLEMS_MIN_DP);
         updateProblemsUi();
@@ -2578,6 +2579,7 @@ public class EditorActivity extends Activity {
         if (autoOpen && !problems.isEmpty()) {
             problemsDismissed = false;
             problemsPanel.setVisibility(View.VISIBLE);
+            Anim.in(problemsPanel);
             setPanelHeight(problemsPanel,
                     problemsPanel.getLayoutParams().height, PROBLEMS_MIN_DP);
         }
@@ -3194,7 +3196,12 @@ public class EditorActivity extends Activity {
      */
     private void toggleTerminalPanel() {
         boolean show = terminalPanel.getVisibility() != View.VISIBLE;
-        terminalPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            terminalPanel.setVisibility(View.VISIBLE);
+            Anim.in(terminalPanel);
+        } else {
+            Anim.out(terminalPanel);
+        }
         if (show) {
             setPanelHeight(terminalPanel,
                     terminalPanel.getLayoutParams().height, TERMINAL_MIN_DP);

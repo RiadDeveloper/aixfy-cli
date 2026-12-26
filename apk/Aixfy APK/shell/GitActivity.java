@@ -372,6 +372,7 @@ public class GitActivity extends Activity {
 
         root.addView(bottomNav("Git"));
         setContentView(root);
+        Anim.in(root);
         updateAccountCard();
         renderStatus();
         setBusy(busy);
@@ -1359,6 +1360,7 @@ public class GitActivity extends Activity {
 
         root.addView(bottomNav("Repos"));
         setContentView(root);
+        Anim.in(root);
         renderRepos();
         fetchAccount(false);
     }
@@ -1723,6 +1725,7 @@ public class GitActivity extends Activity {
             actions.addView(stage);
             root.addView(actions);
             setContentView(root);
+        Anim.in(root);
         });
     }
 
@@ -1924,6 +1927,7 @@ public class GitActivity extends Activity {
         body.addView(actions);
 
         setContentView(root);
+        Anim.in(root);
         setBusy(busy);
     }
 
@@ -2186,6 +2190,7 @@ public class GitActivity extends Activity {
         body.addView(existing);
 
         setContentView(root);
+        Anim.in(root);
         setBusy(busy);
     }
 
@@ -2449,6 +2454,7 @@ public class GitActivity extends Activity {
                 query.trim().toLowerCase(Locale.ROOT));
 
         setContentView(root);
+        Anim.in(root);
         setBusy(busy);
     }
 

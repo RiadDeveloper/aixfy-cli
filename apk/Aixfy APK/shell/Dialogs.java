@@ -704,6 +704,7 @@ public final class Dialogs {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         Window window = dialog.getWindow();
         if (window != null) {
+            window.setWindowAnimations(R.style.Anim_Aixfy_Dialog);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);

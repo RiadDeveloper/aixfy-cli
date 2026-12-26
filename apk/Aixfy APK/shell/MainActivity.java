@@ -785,7 +785,7 @@ public class MainActivity extends Activity {
         header.setGravity(android.view.Gravity.CENTER_VERTICAL);
         ImageButton close = new ImageButton(this);
         close.setImageResource(R.drawable.ic_arrow_back);
-        close.setColorFilter(Color.WHITE);
+        close.setColorFilter(Palette.text);
         close.setBackground(roundBg(Palette.card, 14, Palette.border));
         close.setPadding(dp(11), dp(11), dp(11), dp(11));
         close.setContentDescription(getString(R.string.close));
@@ -997,7 +997,7 @@ public class MainActivity extends Activity {
 
     private void styleField(EditText input) {
         input.setBackground(roundBg(Palette.elevated, 14, null));
-        input.setTextColor(Color.WHITE);
+        input.setTextColor(Palette.text);
         input.setHintTextColor(Palette.muted);
         input.setTextSize(15);
         input.setPadding(dp(16), 0, dp(16), 0);

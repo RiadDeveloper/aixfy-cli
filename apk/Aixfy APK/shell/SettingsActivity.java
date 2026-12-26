@@ -48,6 +48,8 @@ import java.util.Locale;
  */
 public class SettingsActivity extends Activity {
 
+    private String themeAtCreate;
+
     public static void start(Context context) {
         context.startActivity(new Intent(context, SettingsActivity.class));
     }
@@ -64,8 +66,15 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        themeAtCreate = AppSettings.getTheme(this);
         setContentView(R.layout.activity_settings);
         findViewById(R.id.btn_back).setOnClickListener(v -> finish());
 

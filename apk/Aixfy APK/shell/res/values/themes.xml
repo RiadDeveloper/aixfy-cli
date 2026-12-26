@@ -33,18 +33,34 @@
         <item name="android:dialogTheme">@style/Theme.Aixfy.Dialog</item>
         <item name="android:popupMenuStyle">@style/Theme.Aixfy.Popup</item>
         <item name="android:listPopupWindowStyle">@style/Theme.Aixfy.ListPopup</item>
-        <item name="android:colorControlHighlight">#2648F5E2</item>
+        <item name="android:colorControlHighlight">@color/aixfy_highlight</item>
+        <item name="android:windowAnimationStyle">@style/Anim.Aixfy.Window</item>
+    </style>
+
+    <!-- Screen change: gentle slide and fade both ways. -->
+    <style name="Anim.Aixfy.Window" parent="">
+        <item name="android:activityOpenEnterAnimation">@anim/slide_in_right</item>
+        <item name="android:activityOpenExitAnimation">@anim/slide_out_left</item>
+        <item name="android:activityCloseEnterAnimation">@anim/slide_in_left</item>
+        <item name="android:activityCloseExitAnimation">@anim/slide_out_right</item>
+    </style>
+
+    <!-- Dialogs scale and fade in and out. -->
+    <style name="Anim.Aixfy.Dialog" parent="">
+        <item name="android:windowEnterAnimation">@anim/dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/dialog_exit</item>
     </style>
 
     <!-- Every system dialog in the Stitch card look, both themes:
          card window, palette text, teal buttons. -->
     <style name="Theme.Aixfy.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowAnimationStyle">@style/Anim.Aixfy.Dialog</item>
         <item name="android:windowBackground">@drawable/bg_dialog</item>
         <item name="android:textColorPrimary">@color/aixfy_text</item>
         <item name="android:textColorSecondary">@color/aixfy_muted</item>
         <item name="android:colorPrimary">@color/aixfy_primary</item>
         <item name="android:colorAccent">@color/aixfy_primary</item>
-        <item name="android:colorControlHighlight">#2648F5E2</item>
+        <item name="android:colorControlHighlight">@color/aixfy_highlight</item>
         <item name="android:buttonBarButtonStyle">@style/Widget.Aixfy.DialogButton</item>
         <item name="android:borderlessButtonStyle">@style/Widget.Aixfy.DialogButton</item>
         <item name="android:textAppearanceListItem">@style/Text.Aixfy.DialogItem</item>
@@ -70,7 +86,7 @@
         <item name="android:popupBackground">@drawable/bg_popup</item>
         <item name="android:textColorPrimary">@color/aixfy_text</item>
         <item name="android:textColorSecondary">@color/aixfy_muted</item>
-        <item name="android:colorControlHighlight">#2648F5E2</item>
+        <item name="android:colorControlHighlight">@color/aixfy_highlight</item>
         <item name="android:textAppearanceListItem">@style/Text.Aixfy.DialogItem</item>
         <item name="android:textAppearanceListItemSmall">@style/Text.Aixfy.DialogItem</item>
     </style>
@@ -78,7 +94,7 @@
     <style name="Theme.Aixfy.ListPopup" parent="android:Widget.Material.ListPopupWindow">
         <item name="android:popupBackground">@drawable/bg_popup</item>
         <item name="android:textColorPrimary">@color/aixfy_text</item>
-        <item name="android:colorControlHighlight">#2648F5E2</item>
+        <item name="android:colorControlHighlight">@color/aixfy_highlight</item>
     </style>
 
     <!-- Headline / title / body type scale (sp). -->
