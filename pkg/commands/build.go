@@ -2966,7 +2966,14 @@ func (bc *BuildCommand) logWarningsRecap() {
 		shown = shown[:5]
 	}
 	for _, w := range shown {
-		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("·") + " " + w)
+		// One short line each: the full warning already printed
+		// inline, so the recap only needs to remind, not repeat
+		// a multi-line block or a 500-character line whole.
+		line, _, _ := strings.Cut(w, "\n")
+		if r := []rune(line); len(r) > 140 {
+			line = string(r[:139]) + "…"
+		}
+		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("·") + " " + line)
 	}
 	if len(warns) > 5 {
 		bc.lgr.Log(fmt.Sprintf("    … and %d more — see the full log above.", len(warns)-5))

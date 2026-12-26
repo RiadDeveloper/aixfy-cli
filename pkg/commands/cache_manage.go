@@ -944,19 +944,30 @@ func printCacheListHuman(list cacheListJSON) {
 	fmt.Println("Clear one with: aixfy cache clear <category>")
 }
 
-func printCacheDepsHuman(list cacheDepsJSON) {
+func printCacheDepsHuman(list cacheDepsJSON, all bool) {
 	if len(list.Dependencies) == 0 {
 		fmt.Println("No downloaded dependencies cached yet.")
 		return
 	}
-	fmt.Printf("Downloaded dependencies (%s)\n", formatBytes(list.TotalBytes))
-	for _, dep := range list.Dependencies {
+	deps := list.Dependencies
+	fmt.Printf("Downloaded dependencies: %d (%s)\n", len(deps), formatBytes(list.TotalBytes))
+	if !all && len(deps) > 25 {
+		// The full list runs to hundreds of lines; the biggest
+		// ones are what a person cleaning space needs first.
+		sorted := append([]cacheDepJSON(nil), deps...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].Bytes > sorted[j].Bytes })
+		deps = sorted[:25]
+	}
+	for _, dep := range deps {
 		used := ""
 		if len(dep.UsedBy) > 0 {
 			used = "  (used by this project)"
 		}
 		fmt.Printf("  %s:%s:%s  %s  [%s]%s\n", dep.Group, dep.Artifact, dep.Version,
 			formatBytes(dep.Bytes), strings.Join(dep.Locations, ", "), used)
+	}
+	if len(deps) < len(list.Dependencies) {
+		fmt.Printf("  … and %d more — `aixfy cache deps --all` shows every one.\n", len(list.Dependencies)-len(deps))
 	}
 	fmt.Println("Remove one with: aixfy cache deps remove <group:artifact:version>")
 }
@@ -966,9 +977,10 @@ func newCacheCmd() *cobra.Command {
 		list := cacheList(fs)
 		return list, func() { printCacheListHuman(list) }, nil
 	})
+	var depsAll bool
 	depsRun := cacheRun("cache deps", func(fs *services.FileService) (any, func(), error) {
 		list := cacheDepsList(fs)
-		return list, func() { printCacheDepsHuman(list) }, nil
+		return list, func() { printCacheDepsHuman(list, depsAll) }, nil
 	})
 
 	cacheCmd := &cobra.Command{
@@ -1028,6 +1040,7 @@ Bare "aixfy cache" lists the categories with their sizes. The JSON form (--forma
 			return nil
 		},
 	}
+	depsCmd.Flags().BoolVar(&depsAll, "all", false, "Show every downloaded dependency, not just the 25 biggest.")
 
 	removeCmd := &cobra.Command{
 		Use:   "remove <group:artifact:version>",
