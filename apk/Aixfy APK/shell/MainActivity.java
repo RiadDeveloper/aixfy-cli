@@ -38,7 +38,6 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Arrays;
@@ -674,7 +673,7 @@ public class MainActivity extends Activity {
             File head = new File(git, "HEAD");
             if (git.isFile()) {
                 // Worktree/submodule: ".git" file points at the real dir.
-                String pointer = new String(Files.readAllBytes(git.toPath()),
+                String pointer = new String(FileIo.readFileBytes(git),
                         StandardCharsets.UTF_8).trim();
                 if (!pointer.startsWith("gitdir:")) {
                     return null;
@@ -688,7 +687,7 @@ public class MainActivity extends Activity {
             if (!head.isFile()) {
                 return null;
             }
-            String text = new String(Files.readAllBytes(head.toPath()),
+            String text = new String(FileIo.readFileBytes(head),
                     StandardCharsets.UTF_8).trim();
             String prefix = "ref: refs/heads/";
             return text.startsWith(prefix) ? text.substring(prefix.length()) : null;

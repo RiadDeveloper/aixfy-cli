@@ -2312,8 +2312,7 @@ public class GitActivity extends Activity {
         File packed = new File(gitDir, "packed-refs");
         if (packed.isFile()) {
             try {
-                String text = new String(java.nio.file.Files.readAllBytes(
-                        packed.toPath()), StandardCharsets.UTF_8);
+                String text = new String(FileIo.readFileBytes(packed), StandardCharsets.UTF_8);
                 for (String line : text.split("\n")) {
                     int space = line.indexOf(' ');
                     if (space > 0) {
@@ -2364,8 +2363,7 @@ public class GitActivity extends Activity {
             }
             if (git.isFile()) {
                 try {
-                    String text = new String(java.nio.file.Files.readAllBytes(
-                            git.toPath()), StandardCharsets.UTF_8).trim();
+                    String text = new String(FileIo.readFileBytes(git), StandardCharsets.UTF_8).trim();
                     if (text.startsWith("gitdir:")) {
                         String path = text.substring(7).trim();
                         File target = new File(path);
@@ -2392,8 +2390,10 @@ public class GitActivity extends Activity {
         File log = new File(gitDir, "logs/" + refPath);
         if (log.isFile()) {
             try {
-                List<String> lines = java.nio.file.Files.readAllLines(
-                        log.toPath(), StandardCharsets.UTF_8);
+                String logText = new String(FileIo.readFileBytes(log),
+                        StandardCharsets.UTF_8);
+                List<String> lines = java.util.Arrays.asList(
+                        logText.split("\n"));
                 if (!lines.isEmpty()) {
                     String last = lines.get(lines.size() - 1);
                     int gt = last.indexOf('>');
