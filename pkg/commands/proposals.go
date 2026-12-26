@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"aixfy/pkg/config"
+
 	"github.com/spf13/cobra"
 )
 
@@ -133,10 +135,10 @@ func runExample(dir, out string) error {
 	}
 	zw := zip.NewWriter(f)
 	for name, body := range map[string]string{
-		"youngandroidproject/project.properties":                      props,
-		"src/appinventor/ai_example/" + projName + "/Screen1.scm":    "#|\n$JSON\n" + scm + "\n|#",
-		"src/appinventor/ai_example/" + projName + "/Screen1.bky":    `<xml xmlns="http://www.w3.org/1999/xhtml"></xml>`,
-		"src/appinventor/ai_example/" + projName + "/Screen1.yail":   "(define-form Screen1)\n",
+		"youngandroidproject/project.properties":                   props,
+		"src/appinventor/ai_example/" + projName + "/Screen1.scm":  "#|\n$JSON\n" + scm + "\n|#",
+		"src/appinventor/ai_example/" + projName + "/Screen1.bky":  `<xml xmlns="http://www.w3.org/1999/xhtml"></xml>`,
+		"src/appinventor/ai_example/" + projName + "/Screen1.yail": "(define-form Screen1)\n",
 	} {
 		w, err := zw.Create(name)
 		if err != nil {
@@ -372,18 +374,28 @@ func runPublish(dir, tag string) error {
 
 // 17 — deps audit: OSV vulnerabilities, licenses, CycloneDX SBOM.
 func runAudit(dir string) error {
-	yml, err := os.ReadFile(filepath.Join(dir, "aixfy.yml"))
+	cfg, err := config.LoadConfig(filepath.Join(dir, "aixfy.yml"))
 	if err != nil {
 		return err
 	}
+	// Declared coordinates only, from the parsed config. Scanning
+	// the raw file also matched the commented examples in the
+	// starter aixfy.yml, so audit queried libraries the project
+	// never declared.
 	var coords []string
-	for _, line := range strings.Split(string(yml), "\n") {
-		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-		parts := strings.Split(line, ":")
-		if len(parts) == 3 && strings.Contains(parts[0], ".") {
-			coords = append(coords, line)
+	seen := map[string]bool{}
+	declared := append(append(append([]string{}, cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...)
+	declared = append(declared, cfg.CompileTime...)
+	for _, dep := range declared {
+		dep = strings.TrimSpace(dep)
+		parts := strings.Split(dep, ":")
+		if len(parts) != 3 || seen[dep] {
+			continue
 		}
+		seen[dep] = true
+		coords = append(coords, dep)
 	}
+	sort.Strings(coords)
 	if len(coords) == 0 {
 		fmt.Println("✓ No Maven coordinates declared — nothing to audit")
 		return nil
@@ -393,6 +405,7 @@ func runAudit(dir string) error {
 	}
 	var sbomComps []map[string]any
 	problems := 0
+	unreachable := 0
 	client := &http.Client{Timeout: 30 * time.Second}
 	for _, coord := range coords {
 		p := strings.Split(coord, ":")
@@ -401,7 +414,7 @@ func runAudit(dir string) error {
 		body, _ := json.Marshal(map[string]any{"package": map[string]string{"purl": purl}})
 		resp, err := client.Post("https://api.osv.dev/v1/query", "application/json", bytes.NewReader(body))
 		if err != nil {
-			fmt.Printf("  ? %s — OSV unreachable (%v)\n", coord, err)
+			unreachable++
 			continue
 		}
 		var parsed struct {
@@ -417,6 +430,9 @@ func runAudit(dir string) error {
 				fmt.Printf("  ✗ %s — %s %s\n", coord, v.ID, v.Summary)
 			}
 		}
+	}
+	if unreachable > 0 {
+		fmt.Printf("  ? OSV unreachable — %d of %d not checked\n", unreachable, len(coords))
 	}
 	sbom := map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "components": sbomComps}
 	data, _ := json.MarshalIndent(sbom, "", "  ")

@@ -25,6 +25,10 @@ import (
 	"strconv"
 	"strings"
 
+	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
+	"aixfy/pkg/services"
+
 	"github.com/spf13/cobra"
 )
 
@@ -152,25 +156,56 @@ func runLSP(dir string) error {
 	}
 }
 
-// 16 — Error Prone / NullAway via javac plugin jars fetched on
-// demand into .AIXFY/tools, run over the sources.
+// 16 — Error Prone / NullAway as a javac plugin. The plugin jars
+// resolve through the Maven engine with their whole transitive
+// closure: fetching error_prone_core alone left its check-api and
+// dataflow classes missing, so the plugin died on startup. The
+// sources compile against the project's real compile classpath,
+// or every App Inventor import is an unresolved symbol.
 func runErrorProne(dir string) error {
-	toolsDir := filepath.Join(dir, ".AIXFY/tools")
-	os.MkdirAll(toolsDir, 0755)
-	jars := map[string]string{
-		"error_prone_core-2.36.0.jar": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_core/2.36.0/error_prone_core-2.36.0.jar",
-		"nullaway-0.12.1.jar":         "https://repo1.maven.org/maven2/com/uber/nullaway/nullaway/0.12.1/nullaway-0.12.1.jar",
+	cfg, err := config.LoadConfig(filepath.Join(dir, "aixfy.yml"))
+	if err != nil {
+		return err
 	}
+	res := resolver.NewArtifactResolver(cfg.Repositories)
+	defer res.CloseHttpConn()
 	var cp []string
-	for name, u := range jars {
-		dest := filepath.Join(toolsDir, name)
-		if _, err := os.Stat(dest); err != nil {
-			fmt.Println("Downloading", name, "…")
-			if err := fetchToDeps(u, dest); err != nil {
-				return fmt.Errorf("download %s: %v", name, err)
+	for _, coord := range []string{
+		"com.google.errorprone:error_prone_core:2.36.0",
+		"com.uber.nullaway:nullaway:0.12.1",
+	} {
+		resolved, err := res.ResolveArtifact(coord, resolver.ScopeCompile, nil)
+		if err != nil {
+			return fmt.Errorf("resolve %s: %v", coord, err)
+		}
+		for _, art := range resolved {
+			if art.Packaging == "pom" {
+				continue
+			}
+			p, err := res.DownloadArtifact(art)
+			if err != nil {
+				return fmt.Errorf("download %s: %v", art.Coordinate, err)
+			}
+			if p != "" {
+				cp = append(cp, p)
 			}
 		}
-		cp = append(cp, dest)
+	}
+	if len(cp) == 0 {
+		return fmt.Errorf("no Error Prone jars resolved")
+	}
+	lgr := services.NewLogger()
+	fs, err := services.NewFileService(dir, lgr)
+	if err != nil {
+		return err
+	}
+	lib, err := services.NewLibService(fs, lgr)
+	if err != nil {
+		return err
+	}
+	compileCp, err := NewBuildCommand(fs, lgr, lib).buildCompileClasspath(cfg)
+	if err != nil {
+		return fmt.Errorf("build the compile classpath: %v", err)
 	}
 	var sources []string
 	filepath.WalkDir(filepath.Join(dir, "src"), func(p string, d os.DirEntry, err error) error {
@@ -186,13 +221,16 @@ func runErrorProne(dir string) error {
 	if jh := os.Getenv("JAVA_HOME"); jh != "" {
 		javac = filepath.Join(jh, "bin/javac")
 	}
+	outDir := filepath.Join(dir, ".AIXFY/errorprone-classes")
+	os.MkdirAll(outDir, 0755)
 	args := []string{"-XDcompilePolicy=simple", "-processorpath", strings.Join(cp, string(os.PathListSeparator)),
-		"-Xplugin:ErrorProne", "-d", filepath.Join(dir, ".AIXFY/errorprone-classes")}
+		"-cp", strings.Join(compileCp, string(os.PathListSeparator)),
+		"-Xplugin:ErrorProne", "-d", outDir}
 	args = append(args, sources...)
 	cmd := exec.Command(javac, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("Error Prone found problems (see above) — NullAway jar is in .AIXFY/tools for -XepOpt:NullAway:AnnotatedPackages")
+		return fmt.Errorf("Error Prone found problems (see above)")
 	}
 	fmt.Println("✓ Error Prone clean")
 	return nil
