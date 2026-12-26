@@ -147,6 +147,18 @@
             android:tint="@color/aixfy_on_surface"
             android:visibility="gone" />
 
+        <!-- GitHub / source control for this project. -->
+        <ImageButton
+            android:id="@+id/btn_github"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_card"
+            android:contentDescription="GitHub"
+            android:padding="9dp"
+            android:src="@drawable/ic_source_control"
+            android:tint="@color/aixfy_on_surface" />
+
         <!-- Run: the teal pill from the design. Builds the project. -->
         <LinearLayout
             android:id="@+id/btn_build"

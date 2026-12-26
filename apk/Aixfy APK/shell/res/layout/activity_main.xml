@@ -723,29 +723,6 @@
             </LinearLayout>
 
 
-            <LinearLayout
-                android:id="@+id/nav_repos"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-                <ImageView
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:contentDescription="Repos"
-                    android:src="@drawable/ic_folder"
-                    android:tint="@color/aixfy_muted" />
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Repos"
-                    android:textColor="@color/aixfy_muted"
-                    android:textSize="12sp" />
-            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/nav_git"

@@ -168,11 +168,6 @@ public class MainActivity extends Activity {
             searchInput.setText("");
             projectList.smoothScrollToPosition(0);
         });
-        findViewById(R.id.nav_repos).setOnClickListener(v -> {
-            if (projectsDir != null) {
-                GitActivity.startAccount(this, projectsDir);
-            }
-        });
         findViewById(R.id.nav_git).setOnClickListener(v -> {
             File target = projects.isEmpty() ? projectsDir : projects.get(0).dir;
             if (target != null) {

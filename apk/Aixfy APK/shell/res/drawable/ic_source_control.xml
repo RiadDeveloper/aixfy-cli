@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source control branch icon, drawn by hand. Fill is black; tint in the layout. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M6,3a3,3 0,1 1,0 6,3 3,0 0,1 0,-6zM6,5a1,1 0,1 0,0 2,1 1,0 0,0 0,-2zM18,15a3,3 0,1 1,0 6,3 3,0 0,1 0,-6zM18,17a1,1 0,1 0,0 2,1 1,0 0,0 0,-2zM6,15a3,3 0,1 1,0 6,3 3,0 0,1 0,-6zM6,17a1,1 0,1 0,0 2,1 1,0 0,0 0,-2zM7,9h1v6H7zM17,8c0,4 -4,4 -7,5l-0.8,-1.8C12,10 15,10 15,8V5h2z" />
+</vector>

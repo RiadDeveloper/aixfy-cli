@@ -361,15 +361,22 @@ public class GitActivity extends Activity {
             commitRowParams.topMargin = dp(14);
             commitRow.setLayoutParams(commitRowParams);
             Button commit = tealButton("Commit", IconView.CHECK, v -> openCommitScreen());
-            commit.setLayoutParams(new LinearLayout.LayoutParams(0, dp(56), 1f));
+            commit.setLayoutParams(new LinearLayout.LayoutParams(0, dp(52), 1f));
             commitRow.addView(commit);
-            Button push = tealButton("Push", IconView.CLOUD,
+            Button push = tealButton("Push", IconView.UPLOAD,
                     v -> runGit(new String[]{"git", "push"}, true));
             LinearLayout.LayoutParams pushParams =
-                    new LinearLayout.LayoutParams(0, dp(56), 1f);
-            pushParams.leftMargin = dp(12);
+                    new LinearLayout.LayoutParams(0, dp(52), 1f);
+            pushParams.leftMargin = dp(10);
             push.setLayoutParams(pushParams);
             commitRow.addView(push);
+            Button pull = darkButtonWithIcon("Pull", IconView.DOWNLOAD,
+                    v -> runGit(new String[]{"git", "pull"}, true));
+            LinearLayout.LayoutParams pullParams =
+                    new LinearLayout.LayoutParams(0, dp(52), 1f);
+            pullParams.leftMargin = dp(10);
+            pull.setLayoutParams(pullParams);
+            commitRow.addView(pull);
             repoSection.addView(commitRow);
         }
 
@@ -589,7 +596,7 @@ public class GitActivity extends Activity {
                 logLines, getString(R.string.git_no_commits));
     }
 
-    // Bottom navigation: Home, Repos, Git, Settings.
+    // Bottom navigation: Home, Git, Settings.
     private View bottomNav(String active) {
         LinearLayout nav = row();
         nav.setBackgroundColor(Palette.card);
@@ -600,13 +607,6 @@ public class GitActivity extends Activity {
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(intent);
             finish();
-        }));
-        nav.addView(navItem(IconView.FOLDER, "Repos", active, v -> {
-            if (GitHubAccount.isConnected(this)) {
-                showRepos(false);
-            } else {
-                askConnect();
-            }
         }));
         nav.addView(navItem(IconView.BRANCH, "Git", active, v -> {
             if (screen != Screen.MAIN) {
@@ -694,16 +694,16 @@ public class GitActivity extends Activity {
             connect.setLayoutParams(params);
             accountActions.addView(connect);
         }
+        if (connected) {
+            Button myRepos = tealButton(getString(R.string.git_my_repos), 0,
+                    v -> showRepos(false));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+            params.topMargin = dp(16);
+            myRepos.setLayoutParams(params);
+            accountActions.addView(myRepos);
+        }
         if (accountMode) {
-            if (connected) {
-                Button myRepos = tealButton(getString(R.string.git_my_repos), 0,
-                        v -> showRepos(false));
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-                params.topMargin = dp(16);
-                myRepos.setLayoutParams(params);
-                accountActions.addView(myRepos);
-            }
             Button cloneUrl = darkButton(getString(R.string.git_clone_url),
                     v -> askCloneUrl());
             LinearLayout.LayoutParams cloneParams = new LinearLayout.LayoutParams(
@@ -3502,6 +3502,7 @@ public class GitActivity extends Activity {
         static final int PLUS = 18;
         static final int UPLOAD = 19;
         static final int MORE = 20;
+        static final int DOWNLOAD = 21;
 
         private final int type;
         private final int color;
@@ -3716,6 +3717,18 @@ public class GitActivity extends Activity {
                     path.moveTo(7 * s, 8.5f * s);
                     path.lineTo(12 * s, 3.5f * s);
                     path.lineTo(17 * s, 8.5f * s);
+                    path.moveTo(4.5f * s, 15 * s);
+                    path.lineTo(4.5f * s, 19.5f * s);
+                    path.lineTo(19.5f * s, 19.5f * s);
+                    path.lineTo(19.5f * s, 15 * s);
+                    canvas.drawPath(path, paint);
+                    break;
+                case DOWNLOAD:
+                    path.moveTo(12 * s, 4 * s);
+                    path.lineTo(12 * s, 15 * s);
+                    path.moveTo(7 * s, 10.5f * s);
+                    path.lineTo(12 * s, 15.5f * s);
+                    path.lineTo(17 * s, 10.5f * s);
                     path.moveTo(4.5f * s, 15 * s);
                     path.lineTo(4.5f * s, 19.5f * s);
                     path.lineTo(19.5f * s, 19.5f * s);

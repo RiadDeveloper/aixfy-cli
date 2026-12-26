@@ -446,6 +446,8 @@ public class EditorActivity extends Activity {
         requireView(R.id.btn_back).setOnClickListener(v -> onBackPressed());
         saveButton.setOnClickListener(v -> saveOpenFileManual());
         requireView(R.id.btn_build).setOnClickListener(v -> startBuild());
+        requireView(R.id.btn_github).setOnClickListener(
+                v -> GitActivity.start(this, projectDir));
         requireView(R.id.btn_terminal_toggle).setOnClickListener(v -> toggleTerminalPanel());
         requireView(R.id.btn_editor_menu).setOnClickListener(v -> showEditorMenu(v));
         requireView(R.id.btn_add_file).setOnClickListener(v -> showAddDialog(false));
