@@ -21,6 +21,7 @@ import (
 	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // docs_blocks_cache.go — content-hash cache for docs + block-image
@@ -166,6 +167,17 @@ func docsBlocksSharedPaths(dir, key string) (zipPath, metaPath string) {
 // that layer. Behaviour on a miss — including every error — is
 // exactly the uncached path.
 func generateDocsAndBlocks(rawDir, cwd, sharedDir, blockPNGCacheDir string, genDocs, blocks bool, targetPlatform string, shadowBlocks, force bool) error {
+	// Gallery hiding first, even on a cache hit or the
+	// neither-mode cleanup: block PNGs already on disk from an
+	// older build must stop showing up. The cache dirs hold PNGs
+	// too; on Android they are app-private, but the marker is
+	// harmless there and covers a shared-storage install.
+	ensureProjectNoMedia(cwd)
+	utils.EnsureNoMedia(sharedDir)
+	utils.EnsureNoMedia(blockPNGCacheDir)
+	if sharedDir != "" {
+		utils.EnsureNoMedia(filepath.Dir(sharedDir))
+	}
 	if !genDocs && !blocks {
 		if err := removeStaleDocumentation(cwd); err != nil {
 			return err
@@ -629,6 +641,7 @@ func storeDocsBlocksShared(sharedDir, cwd, key string, m *docsBlocksCacheManifes
 	if err := os.MkdirAll(sharedDir, 0755); err != nil {
 		return
 	}
+	utils.EnsureNoMedia(sharedDir)
 	zipPath, metaPath := docsBlocksSharedPaths(sharedDir, key)
 	if err := writeFileAtomic(zipPath, zipBytes, 0644); err != nil {
 		return

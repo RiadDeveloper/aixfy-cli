@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"aixfy/pkg/utils"
 )
 
 // png_cache.go — per-block PNG content cache (speed round
@@ -187,6 +189,8 @@ func (c *pngCache) put(key string, pngBytes []byte) {
 	if err := os.MkdirAll(shard, 0755); err != nil {
 		return
 	}
+	// Cached block PNGs must not reach the gallery either.
+	utils.EnsureNoMedia(c.dir)
 	tmp, err := os.CreateTemp(shard, ".tmp-*")
 	if err != nil {
 		return

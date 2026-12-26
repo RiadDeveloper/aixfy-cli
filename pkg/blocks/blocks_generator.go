@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"aixfy/pkg/utils"
 )
 
 // GenerateBlocksImages generates SVG blocks for each platform.
@@ -82,6 +84,14 @@ func GenerateBlocksImagesCached(componentsJsonPath string, projectDir string, sh
 			return fmt.Errorf("failed to clear stale block images for %s: %w", platform, err)
 		}
 	}
+
+	// Keep the block PNGs out of the Android gallery: .nomedia in
+	// out/ covers out/blocks below it. Not inside out/blocks
+	// itself — the docs/blocks cache verifies that tree's exact
+	// file set, and a marker there would read as a stray file.
+	outDir := filepath.Join(projectDir, "out")
+	_ = os.MkdirAll(outDir, 0755)
+	utils.EnsureNoMedia(outDir)
 
 	// The wipe runs before the empty check on purpose: a project
 	// whose components all went away must not keep its old PNGs

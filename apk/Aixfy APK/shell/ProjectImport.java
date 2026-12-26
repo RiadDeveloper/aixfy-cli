@@ -103,6 +103,37 @@ public final class ProjectImport {
         return null;
     }
 
+    /**
+     * Drops .nomedia into the project root (and out/ + .AIXFY/
+     * when they exist) so Android's media scanner keeps project
+     * images and generated block PNGs out of the gallery. The
+     * project lives in shared storage; without this every block
+     * image shows up there. Files are untouched — a file manager
+     * still sees them. Best-effort, never fails an import or the
+     * home scan; the CLI does the same on create and every build.
+     */
+    static void ensureNoMedia(File project) {
+        if (project == null || !project.isDirectory()) {
+            return;
+        }
+        writeNoMedia(project);
+        writeNoMedia(new File(project, "out"));
+        writeNoMedia(new File(project, ".AIXFY"));
+    }
+
+    private static void writeNoMedia(File dir) {
+        try {
+            if (dir.isDirectory()) {
+                File marker = new File(dir, ".nomedia");
+                if (!marker.exists()) {
+                    new FileOutputStream(marker).close();
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Gallery hiding must never break anything else.
+        }
+    }
+
     private static final int MAX_ENTRIES = 5000;
     private static final long MAX_TOTAL_BYTES = 200L * 1024 * 1024;
     private static final long MAX_FILE_BYTES = 50L * 1024 * 1024;
@@ -304,6 +335,7 @@ public final class ProjectImport {
         } catch (IOException e) {
             return "Could not copy the project: " + e.getMessage();
         }
+        ensureNoMedia(destDir);
         return null;
     }
 
@@ -390,12 +422,13 @@ public final class ProjectImport {
                     scaffoldYml(language, destDir, hasXtend));
             writeText(new File(destDir, "README.md"),
                     "# " + projectName + "\n\nImported into Aixfy from a source-tree ZIP.\n");
-            writeText(new File(destDir, ".gitignore"), "/out\n/.AIXFY\n");
+            writeText(new File(destDir, ".gitignore"), "/out\n/.AIXFY\n/.nomedia\n");
             writeText(new File(new File(destDir, "deps"), ".placeholder"),
                     "This directory stores your extension's local dependencies.");
         } catch (IOException e) {
             return "Could not write the project: " + e.getMessage();
         }
+        ensureNoMedia(destDir);
         return null;
     }
 

@@ -381,6 +381,9 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = ymlContent
 	filesToCreate[filepath.Join(projectDir, "README.md")] = readmeMd(pascalCasedName)
 	filesToCreate[filepath.Join(projectDir, ".gitignore")] = dotGitignore
+	// Keep project images (icon, later the block PNGs) out of the
+	// Android gallery; the project lives in shared storage there.
+	filesToCreate[filepath.Join(projectDir, ".nomedia")] = ""
 	filesToCreate[filepath.Join(projectDir, "deps", ".placeholder")] = "This directory stores your extension's local dependencies."
 
 	var normalizedJars []string
@@ -1523,6 +1526,7 @@ An App Inventor 2 extension created using AIXFY.
 
 const dotGitignore = `/out
 /.AIXFY
+/.nomedia
 `
 
 // intellijJavaLevel resolves the Java level for generated IntelliJ

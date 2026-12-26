@@ -1393,6 +1393,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	// Keep the project's images out of the Android gallery (the
+	// project sits in shared storage on a phone). Runs before the
+	// fingerprint skip too, so an unchanged old project still
+	// heals on its next build.
+	ensureProjectNoMedia(bc.fs.Cwd)
 	// A Kotlin project keeps .kotlin_module metadata even without
 	// --kt: Kotlin sources cannot work without it.
 	bc.keepKotlin = kt || cfg.Kotlin.Enabled

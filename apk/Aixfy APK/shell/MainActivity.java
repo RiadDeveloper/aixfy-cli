@@ -635,6 +635,13 @@ public class MainActivity extends Activity {
                 for (File child : children) {
                     if (child.isDirectory()
                             && !child.getName().startsWith(".")) {
+                        // Heal old projects here too: without
+                        // .nomedia their images and block PNGs
+                        // fill the gallery. Only real projects —
+                        // a stray folder is left alone.
+                        if (ProjectImport.configFile(child) != null) {
+                            ProjectImport.ensureNoMedia(child);
+                        }
                         found.add(new ProjectInfo(child,
                                 ProjectMeta.detectLanguage(child),
                                 child.lastModified(),
