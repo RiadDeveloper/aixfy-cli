@@ -2267,11 +2267,30 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums, projectComponen
 				strings.HasPrefix(base, "com.google.appinventor.components.common.")
 			if !isComponent {
 				for _, imp := range imports {
-					if strings.HasSuffix(imp, "."+base) &&
-						(strings.HasPrefix(imp, "com.google.appinventor.components.runtime.") ||
-							strings.HasPrefix(imp, "com.google.appinventor.components.common.")) {
+					runtimeImp := strings.HasPrefix(imp, "com.google.appinventor.components.runtime.") ||
+						strings.HasPrefix(imp, "com.google.appinventor.components.common.")
+					if !runtimeImp {
+						continue
+					}
+					if strings.HasSuffix(imp, "."+base) {
 						isComponent = true
 						break
+					}
+					// A wildcard runtime import also brings the
+					// component in: Map is MIT's map component
+					// there, not java.util.Map, so it must not
+					// get the "use YailDictionary" advice. Known
+					// Java collection names stay rejected.
+					if strings.HasSuffix(imp, ".*") {
+						switch base {
+						case "HashMap", "ArrayList", "HashSet", "Set", "Collection", "char",
+							"Character", "Boolean", "Integer", "Long", "Float", "Double", "Short", "Byte":
+						default:
+							isComponent = true
+						}
+						if isComponent {
+							break
+						}
 					}
 				}
 			}
