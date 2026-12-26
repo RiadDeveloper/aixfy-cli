@@ -83,6 +83,8 @@ public class MainActivity extends Activity {
 
     private File projectsDir;
     private final List<ProjectInfo> projects = new ArrayList<>();
+    private String languageFilter = "All";
+
     /** Projects after the search filter (what the list actually shows). */
     private final List<ProjectInfo> displayed = new ArrayList<>();
     private ProjectAdapter adapter;
@@ -397,6 +399,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_get_started)
                 .setBackground(roundBg(Palette.primary, 18, null));
         findViewById(R.id.sdk_pill).setBackground(roundBg(Palette.card, 999, Palette.border));
+        buildLanguageChips();
         findViewById(R.id.sdk_dot).setBackground(dotBg(Palette.success));
         findViewById(R.id.btn_menu).setBackground(roundBg(Palette.card, 14, Palette.border));
         findViewById(R.id.search_box).setBackground(roundBg(Palette.card, 16, Palette.border));
@@ -676,17 +679,53 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** All / Java / Kotlin / Xtend filter chips above the list. */
+    private void buildLanguageChips() {
+        LinearLayout row = findViewById(R.id.language_chips);
+        if (row == null) {
+            return;
+        }
+        row.removeAllViews();
+        for (String language : new String[]{"All", "Java", "Kotlin", "Xtend"}) {
+            TextView chip = new TextView(this);
+            chip.setText(language);
+            chip.setTextSize(13);
+            chip.setPadding(dp(14), dp(7), dp(14), dp(7));
+            boolean selected = language.equals(languageFilter);
+            chip.setTextColor(selected ? Palette.onPrimary : Palette.muted);
+            chip.setBackground(selected
+                    ? roundBg(Palette.primary, 999, null)
+                    : roundBg(Palette.card, 999, Palette.border));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (row.getChildCount() > 0) {
+                params.leftMargin = dp(8);
+            }
+            chip.setLayoutParams(params);
+            chip.setOnClickListener(v -> {
+                languageFilter = language;
+                buildLanguageChips();
+                applyFilter(searchInput == null ? ""
+                        : searchInput.getText().toString());
+            });
+            row.addView(chip);
+        }
+    }
+
     /** Applies the home search filter to the project list. */
     private void applyFilter(String query) {
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         displayed.clear();
         for (ProjectInfo info : projects) {
-            if (q.isEmpty()
+            if (("All".equals(languageFilter)
+                            || languageFilter.equalsIgnoreCase(info.language))
+                    && (q.isEmpty()
                     || info.dir.getName().toLowerCase(Locale.ROOT).contains(q)
                     || (info.language != null
                             && info.language.toLowerCase(Locale.ROOT).contains(q))
                     || (info.branch != null
-                            && info.branch.toLowerCase(Locale.ROOT).contains(q))) {
+                            && info.branch.toLowerCase(Locale.ROOT).contains(q)))) {
                 displayed.add(info);
             }
         }

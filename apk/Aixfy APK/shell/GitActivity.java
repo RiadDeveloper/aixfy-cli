@@ -378,6 +378,15 @@ public class GitActivity extends Activity {
             pull.setLayoutParams(pullParams);
             commitRow.addView(pull);
             repoSection.addView(commitRow);
+            Button sync = darkButtonWithIcon("Sync (Pull + Push)",
+                    IconView.REFRESH,
+                    v -> runGit(new String[]{"git", "pull"}, false,
+                            () -> runGit(new String[]{"git", "push"}, true)));
+            LinearLayout.LayoutParams syncParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+            syncParams.topMargin = dp(10);
+            sync.setLayoutParams(syncParams);
+            repoSection.addView(sync);
         }
 
         outputView = text("", 12, false);
