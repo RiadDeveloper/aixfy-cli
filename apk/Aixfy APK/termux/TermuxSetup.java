@@ -787,7 +787,15 @@ public final class TermuxSetup {
             // installed manifest (replaced only at the very end).
             marker.delete();
             new File(setupDir(ctx), SETUP_MARKER_FILE).delete();
-            if (delta) {
+            if (delta && installedManifest.equals(nextManifest)
+                    && plan.delete.isEmpty()
+                    && plan.unchanged >= nextManifest.size()) {
+                // Nothing in the bundle actually changed (a shell-only
+                // update): every file is already on disk with the
+                // right hash and size, so do not decompress the
+                // whole archive just to rewrite the manifest.
+                emitProgress(listener, "CLI bundle already up to date.");
+            } else if (delta) {
                 emitProgress(listener, "Updating CLI bundle: "
                         + plan.extract.size() + " files changed, "
                         + plan.unchanged + " unchanged ("
@@ -1346,22 +1354,65 @@ public final class TermuxSetup {
      */
     private static synchronized void setupStages(Context ctx,
             ProgressListener listener) throws IOException {
-        // The CLI bundle first: it carries the bundled JDK and the
-        // whole tool tree, and every command tier needs it.
-        installCliBundle(ctx, listener);
-        publishSetupState();
-        if (isBundleReady(ctx) && isBootstrapCurrent(ctx)) {
-            // Warm the compiler daemons the moment the bundle tier
-            // is ready, not after template/aapt2 setup finishes.
-            // Only when the prefix will not be swapped under them:
-            // a bootstrap replacement below re-triggers prewarm
-            // once the new prefix is in place.
-            DaemonPrewarm.onSetupReady(ctx);
-        }
-        if (isSetupComplete(ctx)) {
+        if (isSetupComplete(ctx) && isBundleCurrent(ctx)
+                && isBundleComplete(ctx.getFilesDir())) {
             emitProgress(listener, "Termux setup complete.");
             return;
         }
+        // The bundle and the prefix half touch different trees, so
+        // they run side by side: on a first install both are big
+        // XZ streams and the phone has cores to spare, and on an
+        // update the unchanged half returns at once. The setup
+        // marker is written only after both halves succeed.
+        IOException[] failure = new IOException[1];
+        Thread bundleThread = new Thread(() -> {
+            try {
+                installCliBundle(ctx, listener);
+                publishSetupState();
+            } catch (IOException e) {
+                synchronized (failure) {
+                    if (failure[0] == null) {
+                        failure[0] = e;
+                    }
+                }
+            }
+        }, "aixfy-bundle-setup");
+        bundleThread.start();
+        try {
+            setupPrefixStages(ctx, listener);
+        } catch (IOException e) {
+            synchronized (failure) {
+                if (failure[0] == null) {
+                    failure[0] = e;
+                }
+            }
+        }
+        try {
+            bundleThread.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Setup interrupted", e);
+        }
+        if (failure[0] != null) {
+            throw failure[0];
+        }
+        publishSetupState();
+        if (isBundleReady(ctx)) {
+            DaemonPrewarm.onSetupReady(ctx);
+        }
+        String expected = BundleIdentity.expectedSetupMarker(
+                contentIdentity(ctx), appVersionCode(ctx));
+        if (expected != null) {
+            writeMarker(new File(setupDir(ctx), SETUP_MARKER_FILE),
+                    expected);
+        }
+        clearSetupFailure(ctx);
+        emitProgress(listener, "Termux setup complete.");
+    }
+
+    /** Bootstrap prefix, template and the no-exec installs. */
+    private static void setupPrefixStages(Context ctx,
+            ProgressListener listener) throws IOException {
 
         File filesDir = ctx.getFilesDir();
         File prefix = prefixDir(ctx);
@@ -1471,14 +1522,48 @@ public final class TermuxSetup {
         }
 
         publishSetupState();
-        if (isBundleReady(ctx)) {
-            DaemonPrewarm.onSetupReady(ctx);
+        // Template and the library closures are independent trees;
+        // install them side by side. Each is identity-gated, so an
+        // unchanged one returns at once.
+        runParallel(
+                () -> installTemplate(ctx, listener),
+                () -> runNoExecSetup(ctx, listener));
+    }
+
+    private interface IoTask {
+        void run() throws IOException;
+    }
+
+    /** Runs independent setup tasks together, first failure wins. */
+    private static void runParallel(IoTask... tasks) throws IOException {
+        IOException[] failure = new IOException[1];
+        Thread[] threads = new Thread[tasks.length];
+        for (int i = 0; i < tasks.length; i++) {
+            IoTask task = tasks[i];
+            threads[i] = new Thread(() -> {
+                try {
+                    task.run();
+                } catch (IOException e) {
+                    synchronized (failure) {
+                        if (failure[0] == null) {
+                            failure[0] = e;
+                        }
+                    }
+                }
+            }, "aixfy-setup-" + i);
+            threads[i].start();
         }
-        // The template is identity-marked, so this is a no-op
-        // unless the template content changed. It runs late: only
-        // package-apk needs it, nothing else waits for it.
-        installTemplate(ctx, listener);
-        runNoExecSetup(ctx, listener);
+        for (Thread thread : threads) {
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Setup interrupted", e);
+            }
+        }
+        if (failure[0] != null) {
+            throw failure[0];
+        }
     }
 
     /**
@@ -1501,26 +1586,16 @@ public final class TermuxSetup {
             File prefix = prefixDir(ctx);
             new File(prefix, "tmp").mkdirs();
             new File(prefix, "home").mkdirs();
-            installAapt2Libs(ctx, listener);
-            installTerminalLibs(ctx, listener);
-            installNativeToolchain(ctx, listener);
+            runParallel(
+                    () -> installAapt2Libs(ctx, listener),
+                    () -> installTerminalLibs(ctx, listener),
+                    () -> installNativeToolchain(ctx, listener));
         } catch (IOException e) {
             recordSetupFailure(ctx, e.getMessage());
             throw e;
         }
-        // Success: only now write the marker (content identity,
-        // same scheme as .template-version / .bundle-version) and
-        // clear any old failure record, so the next launch skips
-        // setup.
-        String expected = BundleIdentity.expectedSetupMarker(
-                contentIdentity(ctx), appVersionCode(ctx));
-        if (expected != null) {
-            writeMarker(new File(setupDir, SETUP_MARKER_FILE), expected);
-        }
-        clearSetupFailure(ctx);
-        if (listener != null) {
-            emitProgress(listener, "Termux setup complete.");
-        }
+        // The completion marker is written by setupStages once
+        // the bundle half has also succeeded.
     }
 
     /**
