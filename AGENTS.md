@@ -1,5 +1,26 @@
 # aixfy-cli-go — working notes
 
+## Git healing + VS Code publish flow (2026-12-26)
+
+- Phone toasts "ref file is empty" and "function not
+  implemented" on Home. `healGitDir` (pkg/commands/git_heal.go)
+  runs on every gitOpen: empty/garbage loose refs are restored
+  from packed-refs, origin tracking or reflog (else removed),
+  empty HEAD points at main, missing HEAD branch ref restored,
+  stale ref locks cleared. Status/add/commit/pull/unstage/
+  discard/init/branch-create all fall back to plain-write
+  by-hand paths on storage refusal; gitFail never shows the
+  raw ENOSYS/empty-ref text.
+- Publish is one tap like VS Code: no .git means init, no
+  commit or dirty work means stage-all + commit automatically
+  (ensurePublishReady, .gitignore defaults written), then
+  create repo (name + private/public in the app) and push.
+  Changed summary shows changed/new/deleted counts; Discard
+  is labelled Replace / Revert and always in the file menu,
+  deleted files come back. Real-GitHub test repo was NOT
+  created: gh token lacks delete_repo scope, so cleanup could
+  not be guaranteed; flow proven against a local bare remote.
+
 ## Delete, branch switch, change marks (2026-12-26)
 
 - Big-project delete froze the app and Android killed it: the

@@ -57,7 +57,7 @@ func switchBranch(repo *git.Repository, wt *git.Worktree, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSwitchConflicts(wt, oldFiles, newFiles); err != nil {
+	if err := checkSwitchConflicts(repo, wt, oldFiles, newFiles); err != nil {
 		return err
 	}
 	opts := &git.CheckoutOptions{
@@ -137,8 +137,8 @@ func treeFiles(repo *git.Repository, hash plumbing.Hash) (map[string]*object.Tre
 
 // checkSwitchConflicts refuses when uncommitted work sits on a
 // file the switch would change, add or delete.
-func checkSwitchConflicts(wt *git.Worktree, oldFiles, newFiles map[string]*object.TreeEntry) error {
-	status, err := wt.Status()
+func checkSwitchConflicts(repo *git.Repository, wt *git.Worktree, oldFiles, newFiles map[string]*object.TreeEntry) error {
+	status, err := gitStatusSafe(repo, wt)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func finishSwitchByHand(repo *git.Repository, wt *git.Worktree, name string,
 			return err
 		}
 		_ = os.Remove(full)
-		if err := os.WriteFile(full, []byte(contents), 0o644); err != nil {
+		if err := writeFilePlain(full, []byte(contents)); err != nil {
 			return err
 		}
 	}

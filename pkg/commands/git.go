@@ -49,6 +49,7 @@ func gitOpen(dir string) (*git.Repository, error) {
 	if dir == "" {
 		dir = getCwd()
 	}
+	healGitDir(dir)
 	repo, err := git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{DetectDotGit: true})
 	if err != nil {
 		if errors.Is(err, git.ErrRepositoryNotExists) {
@@ -90,6 +91,9 @@ func gitFail(err error) {
 	} else if strings.Contains(msg, "404") ||
 		strings.Contains(lower, "repository not found") {
 		fmt.Fprintln(os.Stderr, "Error: repository not found. Check the URL, or connect the GitHub account that can see it. Detail:", msg)
+	} else if strings.Contains(lower, "function not implemented") ||
+		strings.Contains(lower, "ref file is empty") {
+		fmt.Fprintln(os.Stderr, "Error: the phone storage refused a git step here. The app has repaired what it can — try again, and if it keeps happening, move the project out of Download and back in. Detail:", msg)
 	} else {
 		fmt.Fprintln(os.Stderr, "Error:", msg)
 	}
@@ -126,7 +130,7 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			st, err := wt.Status()
+			st, err := gitStatusSafe(repo, wt)
 			if err != nil {
 				gitFail(err)
 			}
@@ -252,7 +256,13 @@ func newGitCmd() *cobra.Command {
 			}
 			if err := repo.Storer.SetReference(plumbing.NewHashReference(
 				plumbing.NewBranchReferenceName(name), head.Hash())); err != nil {
-				gitFail(err)
+				if !storageRefused(err) {
+					gitFail(err)
+				}
+				if err := writeRefPlain(wt.Filesystem.Root(),
+					plumbing.NewBranchReferenceName(name), head.Hash()); err != nil {
+					gitFail(err)
+				}
 			}
 			if err := switchBranch(repo, wt, name); err != nil {
 				gitFail(err)
@@ -281,6 +291,10 @@ func newGitCmd() *cobra.Command {
 					}
 				}
 			}
+			if err != nil && storageRefused(err) {
+				healGitDir(wt.Filesystem.Root())
+				err = manualAdd(repo, wt, args)
+			}
 			if err != nil {
 				gitFail(err)
 			}
@@ -305,7 +319,7 @@ func newGitCmd() *cobra.Command {
 			}
 			// VS Code semantics: when anything is staged, commit
 			// exactly that; otherwise stage everything first.
-			st, serr := wt.Status()
+			st, serr := gitStatusSafe(repo, wt)
 			if serr != nil {
 				gitFail(serr)
 			}
@@ -318,7 +332,13 @@ func newGitCmd() *cobra.Command {
 			}
 			if !anyStaged {
 				if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
-					gitFail(err)
+					if !storageRefused(err) {
+						gitFail(err)
+					}
+					healGitDir(wt.Filesystem.Root())
+					if err := manualAdd(repo, wt, nil); err != nil {
+						gitFail(err)
+					}
 				}
 			}
 			name := strings.TrimSpace(os.Getenv("AIXFY_GIT_NAME"))
@@ -345,6 +365,10 @@ func newGitCmd() *cobra.Command {
 			hash, err := wt.Commit(commitMsg, &git.CommitOptions{
 				Author: &object.Signature{Name: name, Email: email, When: time.Now()},
 			})
+			if err != nil && storageRefused(err) {
+				healGitDir(wt.Filesystem.Root())
+				hash, err = manualCommit(repo, wt, commitMsg, name, email)
+			}
 			if err != nil {
 				gitFail(err)
 			}
@@ -368,6 +392,10 @@ func newGitCmd() *cobra.Command {
 						":refs/heads/" + head.Name().Short())}
 			}
 			err = repo.Push(opts)
+			if err != nil && err != git.NoErrAlreadyUpToDate && storageRefused(err) {
+				healGitDir(dirFlag)
+				err = repo.Push(opts)
+			}
 			if err == git.NoErrAlreadyUpToDate {
 				fmt.Println("OK already up to date")
 				return
@@ -398,6 +426,10 @@ func newGitCmd() *cobra.Command {
 				pullOpts.ReferenceName = head.Name()
 			}
 			err = wt.Pull(pullOpts)
+			if err != nil && err != git.NoErrAlreadyUpToDate && storageRefused(err) {
+				healGitDir(wt.Filesystem.Root())
+				err = pullByHand(repo, wt)
+			}
 			if err == git.NoErrAlreadyUpToDate {
 				fmt.Println("OK already up to date")
 				return
@@ -476,7 +508,12 @@ func newGitCmd() *cobra.Command {
 				dir = getCwd()
 			}
 			if _, err := git.PlainInitWithOptions(dir, &git.PlainInitOptions{InitOptions: git.InitOptions{DefaultBranch: plumbing.Main}}); err != nil {
-				gitFail(err)
+				if !storageRefused(err) {
+					gitFail(err)
+				}
+				if err := initByHand(dir); err != nil {
+					gitFail(err)
+				}
 			}
 			fmt.Println("OK initialized", dir)
 		},
@@ -493,7 +530,7 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			st, err := wt.Status()
+			st, err := gitStatusSafe(repo, wt)
 			if err != nil {
 				gitFail(err)
 			}
@@ -617,6 +654,10 @@ func newGitCmd() *cobra.Command {
 			} else {
 				err = wt.Restore(&git.RestoreOptions{Staged: true, Files: args})
 			}
+			if err != nil && storageRefused(err) {
+				healGitDir(wt.Filesystem.Root())
+				err = manualRestore(repo, wt, args, false)
+			}
 			if err != nil {
 				gitFail(err)
 			}
@@ -636,7 +677,7 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			st, err := wt.Status()
+			st, err := gitStatusSafe(repo, wt)
 			if err != nil {
 				gitFail(err)
 			}
@@ -656,7 +697,13 @@ func newGitCmd() *cobra.Command {
 				if err := wt.Restore(&git.RestoreOptions{
 					Staged: true, Worktree: true, Files: tracked,
 				}); err != nil {
-					gitFail(err)
+					if !storageRefused(err) {
+						gitFail(err)
+					}
+					healGitDir(root)
+					if err := manualRestore(repo, wt, tracked, true); err != nil {
+						gitFail(err)
+					}
 				}
 			}
 			fmt.Println("OK discarded")
@@ -668,8 +715,24 @@ func newGitCmd() *cobra.Command {
 	publishCmd := &cobra.Command{
 		Use: "publish", Short: "Create a GitHub repository, connect it as origin and push",
 		Run: func(cmd *cobra.Command, args []string) {
+			// A brand-new project has no .git yet: start it
+			// here so Create repository works in one tap.
+			if findGitDir(dirFlag) == "" {
+				dir := dirFlag
+				if dir == "" {
+					dir = getCwd()
+				}
+				if _, err := git.PlainInitWithOptions(dir, &git.PlainInitOptions{InitOptions: git.InitOptions{DefaultBranch: plumbing.Main}}); err != nil {
+					if err := initByHand(dir); err != nil {
+						gitFail(err)
+					}
+				}
+			}
 			repo, err := gitOpen(dirFlag)
 			if err != nil {
+				gitFail(err)
+			}
+			if err := ensurePublishReady(repo); err != nil {
 				gitFail(err)
 			}
 			name := strings.TrimSpace(publishName)
@@ -802,17 +865,13 @@ func copyTree(src, dst string) error {
 			if err != nil {
 				return nil // dangling link: skip, git keeps the blob
 			}
-			return os.WriteFile(out, data, 0o644)
+			return writeFilePlain(out, data)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		perm := info.Mode().Perm()
-		if perm == 0 {
-			perm = 0o644
-		}
-		return os.WriteFile(out, data, perm)
+		return writeFilePlain(out, data)
 	})
 }
 

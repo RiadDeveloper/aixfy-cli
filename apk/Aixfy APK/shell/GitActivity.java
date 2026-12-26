@@ -1183,7 +1183,24 @@ public class GitActivity extends Activity {
         }
 
         int total = changedFiles.size();
-        changedCountView.setText(total == 1 ? "1 file" : total + " files");
+        int deleted = 0;
+        int added = 0;
+        for (ChangedFile file : changedFiles) {
+            if (file.badge() == 'D') {
+                deleted++;
+            } else if (file.badge() == 'A' || file.badge() == 'U') {
+                added++;
+            }
+        }
+        StringBuilder summary = new StringBuilder(
+                total == 1 ? "1 file changed" : total + " files changed");
+        if (added > 0) {
+            summary.append(" · ").append(added).append(" new");
+        }
+        if (deleted > 0) {
+            summary.append(" · ").append(deleted).append(" deleted");
+        }
+        changedCountView.setText(summary.toString());
 
         stageActionsRow.removeAllViews();
         if (stagedCount > 0) {
@@ -1305,9 +1322,7 @@ public class GitActivity extends Activity {
         menu.getMenu().add(0, 1, 0, "View diff");
         menu.getMenu().add(0, 2, 0, file.unstaged()
                 ? R.string.git_stage : R.string.git_unstage);
-        if (file.unstaged()) {
-            menu.getMenu().add(0, 3, 0, R.string.git_discard);
-        }
+        menu.getMenu().add(0, 3, 0, R.string.git_discard);
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 1) {
                 showDiff(file);
@@ -2129,19 +2144,8 @@ public class GitActivity extends Activity {
                     Toast.LENGTH_SHORT);
             return;
         }
-        if (!hasCommits) {
-            // Nothing to push yet: publishing an empty history
-            // would only fail at the push step.
-            Dialogs.showConfirm(this,
-                    getString(R.string.git_publish_no_commit_title),
-                    getString(R.string.git_publish_no_commit),
-                    getString(R.string.git_commit), false, () -> {
-                        if (commitInput != null) {
-                            commitInput.requestFocus();
-                        }
-                    });
-            return;
-        }
+        // No commits yet is fine: publish stages and commits
+        // everything automatically, like VS Code.
         showPublishScreen();
     }
 
