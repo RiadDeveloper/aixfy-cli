@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -35,6 +36,12 @@ func sanitizeDesignerColorHex(defaultValue string) string {
 	}
 	s = strings.TrimPrefix(s, "#")
 	if !designerColorHexRe.MatchString(s) {
+		// Decimal ARGB integer, MIT's usual colour default form
+		// ("-16777216" black, "-1" white). Hex wins first above,
+		// so a bare 6/8-digit hex default keeps its meaning.
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return fmt.Sprintf("%06X", uint32(n)&0xFFFFFF)
+		}
 		return "000000"
 	}
 	if len(s) == 8 {
@@ -46,13 +53,20 @@ func sanitizeDesignerColorHex(defaultValue string) string {
 // normalizeBlockColorHex turns a free-form colour default into a
 // "#RRGGBB" SVG fill when it is written as a hex colour (a 0x/&H/#
 // prefix or bare 6/8 hex digits, with an optional alpha pair that is
-// dropped — same rule as sanitizeDesignerColorHex). Anything else
-// (e.g. "white") is returned unchanged, so named colours keep
-// working as SVG fills.
+// dropped — same rule as sanitizeDesignerColorHex) or as a decimal
+// ARGB integer, the form MIT colour defaults usually take
+// ("-16777216" is opaque black, "-1" is opaque white). A raw
+// decimal is not a valid SVG fill, so passing it through broke
+// block-image generation for every colour property with a decimal
+// default. Anything else (e.g. "white") is returned unchanged, so
+// named colours keep working as SVG fills.
 func normalizeBlockColorHex(val string) string {
 	s := strings.TrimSpace(val)
 	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "&H") || strings.HasPrefix(s, "#") || designerColorHexRe.MatchString(s) {
 		return "#" + sanitizeDesignerColorHex(s)
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return fmt.Sprintf("#%06X", uint32(n)&0xFFFFFF)
 	}
 	return val
 }
