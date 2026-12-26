@@ -20,6 +20,22 @@
   visible-password input type against autocorrect, undo
   snapshots coalesced per typing burst.
 
+## Build lock: stale clears itself (2026-12-26)
+
+- Phone: build refused with "delete .AIXFY/build.lock if that
+  process crashed". The owner was dead but its PID had been
+  reused; on Android the new owner is usually another app, so
+  signal 0 answers EPERM, which pidLiveness used to report as
+  unknown and the 24h age rule kept the lock held. Now every
+  pid lock (build, upgrade, store-clean, build markers) writes
+  a third line with the owner's /proc start time
+  (`lockContent`); `lockIsStale` treats a live PID with a
+  different start time, a zombie, a foreign (EPERM) owner on
+  Android, or an old-format lock whose PID now belongs to a
+  non-CLI process on Android as stale and removes it itself.
+  A truly live owner still refuses, with a wait message; the
+  user is never told to delete a lock file.
+
 ## Install layout (redesigned 2026-11-23, Phase 2)
 
 The install root holds the tool tree at its top level — no `lib/`

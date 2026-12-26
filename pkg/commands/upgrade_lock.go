@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // Upgrade lock (P2 OS P2-7).
@@ -39,7 +38,7 @@ const upgradeLockAttempts = 3
 // "upgrade" told a second concurrent `deps clean` that an upgrade
 // was running when none was (B5-L2).
 func acquirePidLock(path, display string) (func(), error) {
-	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	content := lockContent()
 	// See acquireBuildLock: record what the stale-removal attempts
 	// actually did, so the final error reports a failed removal
 	// instead of claiming one happened.
@@ -90,9 +89,9 @@ func acquirePidLock(path, display string) (func(), error) {
 				return nil, fmt.Errorf("could not create %s lock %s: %w", display, path, err)
 			}
 		}
-		stale, owner, seen := lockIsStale(path)
+		stale, _, seen := lockIsStale(path)
 		if !stale {
-			return nil, fmt.Errorf("another aixfy %s is already running (lock %s, owner PID %s); wait for it to finish, or delete %s if that process crashed", display, path, owner, path)
+			return nil, fmt.Errorf("another aixfy %s is already running; wait for it to finish, then try again", display)
 		}
 		// Stale lock: re-read it immediately before removing, and
 		// only remove the exact content just checked.

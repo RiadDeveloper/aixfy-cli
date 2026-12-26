@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Cross-command exclusion for machine-shared state (B4-L6, B4-L7).
@@ -92,7 +91,7 @@ func acquireBuildMarker(homeDir string) func() {
 		return noop
 	}
 	path := filepath.Join(homeDir, buildMarkerPrefix+strconv.Itoa(os.Getpid())+buildMarkerSuffix)
-	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	content := lockContent()
 	for attempt := 0; attempt < buildLockAttempts; attempt++ {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err == nil {
@@ -171,19 +170,13 @@ func liveBuildMarkers(homeDir string) []string {
 // checkNoLiveBuildMarkers fails loudly when a build is running in
 // any project. action names what the caller is about to do
 // ("prune the dependency store", "upgrade the tool tree"), so the
-// refusal says what to wait for. The marker files are named so the
-// user can clear a stale one by hand if the owning process crashed
-// and its PID was since reused.
+// refusal says what to wait for.
 func checkNoLiveBuildMarkers(homeDir, action string) error {
 	live := liveBuildMarkers(homeDir)
 	if len(live) == 0 {
 		return nil
 	}
-	var files []string
-	for _, pid := range live {
-		files = append(files, filepath.Join(homeDir, buildMarkerPrefix+pid+buildMarkerSuffix))
-	}
-	return fmt.Errorf("another aixfy build is already running (owner PID %s); wait for it to finish before %s, or delete %s if that process crashed", strings.Join(live, ", "), action, strings.Join(files, ", "))
+	return fmt.Errorf("another aixfy build is already running; wait for it to finish before %s", action)
 }
 
 // acquireStoreCleanLock takes the machine-global lock serializing

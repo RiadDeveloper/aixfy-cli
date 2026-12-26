@@ -19,6 +19,24 @@ import (
 // values; the stdlib syscall package does not export them, and
 // defining them here avoids pulling in golang.org/x/sys as a direct
 // dependency for two numbers.
+// pidProbe is pidLiveness plus a foreign flag. Windows cannot
+// tell a reused PID from the real owner this way, so foreign is
+// always false and the age rule in lockIsStale covers reuse.
+func pidProbe(pid int) (alive, known, foreign bool) {
+	alive, known = pidLiveness(pid)
+	return alive, known, false
+}
+
+// procStart has no Windows equivalent here; locks written on
+// Windows carry no start time and rely on the age rule.
+func procStart(pid int) (start string, zombie, ok bool) {
+	return "", false, false
+}
+
+func procCmdline(pid int) (string, bool) {
+	return "", false
+}
+
 func pidLiveness(pid int) (alive, known bool) {
 	if pid <= 0 {
 		return false, true

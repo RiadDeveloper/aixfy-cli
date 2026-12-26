@@ -232,8 +232,8 @@ func TestCycle1B_GradleExcludeRulesDollarEscaped(t *testing.T) {
 }
 
 // B-L8: the exhausted-lock error says what actually happened to
-// the stale lock and always names the remedy — the lock file to
-// delete by hand.
+// the stale lock. The user is never told to delete the lock file;
+// a stale lock clears itself, so trying again is the remedy.
 func TestCycle1B_LockAcquireExhaustedError(t *testing.T) {
 	path := "/proj/.AIXFY/build.lock"
 	cases := []struct {
@@ -244,11 +244,11 @@ func TestCycle1B_LockAcquireExhaustedError(t *testing.T) {
 		notSubstr  string
 	}{
 		{"removal failed", false, fmt.Errorf("permission denied"),
-			[]string{"could not remove the stale lock file", "permission denied", "delete " + path + " by hand"}, ""},
+			[]string{"could not remove the stale lock file", "permission denied", "try again"}, ""},
 		{"removed but still held", true, nil,
-			[]string{"still held after removing a stale lock", "delete " + path + " by hand"}, "could not remove"},
+			[]string{"still held after removing a stale lock", "try again"}, "could not remove"},
 		{"never removed", false, nil,
-			[]string{"still held after 3 attempts", "kept changing", "delete " + path + " by hand"}, "after removing a stale lock"},
+			[]string{"still held after 3 attempts", "kept changing", "try again"}, "after removing a stale lock"},
 	}
 	for _, tc := range cases {
 		err := lockAcquireExhaustedError("build lock", "aixfy build", path, 3, tc.removed, tc.removeErr)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,15 @@ import (
 // same dirs and .aix file. The lock is a file in the project's .AIXFY
 // directory holding the owner's PID and a timestamp:
 //
-//	.AIXFY/build.lock	"<pid>\n<rfc3339 timestamp>\n"
+//	.AIXFY/build.lock	"<pid>\n<rfc3339 timestamp>\n<process start>\n"
+//
+// The third line is the owner's process start time from /proc
+// (empty where that is unavailable, and in locks written by older
+// versions). A PID alone cannot tell a running build from a dead
+// build whose PID was reused, which on Android happens fast: the
+// reused PID usually belongs to another app, signal 0 answers
+// EPERM, and the lock looked held for a day. The start time
+// settles it: same PID, different start, different process.
 //
 // Acquire uses O_CREATE|O_EXCL, so exactly one process wins. A lock
 // whose owner is dead (or whose timestamp is older than 24h, which
@@ -42,6 +51,13 @@ import (
 // .AIXFY contents but skips build.lock itself; release removes it.
 
 const buildLockFileName = "build.lock"
+
+// lockContent is what every pid lock file holds: owner PID, when
+// it was taken, and the owner's process start time.
+func lockContent() string {
+	start, _, _ := procStart(os.Getpid())
+	return fmt.Sprintf("%d\n%s\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339), start)
+}
 
 // buildLockAttempts is how many times acquireBuildLock tries to
 // create the lock file. Each attempt either wins the create, finds a
@@ -115,13 +131,13 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 			{filepath.Join(fs.AIXFYHomeDir, upgradeLockFileName), "upgrade"},
 			{filepath.Join(fs.AIXFYHomeDir, storeCleanLockFileName), "deps clean"},
 		} {
-			if held, owner := globalLockHeldByOther(g.path); held {
-				return nil, fmt.Errorf("another aixfy %s is already running (lock %s, owner PID %s); wait for it to finish, or delete %s if that process crashed", g.what, g.path, owner, g.path)
+			if held, _ := globalLockHeldByOther(g.path); held {
+				return nil, fmt.Errorf("another aixfy %s is already running; wait for it to finish, then try again", g.what)
 			}
 		}
 	}
 	path := filepath.Join(dir, buildLockFileName)
-	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	content := lockContent()
 	// removedAny / removeErr record what the stale-removal attempts
 	// actually did: the old final error claimed a removal happened
 	// ("still held after removing a stale lock") while the remove
@@ -193,9 +209,9 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 				return nil, fmt.Errorf("could not create build lock %s: %w", path, err)
 			}
 		}
-		stale, owner, seen := lockIsStale(path)
+		stale, _, seen := lockIsStale(path)
 		if !stale {
-			return nil, fmt.Errorf("another aixfy build or clean is already running (lock %s, owner PID %s); wait for it to finish, or delete %s if that process crashed", path, owner, path)
+			return nil, fmt.Errorf("another aixfy build or clean is already running in this project; wait for it to finish, then try again")
 		}
 		// Stale lock: re-read it immediately before removing, and
 		// only remove the exact content just checked. Another
@@ -218,11 +234,11 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 
 // lockAcquireExhaustedError builds the error for a lock that could
 // not be acquired after all attempts. It says what actually
-// happened to the stale lock instead of claiming a removal, and
-// it always names the remedy — the lock file to delete by hand —
-// the way the live-holder error already does.
+// happened to the stale lock instead of claiming a removal. The
+// user is never told to delete the lock file: a stale lock clears
+// itself on the next run, so trying again is the remedy.
 func lockAcquireExhaustedError(lockKind, runningWhat, path string, attempts int, removedAny bool, removeErr error) error {
-	remedy := fmt.Sprintf("delete %s by hand if no %s is running", path, runningWhat)
+	remedy := "try again in a moment"
 	if removeErr != nil {
 		return fmt.Errorf("could not acquire %s %s: could not remove the stale lock file: %v — %s", lockKind, path, removeErr, remedy)
 	}
@@ -285,7 +301,50 @@ func lockIsStale(path string) (bool, string, string) {
 	}
 	pid, pidErr := strconv.Atoi(owner)
 	if pidErr == nil && pid > 0 {
-		if alive, known := pidLiveness(pid); known {
+		// The owner's process start time, when the lock carries
+		// one, identifies the exact process. A live PID with a
+		// different start time is a reused PID: the build that
+		// wrote the lock is gone, however fresh the lock looks.
+		recorded := ""
+		if len(lines) > 2 {
+			recorded = strings.TrimSpace(lines[2])
+		}
+		if recorded != "" {
+			if start, zombie, ok := procStart(pid); ok {
+				if zombie || start != recorded {
+					return true, owner, content
+				}
+				// Same process, still running. It holds the
+				// lock, up to liveLockMaxAge.
+				return time.Since(ts) > liveLockMaxAge, owner, content
+			}
+			// /proc cannot see the process. On Android that
+			// means it is dead or belongs to another app,
+			// and either way it is not the build that wrote
+			// the lock. Elsewhere, fall through to the
+			// liveness probe below.
+			if runtime.GOOS == "android" {
+				return true, owner, content
+			}
+		}
+		if alive, known, foreign := pidProbe(pid); known {
+			// A foreign owner on Android is another app
+			// holding a reused PID, never a running build:
+			// aixfy always runs as the app user. This also
+			// clears locks written before the start-time
+			// line existed.
+			if foreign && runtime.GOOS == "android" {
+				return true, owner, content
+			}
+			// An old lock (no start-time line) whose PID now
+			// belongs to some other process of the same app,
+			// like the app itself, is reused too. A running
+			// build's command line names the CLI binary.
+			if alive && recorded == "" && runtime.GOOS == "android" && pid != os.Getpid() {
+				if cmd, ok := procCmdline(pid); ok && !strings.Contains(cmd, "libaixfy.so") {
+					return true, owner, content
+				}
+			}
 			// A provably live owner holds the lock — but only
 			// up to liveLockMaxAge. PIDs are reused, so a lock
 			// older than any build could run, whose PID happens

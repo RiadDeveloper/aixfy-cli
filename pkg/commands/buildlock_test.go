@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,5 +102,52 @@ func TestBuildLockLiveNotRemoved(t *testing.T) {
 	// but the live PID wins — the lock must survive.
 	if _, err := acquireBuildLock(fs); err == nil {
 		t.Fatalf("acquired over a lock owned by a live process")
+	}
+}
+
+// A fresh lock naming a live PID but a different process start
+// time is a reused PID from a dead build. It clears itself; the
+// user is never told to delete the lock file.
+func TestBuildLockReusedPidIsStale(t *testing.T) {
+	if _, _, ok := procStart(os.Getpid()); !ok {
+		t.Skip("no /proc start time on this platform")
+	}
+	fs := lockTestFS(t)
+	dir := fs.DotAIXFYDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	reused := fmt.Sprintf("%d\n%s\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339), "1")
+	if err := os.WriteFile(filepath.Join(dir, buildLockFileName), []byte(reused), 0644); err != nil {
+		t.Fatalf("write reused lock: %v", err)
+	}
+	unlock, err := acquireBuildLock(fs)
+	if err != nil {
+		t.Fatalf("acquire over a reused-PID lock: %v", err)
+	}
+	unlock()
+}
+
+// A lock naming this process with its real start time is a build
+// that is actually running. The error says to wait, and does not
+// mention deleting anything.
+func TestBuildLockLiveOwnerMessage(t *testing.T) {
+	fs := lockTestFS(t)
+	dir := fs.DotAIXFYDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, buildLockFileName), []byte(lockContent()), 0644); err != nil {
+		t.Fatalf("write live lock: %v", err)
+	}
+	_, err := acquireBuildLock(fs)
+	if err == nil {
+		t.Fatalf("acquired over a lock owned by a live process")
+	}
+	if !strings.Contains(err.Error(), "already running") || !strings.Contains(err.Error(), "wait") {
+		t.Fatalf("live lock error should say to wait: %q", err.Error())
+	}
+	if strings.Contains(err.Error(), "delete") {
+		t.Fatalf("live lock error must not tell the user to delete: %q", err.Error())
 	}
 }
