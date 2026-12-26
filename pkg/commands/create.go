@@ -1167,8 +1167,10 @@ R8: false
 # If enabled, the extension is optimized using ProGuard (shrinks the AIX).
 proguard: false
 
-# If enabled, collect ProGuard rules from dependencies into the build.
-# collect_rules: false
+# Collect ProGuard keep rules that dependencies ship for
+# themselves (AAR proguard.txt, jar META-INF/proguard rules).
+# On by default; set false only if a library rule breaks you.
+# collect_rules: true
 
 # If enabled, the D8 tool generates a desugared jar (classes.dex), so the
 # extension can use newer Java APIs on old Android versions.
@@ -1373,7 +1375,7 @@ func expandConfigYmlAll(yml string, enableKt bool, enableXtend bool) string {
 		"# license: 'LICENSE.txt'":                          "license: ''",
 		"# compile_sdk: 36":                                 "compile_sdk: 0  # 0 = the bundled android.jar",
 		"# target_platform: appinventor":                    "target_platform: appinventor",
-		"# collect_rules: false":                            "collect_rules: false",
+		"# collect_rules: true":                             "collect_rules: true",
 		"# desugar: false":                                  "desugar: false",
 		"# desugar_sources: false":                          "desugar_sources: false",
 		"# desugar_deps: false":                             "desugar_deps: false",

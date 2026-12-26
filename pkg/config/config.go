@@ -479,14 +479,18 @@ func NewDefaultConfig() *Config {
 	// Maven engine anywhere.
 	resolver := "gradle"
 	return &Config{
-		MinSDK:               7,
-		Desugar:              false,
-		DesugarSources:       false,
-		DesugarDeps:          false,
-		DesugarDex:           false,
-		R8:                   false,
-		Proguard:             &proguardDefault,
-		CollectRules:         false,
+		MinSDK:         7,
+		Desugar:        false,
+		DesugarSources: false,
+		DesugarDeps:    false,
+		DesugarDex:     false,
+		R8:             false,
+		Proguard:       &proguardDefault,
+		// Consumer keep rules ship with libraries because only
+		// the library author knows what reflection reaches;
+		// collecting them is the safe default (2026-12-27).
+		// collect_rules: false opts out explicitly.
+		CollectRules:         true,
 		Resolver:             resolver,
 		TargetPlatform:       "appinventor",
 		GenDocs:              false,

@@ -1,5 +1,41 @@
 # aixfy-cli-go — working notes
 
+## Shrink safety net + step speed (2026-12-27)
+
+- Consumer keep rules are collected BY DEFAULT now
+  (collect_rules default true; explicit false opts out):
+  AAR proguard.txt plus plain-jar META-INF/proguard/*.pro
+  for compile/runtime scope. Before, collect_rules defaulted
+  off, so Gson/OkHttp-style reflection keeps never arrived.
+- Generic safety keeps in gatherProguardRules
+  (pkg/commands/shrink_safety.go): native methods,
+  Serializable members, Parcelable CREATOR, View
+  (Context, AttributeSet) constructors, JavascriptInterface,
+  Gson/Jackson/Moshi field annotations when present,
+  Signature/InnerClasses/EnclosingMethod only when a
+  reflection-heavy library is merged, ServiceLoader
+  providers kept exact.
+- META-INF/services was dropped by the merge entirely
+  (ServiceLoader found nothing even unshrunk). Now merged
+  across jars (unique providers, sorted), author
+  src/META-INF/services packed into sources.jar, snapshot +
+  restore across both shrinkers.
+- Post-shrink verification: every exactly-kept class that
+  went in must come out under its original name, else the
+  build fails naming them (verifyShrunkJar). Cache hits skip
+  it (verified when stored).
+- ProGuard gets the R8 classpath trim too (DepCold sandbox:
+  proguard 12.65s -> 10.31s). R8 JVM flags re-measured on a
+  big jar: TieredStopAtLevel=1 + SerialGC still fastest
+  (20.0s vs ParallelGC 21.3s, default tiered 67.1s);
+  --pg-compat vs full mode 20.0 vs 19.2s, kept pg-compat
+  for output stability. PipelineLogicVersion 1 -> 2.
+- Plain-build pins unchanged (KtBasic 792631e7, XtendTest
+  568cd1b3, PropTest ab9a96fe); shrink builds keep more
+  classes where consumer/safety rules apply (DepTest R8
+  64 -> 238 classes, .aix 512 -> 643 KB) — the accuracy
+  trade the user ordered. Sandbox numbers, not phone proof.
+
 ## Git healing + VS Code publish flow (2026-12-26)
 
 - Phone toasts "ref file is empty" and "function not

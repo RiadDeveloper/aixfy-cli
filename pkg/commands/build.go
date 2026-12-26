@@ -50,7 +50,18 @@ type BuildCommand struct {
 	// the .aix (see publishShrinkMapping) — or removes a stale
 	// one when the build did not shrink.
 	shrinkMapping string
-	stopwatch     time.Time
+	// serviceProviders collects META-INF/services entries during
+	// the merge (see shrink_safety.go): service file name ->
+	// provider classes, merged across jars.
+	serviceProviders map[string][]string
+	serviceSeen      map[string]bool
+	// shrinkPreClasses / shrinkRules / shrinkServices are the
+	// pre-shrink state execR8/execProGuard capture for the
+	// post-shrink verification and services restore.
+	shrinkPreClasses map[string]bool
+	shrinkRules      []string
+	shrinkServices   map[string][]byte
+	stopwatch        time.Time
 	// profileSteps records every timed build step in order (see
 	// profile): the final banner renders the slow ones as a
 	// compact "where the time went" line, so the author sees
@@ -4431,7 +4442,8 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 			// META-INF must not lose all its classes. A class
 			// genuinely under META-INF/ in the classes dir is
 			// still excluded, as before.
-			if (ext == ".class" && !strings.Contains(rel, "META-INF")) || isKotlinModule {
+			isService := strings.HasPrefix(rel, "META-INF/services/")
+			if (ext == ".class" && !strings.Contains(rel, "META-INF")) || isKotlinModule || isService {
 				// Fixed timestamp (see utils.ReproducibleTime).
 				hdr := &zip.FileHeader{
 					Name:   rel,
@@ -4462,6 +4474,33 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 	})
 	if err != nil {
 		return "", err
+	}
+	// Author ServiceLoader registrations live in
+	// src/META-INF/services/; javac does not copy resources, so
+	// pack them here or ServiceLoader finds nothing at runtime.
+	servicesDir := filepath.Join(bc.fs.SrcDir(), "META-INF", "services")
+	if entries, err := os.ReadDir(servicesDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(servicesDir, entry.Name()))
+			if err != nil {
+				return "", err
+			}
+			hdr := &zip.FileHeader{
+				Name:   "META-INF/services/" + entry.Name(),
+				Method: zip.Deflate,
+			}
+			hdr.SetModTime(utils.ReproducibleTime())
+			w, err := zw.CreateHeader(hdr)
+			if err != nil {
+				return "", err
+			}
+			if _, err := w.Write(data); err != nil {
+				return "", err
+			}
+		}
 	}
 	return sourcesJarPath, nil
 }
@@ -4547,6 +4586,8 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	defer zr.Close()
 
 	addedPaths := make(map[string]bool)
+	bc.serviceProviders = nil
+	bc.serviceSeen = nil
 	// addedClassOrigins records, for every class — and every
 	// .kotlin_module entry — merged from a dependency jar, which
 	// jar shipped the copy that won and the SHA-256 of those
@@ -4571,6 +4612,22 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 
 	for _, file := range zr.File {
 		if file.FileInfo().IsDir() {
+			continue
+		}
+		// META-INF/services entries merge across jars (see
+		// shrink_safety.go): dropping them broke ServiceLoader
+		// even without shrinking.
+		if strings.HasPrefix(file.Name, "META-INF/services/") {
+			rc, err := file.Open()
+			if err != nil {
+				return "", err
+			}
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				return "", err
+			}
+			bc.collectServiceEntry(file.Name, data)
 			continue
 		}
 		if strings.HasPrefix(file.Name, "META-INF") {
@@ -4988,6 +5045,11 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		return "", err
 	}
 
+	// Merged META-INF/services entries go in last, sorted.
+	if err := bc.writeServiceEntries(zw, compressMethod); err != nil {
+		return "", fmt.Errorf("failed to write merged META-INF/services entries: %w", err)
+	}
+
 	return artJarPath, nil
 }
 
@@ -5037,6 +5099,22 @@ type mergedClassOrigin struct {
 func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16, willShrink bool) error {
 	for _, file := range depZr.File {
 		if file.FileInfo().IsDir() {
+			continue
+		}
+		// META-INF/services entries merge across jars (see
+		// shrink_safety.go): dropping them broke ServiceLoader
+		// even without shrinking.
+		if strings.HasPrefix(file.Name, "META-INF/services/") {
+			rc, err := file.Open()
+			if err != nil {
+				return err
+			}
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				return err
+			}
+			bc.collectServiceEntry(file.Name, data)
 			continue
 		}
 		if strings.HasPrefix(file.Name, "META-INF") {
@@ -5754,6 +5832,13 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	if err != nil {
 		return err
 	}
+	bc.captureShrinkState(artJarPath, rules)
+	// Same classpath trim R8 gets (T8): ProGuard indexes every
+	// -libraryjar it is handed, and the unreachable MIT runtime
+	// jars are pure load time. android.jar stays first and
+	// unpruned, exactly as on the R8 path.
+	libraryJars = append([]string{androidJar},
+		bc.trimR8Classpath(artJarPath, androidJar, libraryJars[1:], rules)...)
 	// Keep ProGuard from ever naming an obfuscated class `R` (see
 	// proguard_dictionary.go): a class renamed to `R` in a package
 	// that has resources collides with the real resource `R` class
@@ -5873,6 +5958,9 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 	bc.warnIfShrinkerLostKotlinMetadata(artJarPath, snap, "ProGuard")
+	if err := bc.finishShrinkSafety(artJarPath); err != nil {
+		return err
+	}
 	if pgCacheKey != "" {
 		bc.storeProguardCacheResult(pgCacheKey, artJarPath, mappingPath)
 	}
@@ -6180,6 +6268,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	if err != nil {
 		return err
 	}
+	bc.captureShrinkState(artJarPath, rules)
 
 	// T8: drop the --classpath jars nothing in the merged jar can
 	// reach (see r8_classpath_trim.go). R8 indexes every jar it is
@@ -6406,6 +6495,9 @@ func (bc *BuildCommand) finishR8Shrink(artJarPath, shrunkJar, mappingPath string
 	// say so loudly instead of shipping the green build the
 	// pre-shrink strip log just promised.
 	bc.warnIfShrinkerLostKotlinMetadata(artJarPath, snap, "R8")
+	if err := bc.finishShrinkSafety(artJarPath); err != nil {
+		return err
+	}
 	// T1: persist the finished output (final jar bytes + mapping)
 	// under the cache key for the next unchanged rebuild.
 	// Best-effort: a store failure only costs the next build a
@@ -10742,7 +10834,7 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 	// collectedRules keeps the texts (and whether each AAR's classes
 	// were merged) for the matches-nothing warning at the end.
 	var collectedRules []collectedProguardRules
-	if cfg.CollectRules {
+	if cfg.CollectRules && bc.lib != nil {
 		deps, err := bc.extensionDependencies(cfg, false, false, true)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list extension dependencies for collected ProGuard rules: %w", err)
@@ -10756,7 +10848,29 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 			shipped[p] = true
 		}
 		for _, art := range deps {
+			// Plain jars carry consumer rules inside themselves
+			// (META-INF/proguard/*.pro — Gson, Retrofit and most
+			// reflection-heavy libraries ship theirs this way).
+			// Only merged scopes: a provided jar's classes are
+			// not shrinker input, so its rules would only warn.
 			if art.Packaging != "aar" {
+				if art.Scope != resolver.ScopeCompile && art.Scope != resolver.ScopeRuntime {
+					continue
+				}
+				texts, err := jarConsumerRules(art.ArtifactFile)
+				if err != nil {
+					bc.lgr.Warn(fmt.Sprintf("Could not read consumer ProGuard rules from %s (%s): %v — its keep rules will be missing from the shrinker run", art.Coordinate, art.ArtifactFile, err))
+					continue
+				}
+				for _, text := range texts {
+					collectedRules = append(collectedRules, collectedProguardRules{
+						content: text,
+						coord:   art.Coordinate,
+						merged:  true,
+					})
+					rules = append(rules, fmt.Sprintf("# --- Rules from %s (META-INF/proguard) ---", art.Coordinate))
+					rules = append(rules, text)
+				}
 				continue
 			}
 			// Same layout rule as the manifest merger (C2):
@@ -10832,6 +10946,13 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 			rules = append(rules, fmt.Sprintf("-keep class %s { *; }", cls))
 		}
 	}
+
+	// Shrink safety net: generic keeps for everything reached
+	// by name at runtime (JNI, serialization, Parcelable,
+	// layout-inflated views, WebView bridges, ServiceLoader
+	// providers, serialization field annotations). See
+	// shrink_safety.go.
+	rules = append(rules, shrinkSafetyRules(artJarPath)...)
 
 	// Relocation already renamed the merged jar's classes, so a rule
 	// naming an original class name would match nothing in the

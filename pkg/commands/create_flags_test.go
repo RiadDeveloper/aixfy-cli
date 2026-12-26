@@ -87,7 +87,7 @@ func TestCreateAllWritesFullKeySet(t *testing.T) {
 	for _, want := range []string{
 		"target_platform: appinventor",
 		"compile_sdk: 0",
-		"collect_rules: false",
+		"collect_rules: true",
 		"desugar: false",
 		"desugar_sources: false",
 		"desugar_deps: false",

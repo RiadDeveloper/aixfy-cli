@@ -48,7 +48,11 @@ import (
 // classpath trim, packaging. Forgetting the bump serves the
 // previous logic's cached output for unchanged inputs; when in
 // doubt, bump — it costs one full rebuild per project.
-const PipelineLogicVersion = 1
+// Version 2 (2026-12-27): shrink safety net — consumer rules
+// collected by default, generic reflection/JNI/serialization/
+// ServiceLoader keeps, META-INF/services merged and restored
+// across shrinking, post-shrink kept-class verification.
+const PipelineLogicVersion = 2
 
 // LastBuild records the inputs of the last successful build. It lives in
 // .AIXFY/build/last-build.json and powers two round-6 features:
