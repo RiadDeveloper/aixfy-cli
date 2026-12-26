@@ -111,12 +111,6 @@ public class TerminalActivity extends Activity {
     private static final int REQUEST_COMMANDS = 1;
 
     // Stitch palette.
-    private static final int BG = 0xFF111317;
-    private static final int CARD_BG = 0xFF1A1D24;
-    private static final int CARD_BORDER = 0xFF262B36;
-    private static final int TEAL = 0xFF48F5E2;
-    private static final int TEXT = 0xFFF2F4F8;
-    private static final int MUTED = 0xFF9AA3B2;
 
     private TerminalView terminalView;
     private TextView titleText;
@@ -204,7 +198,7 @@ public class TerminalActivity extends Activity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Palette.bg);
 
         // Tab bar (Stitch Terminal): active project tab with a teal
         // underline, + opens Commands, x closes the terminal.
@@ -214,7 +208,7 @@ public class TerminalActivity extends Activity {
         toolbar.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        toolbar.setBackgroundColor(CARD_BG);
+        toolbar.setBackgroundColor(Palette.card);
         toolbar.setPadding(dp(12), dp(8), dp(8), 0);
 
         LinearLayout tab = new LinearLayout(this);
@@ -225,7 +219,7 @@ public class TerminalActivity extends Activity {
         tabTop.setPadding(dp(6), dp(6), dp(14), dp(10));
         ImageView tabIcon = new ImageView(this);
         tabIcon.setImageResource(R.drawable.ic_terminal);
-        tabIcon.setColorFilter(TEAL);
+        tabIcon.setColorFilter(Palette.primary);
         tabIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(19), dp(19)));
         tabTop.addView(tabIcon);
         titleText = new TextView(this);
@@ -237,7 +231,7 @@ public class TerminalActivity extends Activity {
         titleText.setText(workDir.getName());
         titleText.setTextSize(15);
         titleText.setTypeface(Typeface.MONOSPACE);
-        titleText.setTextColor(TEAL);
+        titleText.setTextColor(Palette.primary);
         titleText.setSingleLine(true);
         titleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleText.setMaxWidth(dp(180));
@@ -246,7 +240,7 @@ public class TerminalActivity extends Activity {
         View tabLine = new View(this);
         tabLine.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
-        tabLine.setBackgroundColor(TEAL);
+        tabLine.setBackgroundColor(Palette.primary);
         tab.addView(tabLine);
         toolbar.addView(tab);
 
@@ -258,7 +252,7 @@ public class TerminalActivity extends Activity {
         addButton.setImageResource(R.drawable.ic_add);
         addButton.setContentDescription(getString(R.string.terminal_commands));
         addButton.setBackgroundColor(Color.TRANSPARENT);
-        addButton.setColorFilter(MUTED);
+        addButton.setColorFilter(Palette.muted);
         addButton.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         addButton.setOnClickListener(v -> openCommands());
         toolbar.addView(addButton);
@@ -267,7 +261,7 @@ public class TerminalActivity extends Activity {
         closeButton.setImageResource(R.drawable.ic_close);
         closeButton.setContentDescription(getString(R.string.back));
         closeButton.setBackgroundColor(Color.TRANSPARENT);
-        closeButton.setColorFilter(MUTED);
+        closeButton.setColorFilter(Palette.muted);
         closeButton.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         closeButton.setOnClickListener(v -> finish());
         toolbar.addView(closeButton);
@@ -280,7 +274,7 @@ public class TerminalActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
         progressBar.setMax(100);
         progressBar.setProgress(0);
-        int teal = TEAL;
+        int teal = Palette.primary;
         progressBar.setProgressTintList(ColorStateList.valueOf(teal));
         progressBar.setIndeterminateTintList(ColorStateList.valueOf(teal));
         root.addView(progressBar);
@@ -295,7 +289,7 @@ public class TerminalActivity extends Activity {
         statusRow.setPadding(dp(16), dp(8), dp(16), dp(8));
         statusIcon = new ImageView(this);
         statusIcon.setImageResource(R.drawable.ic_check_circle);
-        statusIcon.setColorFilter(0xFF4ADE80);
+        statusIcon.setColorFilter(Palette.success);
         statusIcon.setVisibility(View.GONE);
         statusRow.addView(statusIcon);
         statusText = new TextView(this);
@@ -306,24 +300,24 @@ public class TerminalActivity extends Activity {
         statusText.setText(R.string.terminal_status_idle);
         statusText.setTextSize(14);
         statusText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        statusText.setTextColor(TEXT);
+        statusText.setTextColor(Palette.text);
         statusRow.addView(statusText);
         timingText = new TextView(this);
         timingText.setTypeface(Typeface.MONOSPACE);
         timingText.setTextSize(13);
-        timingText.setTextColor(MUTED);
+        timingText.setTextColor(Palette.muted);
         statusRow.addView(timingText);
 
         ImageButton copyButton = new ImageButton(this);
         copyButton.setImageResource(R.drawable.ic_copy);
         copyButton.setBackgroundColor(Color.TRANSPARENT);
-        copyButton.setColorFilter(MUTED);
+        copyButton.setColorFilter(Palette.muted);
         copyButton.setContentDescription(getString(R.string.terminal_copy_log));
         copyButton.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
         copyButton.setOnClickListener(v -> {
             CliBridge.copyToClipboard(TerminalActivity.this, terminalView.getLogText());
-            Toast.makeText(TerminalActivity.this,
-                    R.string.terminal_log_copied, Toast.LENGTH_SHORT).show();
+            Toasts.show(TerminalActivity.this,
+                    R.string.terminal_log_copied, Toast.LENGTH_SHORT);
         });
         statusRow.addView(copyButton);
 
@@ -331,8 +325,8 @@ public class TerminalActivity extends Activity {
         stopButton.setText(R.string.terminal_stop);
         stopButton.setAllCaps(false);
         stopButton.setTextSize(13);
-        stopButton.setTextColor(0xFFFF8A80);
-        stopButton.setBackground(rounded(0xFF2A1A1E, 999, 0xFF5A2A30));
+        stopButton.setTextColor(Palette.error);
+        stopButton.setBackground(rounded(Palette.errorContainer, 999, Palette.error));
         stopButton.setMinWidth(0);
         stopButton.setMinimumWidth(0);
         stopButton.setPadding(dp(16), 0, dp(16), 0);
@@ -345,7 +339,7 @@ public class TerminalActivity extends Activity {
         ImageButton menuButton = new ImageButton(this);
         menuButton.setImageResource(R.drawable.ic_more_vert);
         menuButton.setBackgroundColor(Color.TRANSPARENT);
-        menuButton.setColorFilter(MUTED);
+        menuButton.setColorFilter(Palette.muted);
         menuButton.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
         menuButton.setOnClickListener(v -> showTerminalMenu(v));
         statusRow.addView(menuButton);
@@ -373,7 +367,7 @@ public class TerminalActivity extends Activity {
         cardParams.topMargin = dp(12);
         cardParams.bottomMargin = dp(8);
         card.setLayoutParams(cardParams);
-        card.setBackground(rounded(CARD_BG, 18, CARD_BORDER));
+        card.setBackground(rounded(Palette.card, 18, Palette.border));
         card.setPadding(dp(16), dp(12), dp(16), dp(12));
         card.setVisibility(View.GONE);
         outputCard = card;
@@ -385,7 +379,7 @@ public class TerminalActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         ImageView outIcon = new ImageView(this);
         outIcon.setImageResource(R.drawable.ic_inventory);
-        outIcon.setColorFilter(TEAL);
+        outIcon.setColorFilter(Palette.primary);
         cardRow.addView(outIcon);
         TextView outLabel = new TextView(this);
         LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0,
@@ -395,15 +389,15 @@ public class TerminalActivity extends Activity {
         outLabel.setText(R.string.terminal_output_label);
         outLabel.setTextSize(14);
         outLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        outLabel.setTextColor(TEXT);
+        outLabel.setTextColor(Palette.text);
         cardRow.addView(outLabel);
         shareCardButton = new Button(this);
         shareCardButton.setText(R.string.terminal_share);
         shareCardButton.setAllCaps(false);
         shareCardButton.setMinWidth(0);
         shareCardButton.setMinimumWidth(0);
-        shareCardButton.setBackground(rounded(TEAL, 999, TEAL));
-        shareCardButton.setTextColor(0xFF003732);
+        shareCardButton.setBackground(rounded(Palette.primary, 999, Palette.primary));
+        shareCardButton.setTextColor(Palette.onPrimary);
         shareCardButton.setPadding(dp(18), 0, dp(18), 0);
         shareCardButton.setOnClickListener(v -> shareBuiltAix());
         cardRow.addView(shareCardButton);
@@ -411,7 +405,7 @@ public class TerminalActivity extends Activity {
         outputPathText = new TextView(this);
         outputPathText.setTypeface(Typeface.MONOSPACE);
         outputPathText.setTextSize(13);
-        outputPathText.setTextColor(TEAL);
+        outputPathText.setTextColor(Palette.primary);
         outputPathText.setSingleLine(true);
         outputPathText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams pathParams = new LinearLayout.LayoutParams(
@@ -423,7 +417,7 @@ public class TerminalActivity extends Activity {
         outputSizeText = new TextView(this);
         outputSizeText.setTypeface(Typeface.MONOSPACE);
         outputSizeText.setTextSize(12);
-outputSizeText.setTextColor(MUTED);
+outputSizeText.setTextColor(Palette.muted);
         card.addView(outputSizeText);
         root.addView(card);
 
@@ -735,7 +729,7 @@ outputSizeText.setTextColor(MUTED);
                             R.string.terminal_status_running_command, "aixfy"));
                 }
                 statusText.setTextColor(
-                        TEXT);
+                        Palette.text);
                 timingText.setText("");
                 outputCard.setVisibility(View.GONE);
             }
@@ -872,7 +866,7 @@ outputSizeText.setTextColor(MUTED);
                             CliBridge.commandWord(shownArgs))
                             ? R.string.terminal_status_cancelled
                             : R.string.terminal_status_cancelled_command);
-                    statusText.setTextColor(MUTED);
+                    statusText.setTextColor(Palette.muted);
                     timingText.setText("");
                 }
             });
@@ -1027,8 +1021,8 @@ outputSizeText.setTextColor(MUTED);
             final String failure = error;
             runOnUiThread(() -> {
                 if (failure != null) {
-                    Toast.makeText(TerminalActivity.this,
-                            R.string.share_failed, Toast.LENGTH_LONG).show();
+                    Toasts.show(TerminalActivity.this,
+                            R.string.share_failed, Toast.LENGTH_LONG);
                     postLine("Share failed: " + failure);
                     return;
                 }
@@ -1041,9 +1035,9 @@ outputSizeText.setTextColor(MUTED);
                         () -> {
                             CliBridge.copyToClipboard(TerminalActivity.this,
                                     saved.getAbsolutePath());
-                            Toast.makeText(TerminalActivity.this,
+                            Toasts.show(TerminalActivity.this,
                                     R.string.share_path_copied,
-                                    Toast.LENGTH_SHORT).show();
+                                    Toast.LENGTH_SHORT);
                         }, null);
             });
         }, "aixfy-share").start();
@@ -1063,7 +1057,7 @@ outputSizeText.setTextColor(MUTED);
     private View quickChips() {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setBackgroundColor(CARD_BG);
+        scroll.setBackgroundColor(Palette.card);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(dp(12), dp(8), dp(12), dp(10));
@@ -1074,8 +1068,8 @@ outputSizeText.setTextColor(MUTED);
             chip.setAllCaps(false);
             chip.setTextSize(13);
             chip.setTypeface(Typeface.MONOSPACE);
-            chip.setTextColor(TEAL);
-            chip.setBackground(rounded(0xFF22262F, 999, CARD_BORDER));
+            chip.setTextColor(Palette.primary);
+            chip.setBackground(rounded(Palette.elevated, 999, Palette.border));
             chip.setMinWidth(0);
             chip.setMinimumWidth(0);
             chip.setPadding(dp(16), 0, dp(16), 0);
@@ -1160,15 +1154,15 @@ outputSizeText.setTextColor(MUTED);
             boolean ok = exitCode == 0;
             statusIcon.setVisibility(View.VISIBLE);
             statusIcon.setImageResource(R.drawable.ic_check_circle);
-            statusIcon.setColorFilter(ok ? 0xFF4ADE80 : 0xFFFF8A80);
+            statusIcon.setColorFilter(ok ? Palette.success : Palette.error);
             statusText.setText(ok ? R.string.terminal_status_success
                     : R.string.terminal_status_failed);
-            statusText.setTextColor(ok ? 0xFF4ADE80 : 0xFFFF8A80);
+            statusText.setTextColor(ok ? Palette.success : Palette.error);
         } else {
             statusIcon.setVisibility(View.GONE);
             statusText.setText("Exit code: " + exitCode);
             statusText.setTextColor(
-                    TEXT);
+                    Palette.text);
         }
     }
 

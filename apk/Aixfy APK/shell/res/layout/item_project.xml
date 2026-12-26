@@ -20,7 +20,7 @@
             android:layout_height="match_parent"
             android:fontFamily="sans-serif-medium"
             android:gravity="center"
-            android:textColor="#48F5E2"
+            android:textColor="@color/aixfy_primary"
             android:textSize="20sp" />
 
         <ImageView
@@ -53,7 +53,7 @@
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
                 android:singleLine="true"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/aixfy_text"
                 android:textSize="17sp" />
 
             <TextView
@@ -61,7 +61,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="13sp" />
         </LinearLayout>
 
@@ -82,7 +82,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="7dp"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
 
             <TextView
@@ -93,7 +93,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:singleLine="true"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="13sp"
                 android:typeface="monospace"
                 android:visibility="gone" />

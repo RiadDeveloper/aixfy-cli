@@ -17,7 +17,7 @@
         android:id="@+id/chk_problem_selected"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:buttonTint="#48F5E2"
+        android:buttonTint="@color/aixfy_primary"
         android:clickable="false"
         android:focusable="false"
         android:visibility="gone" />

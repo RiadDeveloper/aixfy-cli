@@ -130,7 +130,7 @@
                 android:paddingStart="4dp"
                 android:paddingEnd="4dp"
                 android:text="0"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/aixfy_text"
                 android:textSize="11sp"
                 android:fontFamily="sans-serif-medium" />
         </FrameLayout>

@@ -17,7 +17,7 @@
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
         android:singleLine="true"
-        android:textColor="#F2F4F8"
-        android:textColorHint="#9AA3B2"
+        android:textColor="@color/aixfy_text"
+        android:textColorHint="@color/aixfy_muted"
         android:textSize="15sp" />
 </LinearLayout>

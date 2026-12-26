@@ -72,4 +72,19 @@
     <color name="aixfy_explorer_selected_bg">#282A2E</color>
     <color name="aixfy_warning">#FFB74D</color>
     <color name="aixfy_warning_container">#3A2A12</color>
+    <!-- Programmatic screens (Palette.java) -->
+    <color name="aixfy_bg">#111317</color>
+    <color name="aixfy_card">#1A1D24</color>
+    <color name="aixfy_elevated">#22262F</color>
+    <color name="aixfy_border">#262B36</color>
+    <color name="aixfy_text">#F2F4F8</color>
+    <color name="aixfy_muted">#9AA3B2</color>
+    <color name="aixfy_red">#F87171</color>
+    <color name="aixfy_red_container">#450A0A</color>
+    <color name="aixfy_green">#4ADE80</color>
+    <color name="aixfy_green_container">#0B3D24</color>
+    <color name="aixfy_amber">#FBBF24</color>
+    <color name="aixfy_amber_container">#3A2A12</color>
+    <color name="aixfy_blue">#7DD3FC</color>
+    <color name="aixfy_blue_container">#12293D</color>
 </resources>

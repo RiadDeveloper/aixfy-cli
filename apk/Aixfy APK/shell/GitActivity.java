@@ -74,22 +74,6 @@ public class GitActivity extends Activity {
 
     // Stitch palette, drawn in code so this screen matches the
     // design in both themes.
-    private static final int BG = 0xFF111317;
-    private static final int CARD = 0xFF1A1D24;
-    private static final int CARD_INNER = 0xFF22262F;
-    private static final int BORDER = 0xFF262B34;
-    private static final int TEAL = 0xFF48F5E2;
-    private static final int ON_TEAL = 0xFF003732;
-    private static final int TEXT = 0xFFF2F4F7;
-    private static final int MUTED = 0xFF9AA3AF;
-    private static final int FAINT = 0xFF6B7280;
-    private static final int GREEN = 0xFF4ADE80;
-    private static final int GREEN_BG = 0xFF0B3D24;
-    private static final int RED = 0xFFF87171;
-    private static final int RED_BG = 0xFF450A0A;
-    private static final int AMBER = 0xFFFBBF24;
-    private static final int AMBER_BG = 0xFF3A2A12;
-    private static final int BLUE = 0xFF7DD3FC;
 
     private enum Screen { MAIN, REPOS, DIFF, COMMIT, PUBLISH, BRANCHES }
 
@@ -282,7 +266,7 @@ public class GitActivity extends Activity {
         screen = Screen.MAIN;
         buttons.clear();
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Palette.bg);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(
@@ -298,11 +282,11 @@ public class GitActivity extends Activity {
         TextView title = text("Source Control", 28, true);
         title.setLayoutParams(weight());
         titleRow.addView(title);
-        titleRow.addView(iconButton(IconView.REFRESH, TEXT, v -> {
+        titleRow.addView(iconButton(IconView.REFRESH, Palette.text, v -> {
             refresh();
             fetchAccount(true);
         }));
-        View menu = iconButton(IconView.MORE, TEXT, this::showOverflowMenu);
+        View menu = iconButton(IconView.MORE, Palette.text, this::showOverflowMenu);
         LinearLayout.LayoutParams menuParams = new LinearLayout.LayoutParams(
                 dp(44), dp(44));
         menuParams.leftMargin = dp(8);
@@ -316,7 +300,7 @@ public class GitActivity extends Activity {
             body.addView(buildBranchCard());
             remoteView = text("", 11, false);
             remoteView.setTypeface(Typeface.MONOSPACE);
-            remoteView.setTextColor(FAINT);
+            remoteView.setTextColor(Palette.muted);
             remoteView.setPadding(dp(4), dp(6), dp(4), 0);
             remoteView.setSingleLine(true);
             remoteView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -333,7 +317,7 @@ public class GitActivity extends Activity {
             changedTitle.setLayoutParams(weight());
             changedHead.addView(changedTitle);
             changedCountView = text("", 13, false);
-            changedCountView.setTextColor(MUTED);
+            changedCountView.setTextColor(Palette.muted);
             changedHead.addView(changedCountView);
             body.addView(changedHead);
 
@@ -345,7 +329,7 @@ public class GitActivity extends Activity {
             body.addView(changedBox);
 
             TextView commitLabel = text("Commit Message", 14, false);
-            commitLabel.setTextColor(MUTED);
+            commitLabel.setTextColor(Palette.muted);
             commitLabel.setPadding(0, dp(20), 0, dp(8));
             body.addView(commitLabel);
 
@@ -381,7 +365,7 @@ public class GitActivity extends Activity {
 
         outputView = text("", 12, false);
         outputView.setTypeface(Typeface.MONOSPACE);
-        outputView.setTextColor(MUTED);
+        outputView.setTextColor(Palette.muted);
         outputView.setPadding(dp(4), dp(14), dp(4), 0);
         outputView.setVisibility(View.GONE);
         body.addView(outputView);
@@ -395,7 +379,7 @@ public class GitActivity extends Activity {
 
     private LinearLayout buildAccountCard() {
         LinearLayout card = column();
-        card.setBackground(cardBg(18, CARD, BORDER));
+        card.setBackground(cardBg(18, Palette.card, Palette.border));
         card.setPadding(dp(18), dp(18), dp(18), dp(18));
         LinearLayout.LayoutParams params = matchWrap();
         params.topMargin = dp(16);
@@ -417,14 +401,14 @@ public class GitActivity extends Activity {
         accountNameView.setSingleLine(true);
         accountNameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         nameRow.addView(accountNameView);
-        connectedPill = pill("", GREEN, GREEN_BG);
+        connectedPill = pill("", Palette.success, Palette.successContainer);
         LinearLayout.LayoutParams pillParams = wrapWrap();
         pillParams.leftMargin = dp(8);
         connectedPill.setLayoutParams(pillParams);
         nameRow.addView(connectedPill);
         names.addView(nameRow);
         accountSubView = text("", 13, false);
-        accountSubView.setTextColor(MUTED);
+        accountSubView.setTextColor(Palette.muted);
         accountSubView.setPadding(0, dp(3), 0, 0);
         accountSubView.setSingleLine(true);
         accountSubView.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -438,9 +422,9 @@ public class GitActivity extends Activity {
         statsParams.topMargin = dp(16);
         statsRow.setLayoutParams(statsParams);
         statsRow.setPadding(0, dp(14), 0, dp(2));
-        statReposView = statColumn(statsRow, "Repos", TEXT);
-        statStarsView = statColumn(statsRow, "Stars", TEXT);
-        statCommitsView = statColumn(statsRow, "Commits", TEAL);
+        statReposView = statColumn(statsRow, "Repos", Palette.text);
+        statStarsView = statColumn(statsRow, "Stars", Palette.text);
+        statCommitsView = statColumn(statsRow, "Commits", Palette.primary);
         statsRow.setVisibility(View.GONE);
         card.addView(divider());
         card.addView(statsRow);
@@ -460,7 +444,7 @@ public class GitActivity extends Activity {
         value.setGravity(Gravity.CENTER);
         col.addView(value);
         TextView name = text(label, 13, false);
-        name.setTextColor(MUTED);
+        name.setTextColor(Palette.muted);
         name.setGravity(Gravity.CENTER);
         name.setPadding(0, dp(2), 0, 0);
         col.addView(name);
@@ -471,12 +455,12 @@ public class GitActivity extends Activity {
     private View buildBranchCard() {
         LinearLayout card = row();
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setBackground(cardBg(14, CARD, BORDER));
+        card.setBackground(cardBg(14, Palette.card, Palette.border));
         card.setPadding(dp(16), dp(15), dp(16), dp(15));
         LinearLayout.LayoutParams params = matchWrap();
         params.topMargin = dp(14);
         card.setLayoutParams(params);
-        card.addView(new IconView(this, IconView.BRANCH, TEAL, dp(20)));
+        card.addView(new IconView(this, IconView.BRANCH, Palette.primary, dp(20)));
         branchNameView = text("", 15, false);
         branchNameView.setTypeface(Typeface.MONOSPACE);
         branchNameView.setSingleLine(true);
@@ -485,20 +469,20 @@ public class GitActivity extends Activity {
         nameParams.leftMargin = dp(12);
         branchNameView.setLayoutParams(nameParams);
         card.addView(branchNameView);
-        card.addView(new IconView(this, IconView.CHEVRON_DOWN, MUTED, dp(20)));
+        card.addView(new IconView(this, IconView.CHEVRON_DOWN, Palette.muted, dp(20)));
         card.setOnClickListener(v -> showBranches());
         return card;
     }
 
     private LinearLayout buildPublishCard() {
         LinearLayout card = column();
-        card.setBackground(cardBg(18, CARD, BORDER));
+        card.setBackground(cardBg(18, Palette.card, Palette.border));
         card.setPadding(dp(18), dp(16), dp(18), dp(16));
         LinearLayout.LayoutParams params = matchWrap();
         params.topMargin = dp(14);
         card.setLayoutParams(params);
         TextView help = text(getString(R.string.git_publish_help), 14, false);
-        help.setTextColor(MUTED);
+        help.setTextColor(Palette.muted);
         help.setLineSpacing(0, 1.15f);
         card.addView(help);
         Button publish = tealButton(getString(R.string.git_publish),
@@ -571,30 +555,14 @@ public class GitActivity extends Activity {
     }
 
     private void showLog() {
-        StringBuilder sb = new StringBuilder();
-        for (String line : logLines) {
-            sb.append(line).append('\n');
-        }
-        TextView view = text(sb.length() == 0
-                ? getString(R.string.git_no_commits) : sb.toString().trim(),
-                13, false);
-        view.setTypeface(Typeface.MONOSPACE);
-        view.setTextIsSelectable(true);
-        int pad = dp(16);
-        view.setPadding(pad, pad, pad, pad);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(view);
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.git_log_title)
-                .setView(scroll)
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
+        Dialogs.showGitLog(this, getString(R.string.git_log_title),
+                logLines, getString(R.string.git_no_commits));
     }
 
     // Bottom navigation: Home, Editor, Repos, Git, Settings.
     private View bottomNav(String active) {
         LinearLayout nav = row();
-        nav.setBackgroundColor(CARD);
+        nav.setBackgroundColor(Palette.card);
         nav.setPadding(dp(6), dp(8), dp(6), dp(10));
         nav.addView(navItem(IconView.HOME, "Home", active, v -> {
             Intent intent = new Intent(this, MainActivity.class);
@@ -605,8 +573,8 @@ public class GitActivity extends Activity {
         }));
         nav.addView(navItem(IconView.CODE, "Editor", active, v -> {
             if (accountMode) {
-                Toast.makeText(this, "Open a project first",
-                        Toast.LENGTH_SHORT).show();
+                Toasts.show(this, "Open a project first",
+                        Toast.LENGTH_SHORT);
             } else {
                 EditorActivity.start(this, projectDir);
             }
@@ -637,9 +605,9 @@ public class GitActivity extends Activity {
         item.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         item.setPadding(0, dp(2), 0, dp(2));
-        item.addView(new IconView(this, icon, selected ? TEAL : MUTED, dp(24)));
+        item.addView(new IconView(this, icon, selected ? Palette.primary : Palette.muted, dp(24)));
         TextView text = text(label, 12, selected);
-        text.setTextColor(selected ? TEAL : MUTED);
+        text.setTextColor(selected ? Palette.primary : Palette.muted);
         text.setGravity(Gravity.CENTER);
         text.setPadding(0, dp(3), 0, 0);
         item.addView(text);
@@ -673,8 +641,8 @@ public class GitActivity extends Activity {
         connectedPill.setText(connected ? R.string.git_status_connected
                 : reconnect ? R.string.git_status_reconnect
                 : R.string.git_status_not_connected);
-        connectedPill.setTextColor(connected ? GREEN : RED);
-        connectedPill.setBackground(cardBg(20, connected ? GREEN_BG : RED_BG, 0));
+        connectedPill.setTextColor(connected ? Palette.success : Palette.error);
+        connectedPill.setBackground(cardBg(20, connected ? Palette.successContainer : Palette.errorContainer, 0));
         String sub = connected && login != null ? "@" + login
                 + (accountPlan != null ? "  ·  GitHub " + accountPlan : "")
                 : getString(R.string.git_account_not_connected_help);
@@ -722,7 +690,7 @@ public class GitActivity extends Activity {
             cloneUrl.setLayoutParams(cloneParams);
             accountActions.addView(cloneUrl);
             TextView help = text(getString(R.string.git_account_help), 13, false);
-            help.setTextColor(MUTED);
+            help.setTextColor(Palette.muted);
             help.setLineSpacing(0, 1.15f);
             help.setPadding(0, dp(14), 0, 0);
             accountActions.addView(help);
@@ -760,8 +728,8 @@ public class GitActivity extends Activity {
         statRepos = statStars = statCommits = -1;
         accountFetchedAt = 0;
         updateAccountCard();
-        Toast.makeText(this, R.string.git_disconnected,
-                Toast.LENGTH_SHORT).show();
+        Toasts.show(this, R.string.git_disconnected,
+                Toast.LENGTH_SHORT);
     }
 
     /**
@@ -1013,9 +981,9 @@ public class GitActivity extends Activity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(this,
+                        Toasts.show(this,
                                 "Published, but the description could not be saved",
-                                Toast.LENGTH_LONG).show();
+                                Toast.LENGTH_LONG);
                     }
                 });
             }
@@ -1161,18 +1129,18 @@ public class GitActivity extends Activity {
         changedBox.removeAllViews();
         if (statusFailed) {
             TextView error = text(getString(R.string.git_status_failed), 14, false);
-            error.setTextColor(RED);
+            error.setTextColor(Palette.error);
             changedBox.addView(error);
             changedBox.addView(smallAction(R.string.git_retry, v -> refresh()));
         } else if (total == 0) {
             TextView clean = text(getString(isRepo
                     ? R.string.git_clean : R.string.git_not_repo), 14, false);
-            clean.setTextColor(MUTED);
+            clean.setTextColor(Palette.muted);
             clean.setLineSpacing(0, 1.15f);
             changedBox.addView(clean);
         } else {
             LinearLayout card = column();
-            card.setBackground(cardBg(16, CARD, BORDER));
+            card.setBackground(cardBg(16, Palette.card, Palette.border));
             card.setClipToOutline(true);
             for (int i = 0; i < changedFiles.size(); i++) {
                 if (i > 0) {
@@ -1213,7 +1181,7 @@ public class GitActivity extends Activity {
             View dot = new View(this);
             GradientDrawable dotBg = new GradientDrawable();
             dotBg.setShape(GradientDrawable.OVAL);
-            dotBg.setColor(TEAL);
+            dotBg.setColor(Palette.primary);
             dot.setBackground(dotBg);
             LinearLayout.LayoutParams dotParams =
                     new LinearLayout.LayoutParams(dp(7), dp(7));
@@ -1263,7 +1231,7 @@ public class GitActivity extends Activity {
 
     private void toggleStage(ChangedFile file) {
         if (busy) {
-            Toast.makeText(this, R.string.git_running, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.git_running, Toast.LENGTH_SHORT);
             return;
         }
         runGit(file.unstaged()
@@ -1279,32 +1247,32 @@ public class GitActivity extends Activity {
 
     private static int badgeColor(char badge) {
         switch (badge) {
-            case 'M': return AMBER;
-            case 'A': return GREEN;
-            case 'D': case 'U': return RED;
-            case 'R': return BLUE;
-            default: return MUTED;
+            case 'M': return Palette.warning;
+            case 'A': return Palette.success;
+            case 'D': case 'U': return Palette.error;
+            case 'R': return Palette.info;
+            default: return Palette.muted;
         }
     }
 
     private static int badgeBg(char badge) {
         switch (badge) {
-            case 'M': return AMBER_BG;
-            case 'A': return GREEN_BG;
-            case 'D': case 'U': return RED_BG;
-            case 'R': return 0xFF172E3D;
-            default: return CARD_INNER;
+            case 'M': return Palette.warningContainer;
+            case 'A': return Palette.successContainer;
+            case 'D': case 'U': return Palette.errorContainer;
+            case 'R': return Palette.infoContainer;
+            default: return Palette.elevated;
         }
     }
 
     private TextView smallAction(int textRes, View.OnClickListener onClick) {
         TextView action = text(getString(textRes), 13, true);
-        action.setTextColor(TEAL);
+        action.setTextColor(Palette.primary);
         action.setPadding(dp(10), dp(4), dp(2), dp(8));
         action.setOnClickListener(v -> {
             if (busy && textRes != R.string.git_retry) {
-                Toast.makeText(this, R.string.git_running,
-                        Toast.LENGTH_SHORT).show();
+                Toasts.show(this, R.string.git_running,
+                        Toast.LENGTH_SHORT);
                 return;
             }
             onClick.onClick(v);
@@ -1321,7 +1289,7 @@ public class GitActivity extends Activity {
         screen = Screen.REPOS;
         buttons.clear();
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Palette.bg);
 
         LinearLayout body = column();
         body.setPadding(dp(16), dp(18), dp(16), 0);
@@ -1339,23 +1307,23 @@ public class GitActivity extends Activity {
         title.setLayoutParams(titleParams);
         titleRow.addView(title);
         repoTotalView = text("", 14, false);
-        repoTotalView.setTextColor(MUTED);
+        repoTotalView.setTextColor(Palette.muted);
         titleRow.addView(repoTotalView);
         body.addView(titleRow);
 
         // Search box.
         LinearLayout searchBox = row();
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
-        searchBox.setBackground(cardBg(14, CARD, BORDER));
+        searchBox.setBackground(cardBg(14, Palette.card, Palette.border));
         searchBox.setPadding(dp(14), 0, dp(8), 0);
         LinearLayout.LayoutParams searchParams = matchWrap();
         searchParams.topMargin = dp(16);
         searchBox.setLayoutParams(searchParams);
-        searchBox.addView(new IconView(this, IconView.SEARCH, TEAL, dp(20)));
+        searchBox.addView(new IconView(this, IconView.SEARCH, Palette.primary, dp(20)));
         EditText search = new EditText(this);
         search.setHint("Find a repository by name or topic…");
-        search.setHintTextColor(FAINT);
-        search.setTextColor(TEXT);
+        search.setHintTextColor(Palette.muted);
+        search.setTextColor(Palette.text);
         search.setTextSize(15);
         search.setSingleLine(true);
         search.setBackgroundColor(0);
@@ -1404,13 +1372,13 @@ public class GitActivity extends Activity {
         repoChipsRow.removeAllViews();
         for (String chip : new String[]{"All", "Public", "Private", "Forks"}) {
             boolean selected = chip.equals(repoFilter);
-            TextView chipView = pill(chip, selected ? ON_TEAL : MUTED,
-                    selected ? TEAL : CARD);
+            TextView chipView = pill(chip, selected ? Palette.onPrimary : Palette.muted,
+                    selected ? Palette.primary : Palette.card);
             chipView.setTextSize(14);
             chipView.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
             chipView.setPadding(dp(18), dp(8), dp(18), dp(8));
             if (!selected) {
-                chipView.setBackground(cardBg(20, CARD, BORDER));
+                chipView.setBackground(cardBg(20, Palette.card, Palette.border));
             }
             LinearLayout.LayoutParams chipParams = wrapWrap();
             chipParams.rightMargin = dp(8);
@@ -1426,14 +1394,14 @@ public class GitActivity extends Activity {
         if (!reposLoaded) {
             if (reposError != null) {
                 TextView error = text(reposError, 14, false);
-                error.setTextColor(RED);
+                error.setTextColor(Palette.error);
                 repoListBox.addView(error);
                 repoListBox.addView(smallAction(R.string.git_retry,
                         v -> fetchAccount(true)));
             } else {
                 TextView loading = text(
                         getString(R.string.git_repos_loading), 14, false);
-                loading.setTextColor(MUTED);
+                loading.setTextColor(Palette.muted);
                 repoListBox.addView(loading);
                 for (int i = 0; i < 4; i++) {
                     repoListBox.addView(skeletonCard());
@@ -1469,14 +1437,14 @@ public class GitActivity extends Activity {
             TextView empty = text(repos.isEmpty()
                     ? getString(R.string.git_no_repos)
                     : getString(R.string.git_repos_no_match), 14, false);
-            empty.setTextColor(MUTED);
+            empty.setTextColor(Palette.muted);
             repoListBox.addView(empty);
         }
     }
 
     private View skeletonCard() {
         LinearLayout card = column();
-        card.setBackground(cardBg(16, CARD, BORDER));
+        card.setBackground(cardBg(16, Palette.card, Palette.border));
         card.setPadding(dp(18), dp(18), dp(18), dp(18));
         LinearLayout.LayoutParams params = matchWrap();
         params.topMargin = dp(12);
@@ -1494,13 +1462,13 @@ public class GitActivity extends Activity {
     private View skeletonBar(int widthDp, int heightDp) {
         View bar = new View(this);
         bar.setLayoutParams(new LinearLayout.LayoutParams(dp(widthDp), dp(heightDp)));
-        bar.setBackground(cardBg(heightDp / 2, CARD_INNER, 0));
+        bar.setBackground(cardBg(heightDp / 2, Palette.elevated, 0));
         return bar;
     }
 
     private View repoCard(RepoInfo repo) {
         LinearLayout card = column();
-        card.setBackground(cardBg(16, CARD, BORDER));
+        card.setBackground(cardBg(16, Palette.card, Palette.border));
         card.setPadding(dp(18), dp(16), dp(18), dp(16));
         LinearLayout.LayoutParams params = matchWrap();
         params.bottomMargin = dp(12);
@@ -1509,7 +1477,7 @@ public class GitActivity extends Activity {
         LinearLayout head = row();
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView name = text(repo.name, 17, true);
-        name.setTextColor(TEAL);
+        name.setTextColor(Palette.primary);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setLayoutParams(weight());
@@ -1517,12 +1485,12 @@ public class GitActivity extends Activity {
         String label = repo.fork ? "Fork"
                 : repo.priv ? getString(R.string.git_repo_private_pill)
                 : getString(R.string.git_repo_public_pill);
-        head.addView(pill(label, MUTED, CARD_INNER));
+        head.addView(pill(label, Palette.muted, Palette.elevated));
         card.addView(head);
 
         if (repo.description != null && !repo.description.trim().isEmpty()) {
             TextView desc = text(repo.description.trim(), 14, false);
-            desc.setTextColor(MUTED);
+            desc.setTextColor(Palette.muted);
             desc.setLineSpacing(0, 1.2f);
             desc.setMaxLines(2);
             desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1544,18 +1512,18 @@ public class GitActivity extends Activity {
             dot.setLayoutParams(new LinearLayout.LayoutParams(dp(10), dp(10)));
             meta.addView(dot);
             TextView language = text(repo.language, 13, false);
-            language.setTextColor(MUTED);
+            language.setTextColor(Palette.muted);
             language.setPadding(dp(7), 0, dp(16), 0);
             meta.addView(language);
         }
-        meta.addView(new IconView(this, IconView.STAR, AMBER, dp(15)));
+        meta.addView(new IconView(this, IconView.STAR, Palette.warning, dp(15)));
         TextView stars = text(formatCount(repo.stars), 13, false);
-        stars.setTextColor(MUTED);
+        stars.setTextColor(Palette.muted);
         stars.setPadding(dp(5), 0, dp(16), 0);
         meta.addView(stars);
-        meta.addView(new IconView(this, IconView.BRANCH, MUTED, dp(14)));
+        meta.addView(new IconView(this, IconView.BRANCH, Palette.muted, dp(14)));
         TextView forks = text(formatCount(repo.forks), 13, false);
-        forks.setTextColor(MUTED);
+        forks.setTextColor(Palette.muted);
         forks.setPadding(dp(5), 0, 0, 0);
         meta.addView(forks);
         View spacer = new View(this);
@@ -1564,7 +1532,7 @@ public class GitActivity extends Activity {
         String updated = relativeTime(repo.updatedAt);
         if (!updated.isEmpty()) {
             TextView updatedView = text("Updated " + updated, 13, false);
-            updatedView.setTextColor(MUTED);
+            updatedView.setTextColor(Palette.muted);
             meta.addView(updatedView);
         }
         card.addView(meta);
@@ -1585,7 +1553,7 @@ public class GitActivity extends Activity {
         switch (language) {
             case "Java": return 0xFFB07219;
             case "Kotlin": return 0xFFA97BFF;
-            case "Xtend": case "Dart": return TEAL;
+            case "Xtend": case "Dart": return Palette.primary;
             case "Go": return 0xFF00ADD8;
             case "TypeScript": return 0xFF3178C6;
             case "JavaScript": return 0xFFF1E05A;
@@ -1599,7 +1567,7 @@ public class GitActivity extends Activity {
             case "Ruby": return 0xFF701516;
             case "PHP": return 0xFF4F5D95;
             case "Swift": return 0xFFF05138;
-            default: return MUTED;
+            default: return Palette.muted;
         }
     }
 
@@ -1612,7 +1580,7 @@ public class GitActivity extends Activity {
             screen = Screen.DIFF;
             buttons.clear();
             LinearLayout root = column();
-            root.setBackgroundColor(BG);
+            root.setBackgroundColor(Palette.bg);
 
             int added = 0;
             int removed = 0;
@@ -1627,7 +1595,7 @@ public class GitActivity extends Activity {
             // Header: back, path with +N -N, hunk position + arrows.
             LinearLayout head = row();
             head.setGravity(Gravity.CENTER_VERTICAL);
-            head.setBackgroundColor(CARD);
+            head.setBackgroundColor(Palette.card);
             head.setPadding(dp(12), dp(12), dp(12), dp(12));
             head.addView(backButton(v -> {
                 showMain();
@@ -1644,11 +1612,11 @@ public class GitActivity extends Activity {
             titles.addView(path);
             SpannableStringBuilder counts = new SpannableStringBuilder();
             counts.append("+" + added);
-            counts.setSpan(new ForegroundColorSpan(GREEN), 0, counts.length(),
+            counts.setSpan(new ForegroundColorSpan(Palette.success), 0, counts.length(),
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             int start = counts.length();
             counts.append("  -" + removed);
-            counts.setSpan(new ForegroundColorSpan(RED), start, counts.length(),
+            counts.setSpan(new ForegroundColorSpan(Palette.error), start, counts.length(),
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             TextView countsView = text("", 13, true);
             countsView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -1658,20 +1626,20 @@ public class GitActivity extends Activity {
             head.addView(titles);
 
             TextView hunkPos = text("", 14, false);
-            hunkPos.setTextColor(MUTED);
+            hunkPos.setTextColor(Palette.muted);
             hunkPos.setPadding(dp(8), 0, dp(10), 0);
             head.addView(hunkPos);
             final List<View> hunks = new ArrayList<>();
             final int[] hunkIndex = {0};
             final ScrollView[] scrollRef = new ScrollView[1];
-            head.addView(iconButton(IconView.CHEVRON_UP, TEXT, v -> {
+            head.addView(iconButton(IconView.CHEVRON_UP, Palette.text, v -> {
                 if (!hunks.isEmpty()) {
                     hunkIndex[0] = Math.max(0, hunkIndex[0] - 1);
                     scrollToHunk(scrollRef[0], hunks.get(hunkIndex[0]));
                     hunkPos.setText((hunkIndex[0] + 1) + "/" + hunks.size());
                 }
             }));
-            View down = iconButton(IconView.CHEVRON_DOWN, TEXT, v -> {
+            View down = iconButton(IconView.CHEVRON_DOWN, Palette.text, v -> {
                 if (!hunks.isEmpty()) {
                     hunkIndex[0] = Math.min(hunks.size() - 1, hunkIndex[0] + 1);
                     scrollToHunk(scrollRef[0], hunks.get(hunkIndex[0]));
@@ -1702,7 +1670,7 @@ public class GitActivity extends Activity {
             }
             if (!any) {
                 TextView empty = text(getString(R.string.git_no_diff), 14, false);
-                empty.setTextColor(MUTED);
+                empty.setTextColor(Palette.muted);
                 empty.setPadding(dp(16), dp(18), dp(16), dp(18));
                 content.addView(empty);
             }
@@ -1719,15 +1687,15 @@ public class GitActivity extends Activity {
 
             // Bottom actions: discard the file, or stage it.
             LinearLayout actions = row();
-            actions.setBackgroundColor(CARD);
+            actions.setBackgroundColor(Palette.card);
             actions.setPadding(dp(16), dp(12), dp(16), dp(16));
             Button discard = new Button(this);
             discard.setText(R.string.git_discard);
             discard.setAllCaps(false);
             discard.setTextSize(15);
             discard.setTypeface(null, Typeface.BOLD);
-            discard.setTextColor(RED);
-            discard.setBackground(cardBg(14, RED_BG, 0));
+            discard.setTextColor(Palette.error);
+            discard.setBackground(cardBg(14, Palette.errorContainer, 0));
             discard.setLayoutParams(new LinearLayout.LayoutParams(0, dp(54), 1f));
             discard.setOnClickListener(v -> confirmDiscard(file.path, () -> {
                 showMain();
@@ -1771,15 +1739,15 @@ public class GitActivity extends Activity {
         view.setSingleLine(true);
         if (line.equals("BINARY")) {
             view.setText(getString(R.string.git_binary_diff));
-            view.setTextColor(MUTED);
+            view.setTextColor(Palette.muted);
         } else if (line.startsWith("@@")) {
             view.setText(line);
-            view.setTextColor(BLUE);
-            view.setBackgroundColor(CARD);
+            view.setTextColor(Palette.info);
+            view.setBackgroundColor(Palette.card);
             view.setPadding(dp(12), dp(7), dp(16), dp(7));
         } else if (line.startsWith("...")) {
             view.setText(line);
-            view.setTextColor(FAINT);
+            view.setTextColor(Palette.muted);
         } else if (line.length() > 2 && (line.charAt(0) == '+'
                 || line.charAt(0) == '-' || line.charAt(0) == ' ')) {
             char kind = line.charAt(0);
@@ -1802,20 +1770,20 @@ public class GitActivity extends Activity {
             SpannableStringBuilder sb = new SpannableStringBuilder();
             sb.append(gutter);
             sb.setSpan(new ForegroundColorSpan(
-                            kind == '+' ? GREEN : kind == '-' ? RED : FAINT),
+                            kind == '+' ? Palette.success : kind == '-' ? Palette.error : Palette.muted),
                     0, gutter.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             sb.append(code);
             view.setText(sb);
-            view.setTextColor(kind == '+' ? 0xFF86EFAC
-                    : kind == '-' ? 0xFFFCA5A5 : TEXT);
+            view.setTextColor(kind == '+' ? Palette.success
+                    : kind == '-' ? Palette.error : Palette.text);
             if (kind == '+') {
-                view.setBackgroundColor(0xFF14532D);
+                view.setBackgroundColor(Palette.successContainer);
             } else if (kind == '-') {
-                view.setBackgroundColor(0xFF5B1113);
+                view.setBackgroundColor(Palette.errorContainer);
             }
         } else {
             view.setText(line);
-            view.setTextColor(MUTED);
+            view.setTextColor(Palette.muted);
         }
         return view;
     }
@@ -1829,7 +1797,7 @@ public class GitActivity extends Activity {
             return;
         }
         if (statusLoaded && stagedCount == 0 && changesCount == 0) {
-            Toast.makeText(this, R.string.git_clean, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.git_clean, Toast.LENGTH_SHORT);
             return;
         }
         if (commitSummaryDraft == null) {
@@ -1844,9 +1812,9 @@ public class GitActivity extends Activity {
         screen = Screen.COMMIT;
         buttons.clear();
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Palette.bg);
         root.addView(subHeader("Commit Changes",
-                stagedCount + " staged", TEAL));
+                stagedCount + " staged", Palette.primary));
         root.addView(divider());
 
         ScrollView scroll = new ScrollView(this);
@@ -1858,17 +1826,17 @@ public class GitActivity extends Activity {
         root.addView(scroll);
 
         TextView label = text("Staged & Unstaged Files", 14, false);
-        label.setTextColor(MUTED);
+        label.setTextColor(Palette.muted);
         label.setPadding(0, 0, 0, dp(10));
         body.addView(label);
 
         if (changedFiles.isEmpty()) {
             TextView clean = text(getString(R.string.git_clean), 14, false);
-            clean.setTextColor(MUTED);
+            clean.setTextColor(Palette.muted);
             body.addView(clean);
         } else {
             LinearLayout card = column();
-            card.setBackground(cardBg(16, CARD, BORDER));
+            card.setBackground(cardBg(16, Palette.card, Palette.border));
             card.setClipToOutline(true);
             for (int i = 0; i < changedFiles.size(); i++) {
                 if (i > 0) {
@@ -1881,16 +1849,16 @@ public class GitActivity extends Activity {
 
         // Summary + extended description in one card.
         LinearLayout messageCard = column();
-        messageCard.setBackground(cardBg(16, CARD, BORDER));
+        messageCard.setBackground(cardBg(16, Palette.card, Palette.border));
         messageCard.setPadding(dp(16), dp(16), dp(16), dp(16));
         LinearLayout.LayoutParams messageParams = matchWrap();
         messageParams.topMargin = dp(16);
         messageCard.setLayoutParams(messageParams);
         TextView summaryLabel = text("Commit Summary", 14, false);
-        summaryLabel.setTextColor(MUTED);
+        summaryLabel.setTextColor(Palette.muted);
         messageCard.addView(summaryLabel);
         EditText summary = field("What changed?", false);
-        summary.setBackground(cardBg(12, CARD_INNER, 0));
+        summary.setBackground(cardBg(12, Palette.elevated, 0));
         LinearLayout.LayoutParams summaryParams = matchWrap();
         summaryParams.topMargin = dp(8);
         summary.setLayoutParams(summaryParams);
@@ -1899,11 +1867,11 @@ public class GitActivity extends Activity {
                 s -> commitSummaryDraft = s));
         messageCard.addView(summary);
         TextView descLabel = text("Extended Description", 14, false);
-        descLabel.setTextColor(MUTED);
+        descLabel.setTextColor(Palette.muted);
         descLabel.setPadding(0, dp(16), 0, 0);
         messageCard.addView(descLabel);
         EditText description = field("More detail (optional)", true);
-        description.setBackground(cardBg(12, CARD_INNER, 0));
+        description.setBackground(cardBg(12, Palette.elevated, 0));
         description.setMinHeight(dp(88));
         description.setGravity(Gravity.TOP | Gravity.START);
         LinearLayout.LayoutParams descParams = matchWrap();
@@ -1920,13 +1888,13 @@ public class GitActivity extends Activity {
             String login = GitHubAccount.user(this);
             LinearLayout authorCard = row();
             authorCard.setGravity(Gravity.CENTER_VERTICAL);
-            authorCard.setBackground(cardBg(16, CARD, BORDER));
+            authorCard.setBackground(cardBg(16, Palette.card, Palette.border));
             authorCard.setPadding(dp(16), dp(16), dp(16), dp(16));
             LinearLayout.LayoutParams authorParams = matchWrap();
             authorParams.topMargin = dp(16);
             authorCard.setLayoutParams(authorParams);
             TextView authorLabel = text("Author", 14, false);
-            authorLabel.setTextColor(MUTED);
+            authorLabel.setTextColor(Palette.muted);
             authorLabel.setLayoutParams(weight());
             authorCard.addView(authorLabel);
             TextView author = text(login + " <" + login
@@ -1966,9 +1934,9 @@ public class GitActivity extends Activity {
         // Checkbox: teal with a tick when staged, dark when not.
         FrameLayout box = new FrameLayout(this);
         box.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
-        box.setBackground(cardBg(6, file.staged() ? TEAL : CARD_INNER, 0));
+        box.setBackground(cardBg(6, file.staged() ? Palette.primary : Palette.elevated, 0));
         if (file.staged()) {
-            IconView tick = new IconView(this, IconView.CHECK, ON_TEAL, dp(16));
+            IconView tick = new IconView(this, IconView.CHECK, Palette.onPrimary, dp(16));
             FrameLayout.LayoutParams tickParams =
                     new FrameLayout.LayoutParams(dp(16), dp(16));
             tickParams.gravity = Gravity.CENTER;
@@ -1978,7 +1946,7 @@ public class GitActivity extends Activity {
         row.addView(box);
         TextView name = text(file.path, 13, false);
         name.setTypeface(Typeface.MONOSPACE);
-        name.setTextColor(file.staged() ? TEXT : MUTED);
+        name.setTextColor(file.staged() ? Palette.text : Palette.muted);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams nameParams = weight();
@@ -1993,8 +1961,8 @@ public class GitActivity extends Activity {
         row.addView(badgeView);
         row.setOnClickListener(v -> {
             if (busy) {
-                Toast.makeText(this, R.string.git_running,
-                        Toast.LENGTH_SHORT).show();
+                Toasts.show(this, R.string.git_running,
+                        Toast.LENGTH_SHORT);
                 return;
             }
             // Toggling stages / unstages for real, then the
@@ -2051,8 +2019,8 @@ public class GitActivity extends Activity {
         }
         if (!commitsKnown) {
             refresh();
-            Toast.makeText(this, R.string.git_loading,
-                    Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.git_loading,
+                    Toast.LENGTH_SHORT);
             return;
         }
         if (!hasCommits) {
@@ -2075,7 +2043,7 @@ public class GitActivity extends Activity {
         screen = Screen.PUBLISH;
         buttons.clear();
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Palette.bg);
         root.addView(subHeader("Publish to GitHub", null, 0));
         root.addView(divider());
 
@@ -2090,7 +2058,7 @@ public class GitActivity extends Activity {
         // Account card.
         LinearLayout accountCard = row();
         accountCard.setGravity(Gravity.CENTER_VERTICAL);
-        accountCard.setBackground(cardBg(16, CARD, BORDER));
+        accountCard.setBackground(cardBg(16, Palette.card, Palette.border));
         accountCard.setPadding(dp(16), dp(14), dp(16), dp(14));
         AvatarView avatar = new AvatarView(this);
         avatar.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -2104,38 +2072,38 @@ public class GitActivity extends Activity {
         TextView loginView = text(login != null ? "@" + login : "", 16, true);
         names.addView(loginView);
         TextView sub = text("Personal GitHub Account", 13, false);
-        sub.setTextColor(MUTED);
+        sub.setTextColor(Palette.muted);
         sub.setPadding(0, dp(2), 0, 0);
         names.addView(sub);
         accountCard.addView(names);
-        accountCard.addView(new IconView(this, IconView.CHEVRON_DOWN, MUTED, dp(20)));
+        accountCard.addView(new IconView(this, IconView.CHEVRON_DOWN, Palette.muted, dp(20)));
         accountCard.setOnClickListener(v -> accountTapped());
         body.addView(accountCard);
 
         // Name + description card.
         LinearLayout formCard = column();
-        formCard.setBackground(cardBg(16, CARD, BORDER));
+        formCard.setBackground(cardBg(16, Palette.card, Palette.border));
         formCard.setPadding(dp(16), dp(16), dp(16), dp(16));
         LinearLayout.LayoutParams formParams = matchWrap();
         formParams.topMargin = dp(16);
         formCard.setLayoutParams(formParams);
         TextView nameLabel = text("Repository Name", 14, false);
-        nameLabel.setTextColor(MUTED);
+        nameLabel.setTextColor(Palette.muted);
         formCard.addView(nameLabel);
         EditText nameInput = field(getString(R.string.git_repo_name_hint), false);
         nameInput.setTypeface(Typeface.MONOSPACE);
-        nameInput.setBackground(cardBg(12, CARD_INNER, 0));
+        nameInput.setBackground(cardBg(12, Palette.elevated, 0));
         LinearLayout.LayoutParams nameParams = matchWrap();
         nameParams.topMargin = dp(8);
         nameInput.setLayoutParams(nameParams);
         nameInput.setText(projectDir.getName());
         formCard.addView(nameInput);
         TextView descLabel = text("Description", 14, false);
-        descLabel.setTextColor(MUTED);
+        descLabel.setTextColor(Palette.muted);
         descLabel.setPadding(0, dp(16), 0, 0);
         formCard.addView(descLabel);
         EditText descInput = field("What is this project? (optional)", true);
-        descInput.setBackground(cardBg(12, CARD_INNER, 0));
+        descInput.setBackground(cardBg(12, Palette.elevated, 0));
         descInput.setMinHeight(dp(76));
         descInput.setGravity(Gravity.TOP | Gravity.START);
         LinearLayout.LayoutParams descParams = matchWrap();
@@ -2147,12 +2115,12 @@ public class GitActivity extends Activity {
         // Private toggle card.
         LinearLayout privateCard = row();
         privateCard.setGravity(Gravity.CENTER_VERTICAL);
-        privateCard.setBackground(cardBg(16, CARD, BORDER));
+        privateCard.setBackground(cardBg(16, Palette.card, Palette.border));
         privateCard.setPadding(dp(16), dp(16), dp(16), dp(16));
         LinearLayout.LayoutParams privateParams = matchWrap();
         privateParams.topMargin = dp(16);
         privateCard.setLayoutParams(privateParams);
-        privateCard.addView(new IconView(this, IconView.LOCK, TEAL, dp(22)));
+        privateCard.addView(new IconView(this, IconView.LOCK, Palette.primary, dp(22)));
         LinearLayout privateTexts = column();
         LinearLayout.LayoutParams privateTextParams = weight();
         privateTextParams.leftMargin = dp(12);
@@ -2160,7 +2128,7 @@ public class GitActivity extends Activity {
         privateTexts.addView(text("Private Repository", 16, false));
         TextView privateSub = text("Only you and invited collaborators",
                 13, false);
-        privateSub.setTextColor(MUTED);
+        privateSub.setTextColor(Palette.muted);
         privateSub.setPadding(0, dp(2), 0, 0);
         privateTexts.addView(privateSub);
         privateCard.addView(privateTexts);
@@ -2170,12 +2138,12 @@ public class GitActivity extends Activity {
         android.content.res.ColorStateList trackColors =
                 new android.content.res.ColorStateList(
                         new int[][]{{android.R.attr.state_checked}, {}},
-                        new int[]{TEAL, CARD_INNER});
+                        new int[]{Palette.primary, Palette.elevated});
         privateSwitch.setTrackTintList(trackColors);
         android.content.res.ColorStateList thumbColors =
                 new android.content.res.ColorStateList(
                         new int[][]{{android.R.attr.state_checked}, {}},
-                        new int[]{ON_TEAL, MUTED});
+                        new int[]{Palette.onPrimary, Palette.muted});
         privateSwitch.setThumbTintList(thumbColors);
         privateCard.addView(privateSwitch);
         privateCard.setOnClickListener(
@@ -2254,9 +2222,9 @@ public class GitActivity extends Activity {
         // SSH form as typed, and never a credential URL.
         String normalized = GitBridge.normalizeRemoteUrl(url);
         if (normalized == null) {
-            Toast.makeText(this, GitBridge.hasEmbeddedCredentials(url)
+            Toasts.show(this, GitBridge.hasEmbeddedCredentials(url)
                     ? R.string.git_url_credentials
-                    : R.string.git_clone_invalid, Toast.LENGTH_LONG).show();
+                    : R.string.git_clone_invalid, Toast.LENGTH_LONG);
             return;
         }
         if (!GitBridge.isRepo(projectDir)) {
@@ -2416,11 +2384,11 @@ public class GitActivity extends Activity {
         screen = Screen.BRANCHES;
         buttons.clear();
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Palette.bg);
 
         LinearLayout head = row();
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setBackgroundColor(CARD);
+        head.setBackgroundColor(Palette.card);
         head.setPadding(dp(12), dp(12), dp(12), dp(12));
         head.addView(backButton(v -> {
             showMain();
@@ -2450,13 +2418,13 @@ public class GitActivity extends Activity {
 
         LinearLayout searchBox = row();
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
-        searchBox.setBackground(cardBg(14, CARD, BORDER));
+        searchBox.setBackground(cardBg(14, Palette.card, Palette.border));
         searchBox.setPadding(dp(14), 0, dp(8), 0);
-        searchBox.addView(new IconView(this, IconView.SEARCH, MUTED, dp(20)));
+        searchBox.addView(new IconView(this, IconView.SEARCH, Palette.muted, dp(20)));
         EditText search = new EditText(this);
         search.setHint("Filter local or remote branches…");
-        search.setHintTextColor(FAINT);
-        search.setTextColor(TEXT);
+        search.setHintTextColor(Palette.muted);
+        search.setTextColor(Palette.text);
         search.setTextSize(15);
         search.setSingleLine(true);
         search.setBackgroundColor(0);
@@ -2508,12 +2476,12 @@ public class GitActivity extends Activity {
             listBox.addView(branchSectionLabel("Current Branch"));
             LinearLayout card = row();
             card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setBackground(cardBg(14, 0xFF0B3D36, TEAL));
+            card.setBackground(cardBg(14, Palette.primaryContainer, Palette.primary));
             card.setPadding(dp(16), dp(16), dp(16), dp(16));
-            card.addView(new IconView(this, IconView.BRANCH, TEAL, dp(20)));
+            card.addView(new IconView(this, IconView.BRANCH, Palette.primary, dp(20)));
             TextView name = text(current.name, 15, false);
             name.setTypeface(Typeface.MONOSPACE);
-            name.setTextColor(TEAL);
+            name.setTextColor(Palette.primary);
             LinearLayout.LayoutParams nameParams = weight();
             nameParams.leftMargin = dp(12);
             name.setLayoutParams(nameParams);
@@ -2521,7 +2489,7 @@ public class GitActivity extends Activity {
             String when = relativeTime(current.timeMillis);
             if (!when.isEmpty()) {
                 TextView whenView = text(when, 13, false);
-                whenView.setTextColor(TEAL);
+                whenView.setTextColor(Palette.primary);
                 card.addView(whenView);
             }
             listBox.addView(card);
@@ -2536,7 +2504,7 @@ public class GitActivity extends Activity {
         }
         if (current == null && local.isEmpty() && remote.isEmpty()) {
             TextView empty = text("No branch matches that name.", 14, false);
-            empty.setTextColor(MUTED);
+            empty.setTextColor(Palette.muted);
             empty.setPadding(0, dp(18), 0, 0);
             listBox.addView(empty);
         }
@@ -2544,14 +2512,14 @@ public class GitActivity extends Activity {
 
     private TextView branchSectionLabel(String label) {
         TextView view = text(label, 14, false);
-        view.setTextColor(MUTED);
+        view.setTextColor(Palette.muted);
         view.setPadding(0, dp(20), 0, dp(10));
         return view;
     }
 
     private View branchCard(List<BranchInfo> branches, String actionLabel) {
         LinearLayout card = column();
-        card.setBackground(cardBg(16, CARD, BORDER));
+        card.setBackground(cardBg(16, Palette.card, Palette.border));
         card.setClipToOutline(true);
         for (int i = 0; i < branches.size(); i++) {
             if (i > 0) {
@@ -2571,13 +2539,13 @@ public class GitActivity extends Activity {
             String when = relativeTime(branch.timeMillis);
             if (!when.isEmpty()) {
                 TextView whenView = text(when, 13, false);
-                whenView.setTextColor(MUTED);
+                whenView.setTextColor(Palette.muted);
                 whenView.setPadding(0, dp(3), 0, 0);
                 texts.addView(whenView);
             }
             row.addView(texts);
             TextView action = pill(actionLabel,
-                    branch.remote ? TEXT : TEAL, CARD_INNER);
+                    branch.remote ? Palette.text : Palette.primary, Palette.elevated);
             action.setTextSize(14);
             action.setPadding(dp(16), dp(8), dp(16), dp(8));
             String checkoutName = branch.remote
@@ -2617,7 +2585,7 @@ public class GitActivity extends Activity {
         int pad = dp(20);
         box.setPadding(pad, dp(8), pad, 0);
         TextView help = text(getString(R.string.git_signin_help), 14, false);
-        help.setTextColor(MUTED);
+        help.setTextColor(Palette.muted);
         box.addView(help);
         Button signIn = tealButton(getString(R.string.git_signin), 0, null);
         LinearLayout.LayoutParams signInParams = new LinearLayout.LayoutParams(
@@ -2629,7 +2597,7 @@ public class GitActivity extends Activity {
         useToken.setText(R.string.git_use_token);
         useToken.setAllCaps(false);
         useToken.setBackgroundColor(0);
-        useToken.setTextColor(TEAL);
+        useToken.setTextColor(Palette.primary);
         box.addView(useToken);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
@@ -2659,7 +2627,7 @@ public class GitActivity extends Activity {
      */
     private void startDeviceLogin() {
         if (busy) {
-            Toast.makeText(this, R.string.git_running, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.git_running, Toast.LENGTH_SHORT);
             return;
         }
         setBusy(true);
@@ -2670,21 +2638,26 @@ public class GitActivity extends Activity {
         box.setPadding(pad, dp(8), pad, 0);
         TextView codeView = text(getString(R.string.git_signin_getting_code), 16, false);
         codeView.setGravity(Gravity.CENTER);
-        box.addView(codeView);
+        codeView.setTypeface(Typeface.MONOSPACE);
+        codeView.setBackground(Dialogs.codeBox(this));
+        codeView.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.addView(codeView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         Button copyCode = new Button(this);
         copyCode.setText(R.string.git_signin_copy_code);
         copyCode.setAllCaps(false);
         copyCode.setBackgroundColor(0);
-        copyCode.setTextColor(TEAL);
+        copyCode.setTextColor(Palette.primary);
         copyCode.setEnabled(false);
         box.addView(copyCode);
         TextView help = text(getString(R.string.git_signin_code_help), 14, false);
-        help.setTextColor(MUTED);
+        help.setTextColor(Palette.muted);
         help.setGravity(Gravity.CENTER);
         help.setPadding(0, dp(10), 0, 0);
         box.addView(help);
         TextView waiting = text("", 13, false);
-        waiting.setTextColor(MUTED);
+        waiting.setTextColor(Palette.muted);
         waiting.setGravity(Gravity.CENTER);
         waiting.setPadding(0, dp(8), 0, 0);
         box.addView(waiting);
@@ -2715,8 +2688,8 @@ public class GitActivity extends Activity {
                         startActivity(new Intent(Intent.ACTION_VIEW,
                                 Uri.parse(verifyUrl[0])));
                     } catch (Exception e) {
-                        Toast.makeText(this, verifyUrl[0],
-                                Toast.LENGTH_LONG).show();
+                        Toasts.show(this, verifyUrl[0],
+                                Toast.LENGTH_LONG);
                     }
                 }
             });
@@ -2772,7 +2745,7 @@ public class GitActivity extends Activity {
                                     codeView.setTypeface(Typeface.MONOSPACE,
                                             Typeface.BOLD);
                                     codeView.setLetterSpacing(0.15f);
-                                    codeView.setTextColor(TEAL);
+                                    codeView.setTextColor(Palette.primary);
                                     waiting.setText(R.string.git_signin_waiting);
                                     Button open = dialog.getButton(
                                             AlertDialog.BUTTON_POSITIVE);
@@ -2811,8 +2784,8 @@ public class GitActivity extends Activity {
                 } else {
                     setOutput(errorText.isEmpty()
                             ? getString(R.string.git_connect_failed) : errorText);
-                    Toast.makeText(this, R.string.git_connect_failed,
-                            Toast.LENGTH_LONG).show();
+                    Toasts.show(this, R.string.git_connect_failed,
+                            Toast.LENGTH_LONG);
                 }
             });
         }, "aixfy-git-login").start();
@@ -2825,9 +2798,9 @@ public class GitActivity extends Activity {
         input.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         input.setSingleLine(true);
-        input.setTextColor(TEXT);
-        input.setHintTextColor(MUTED);
-        input.setBackground(cardBg(14, CARD_INNER, TEAL));
+        input.setTextColor(Palette.text);
+        input.setHintTextColor(Palette.muted);
+        input.setBackground(cardBg(14, Palette.elevated, Palette.primary));
         input.setPadding(dp(16), dp(14), dp(16), dp(14));
         LinearLayout box = column();
         box.setPadding(dp(20), dp(8), dp(20), 0);
@@ -2879,9 +2852,9 @@ public class GitActivity extends Activity {
                                 if (GitHubAccount.connect(GitActivity.this,
                                         user, name, null, token)) {
                                     updateAccountCard();
-                                    Toast.makeText(GitActivity.this,
+                                    Toasts.show(GitActivity.this,
                                             getString(R.string.git_connected_as, "@" + user),
-                                            Toast.LENGTH_SHORT).show();
+                                            Toast.LENGTH_SHORT);
                                     refresh();
                                     fetchAccount(true);
                                 } else {
@@ -2889,9 +2862,9 @@ public class GitActivity extends Activity {
                                 }
                             } else {
                                 setOutput(out.toString().trim());
-                                Toast.makeText(GitActivity.this,
+                                Toasts.show(GitActivity.this,
                                         R.string.git_connect_failed,
-                                        Toast.LENGTH_LONG).show();
+                                        Toast.LENGTH_LONG);
                             }
                         });
                     }
@@ -2917,8 +2890,8 @@ public class GitActivity extends Activity {
 
     private void cloneUrl(String url) {
         if (GitBridge.hasEmbeddedCredentials(url)) {
-            Toast.makeText(this, R.string.git_url_credentials,
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.git_url_credentials,
+                    Toast.LENGTH_LONG);
             return;
         }
         String name = GitBridge.deriveCloneName(url);
@@ -2927,18 +2900,18 @@ public class GitActivity extends Activity {
         // in the same projects folder.
         File parent = accountMode ? projectDir : projectDir.getParentFile();
         if (name == null || parent == null) {
-            Toast.makeText(this, R.string.git_clone_invalid, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.git_clone_invalid, Toast.LENGTH_LONG);
             return;
         }
         File target = new File(parent, name);
         if (target.exists()) {
-            Toast.makeText(this, R.string.git_clone_exists, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.git_clone_exists, Toast.LENGTH_LONG);
             return;
         }
         runGit(new String[]{"git", "clone", url, target.getAbsolutePath()}, false,
-                () -> Toast.makeText(this,
+                () -> Toasts.show(this,
                         getString(R.string.git_clone_done, name),
-                        Toast.LENGTH_LONG).show());
+                        Toast.LENGTH_LONG));
     }
 
     // ------------------------------------------------------------------
@@ -2989,7 +2962,7 @@ public class GitActivity extends Activity {
             return;
         }
         if (busy) {
-            Toast.makeText(this, R.string.git_running, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.git_running, Toast.LENGTH_SHORT);
             return;
         }
         setBusy(true);
@@ -3073,8 +3046,8 @@ public class GitActivity extends Activity {
                 Context.CLIPBOARD_SERVICE);
         if (clipboard != null) {
             clipboard.setPrimaryClip(ClipData.newPlainText("Aixfy", value));
-            Toast.makeText(this, R.string.git_copied,
-                    Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.git_copied,
+                    Toast.LENGTH_SHORT);
         }
     }
 
@@ -3115,7 +3088,7 @@ public class GitActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(sp);
-        view.setTextColor(TEXT);
+        view.setTextColor(Palette.text);
         if (bold) {
             view.setTypeface(null, Typeface.BOLD);
         }
@@ -3143,7 +3116,7 @@ public class GitActivity extends Activity {
 
     private View divider() {
         View view = new View(this);
-        view.setBackgroundColor(BORDER);
+        view.setBackgroundColor(Palette.border);
         view.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
         return view;
@@ -3152,10 +3125,10 @@ public class GitActivity extends Activity {
     private EditText field(String hint, boolean multiline) {
         EditText input = new EditText(this);
         input.setHint(hint);
-        input.setHintTextColor(FAINT);
-        input.setTextColor(TEXT);
+        input.setHintTextColor(Palette.muted);
+        input.setTextColor(Palette.text);
         input.setTextSize(15);
-        input.setBackground(cardBg(14, CARD, BORDER));
+        input.setBackground(cardBg(14, Palette.card, Palette.border));
         input.setPadding(dp(16), dp(14), dp(16), dp(14));
         if (multiline) {
             input.setInputType(InputType.TYPE_CLASS_TEXT
@@ -3188,10 +3161,10 @@ public class GitActivity extends Activity {
     /** Teal button with an optional icon drawn left of the label. */
     private Button tealButton(String label, int icon,
                               View.OnClickListener onClick) {
-        Button button = baseButton(label, ON_TEAL, TEAL);
+        Button button = baseButton(label, Palette.onPrimary, Palette.primary);
         if (icon != 0) {
             button.setCompoundDrawablesWithIntrinsicBounds(
-                    new IconDrawable(icon, ON_TEAL, dp(19)), null, null, null);
+                    new IconDrawable(icon, Palette.onPrimary, dp(19)), null, null, null);
             button.setCompoundDrawablePadding(dp(8));
         }
         if (onClick != null) {
@@ -3202,8 +3175,8 @@ public class GitActivity extends Activity {
     }
 
     private Button darkButton(String label, View.OnClickListener onClick) {
-        Button button = baseButton(label, TEXT, CARD);
-        button.setBackground(cardBg(14, CARD, BORDER));
+        Button button = baseButton(label, Palette.text, Palette.card);
+        button.setBackground(cardBg(14, Palette.card, Palette.border));
         button.setOnClickListener(onClick);
         buttons.add(button);
         return button;
@@ -3213,7 +3186,7 @@ public class GitActivity extends Activity {
                                       View.OnClickListener onClick) {
         Button button = darkButton(label, onClick);
         button.setCompoundDrawablesWithIntrinsicBounds(
-                new IconDrawable(icon, TEXT, dp(19)), null, null, null);
+                new IconDrawable(icon, Palette.text, dp(19)), null, null, null);
         button.setCompoundDrawablePadding(dp(8));
         return button;
     }
@@ -3235,7 +3208,7 @@ public class GitActivity extends Activity {
     private View iconButton(int icon, int color, View.OnClickListener onClick) {
         FrameLayout box = new FrameLayout(this);
         box.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
-        box.setBackground(cardBg(12, CARD, BORDER));
+        box.setBackground(cardBg(12, Palette.card, Palette.border));
         IconView iconView = new IconView(this, icon, color, dp(21));
         FrameLayout.LayoutParams params =
                 new FrameLayout.LayoutParams(dp(21), dp(21));
@@ -3247,14 +3220,14 @@ public class GitActivity extends Activity {
     }
 
     private View backButton(View.OnClickListener onClick) {
-        return iconButton(IconView.ARROW_BACK, TEXT, onClick);
+        return iconButton(IconView.ARROW_BACK, Palette.text, onClick);
     }
 
     /** Sub-screen header: back square, title, optional right label. */
     private View subHeader(String title, String rightLabel, int rightColor) {
         LinearLayout head = row();
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setBackgroundColor(CARD);
+        head.setBackgroundColor(Palette.card);
         head.setPadding(dp(12), dp(12), dp(16), dp(12));
         head.addView(backButton(v -> {
             showMain();
@@ -3646,9 +3619,9 @@ public class GitActivity extends Activity {
                 paint.setShader(shader);
                 canvas.drawCircle(radius, radius, radius, paint);
             } else {
-                paint.setColor(0xFF0B3D36);
+                paint.setColor(Palette.primaryContainer);
                 canvas.drawCircle(radius, radius, radius, paint);
-                paint.setColor(TEAL);
+                paint.setColor(Palette.primary);
                 paint.setTextAlign(Paint.Align.CENTER);
                 paint.setTypeface(Typeface.DEFAULT_BOLD);
                 paint.setTextSize(radius * 0.85f);
@@ -3659,7 +3632,7 @@ public class GitActivity extends Activity {
             paint.setShader(null);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(1f, radius / 28f));
-            paint.setColor(BORDER);
+            paint.setColor(Palette.border);
             canvas.drawCircle(radius, radius, radius - paint.getStrokeWidth(),
                     paint);
         }

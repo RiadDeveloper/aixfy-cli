@@ -261,13 +261,13 @@ public class EditorActivity extends Activity {
         Intent intent = getIntent();
         String dirPath = intent == null ? null : intent.getStringExtra(EXTRA_PROJECT_DIR);
         if (dirPath == null || dirPath.isEmpty()) {
-            Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.editor_open_failed, Toast.LENGTH_LONG);
             finish();
             return;
         }
         projectDir = new File(dirPath);
         if (!projectDir.isDirectory()) {
-            Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.editor_open_failed, Toast.LENGTH_LONG);
             finish();
             return;
         }
@@ -291,8 +291,8 @@ public class EditorActivity extends Activity {
                 // ExceptionInInitializerError (real cause nested)
                 // or a NoClassDefFoundError (missing class is the
                 // message, not the name).
-                Toast.makeText(this, getString(R.string.editor_open_failed)
-                        + " (" + CrashLog.shortCauseChain(t) + ")", Toast.LENGTH_LONG).show();
+                Toasts.show(this, getString(R.string.editor_open_failed)
+                        + " (" + CrashLog.shortCauseChain(t) + ")", Toast.LENGTH_LONG);
             }
             finish();
         }
@@ -307,7 +307,7 @@ public class EditorActivity extends Activity {
     private <T extends View> T requireView(int id) {
         T view = findViewById(id);
         if (view == null) {
-            Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.editor_open_failed, Toast.LENGTH_LONG);
             finish();
             throw new MissingViewException(id);
         }
@@ -587,7 +587,7 @@ public class EditorActivity extends Activity {
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setCornerRadius(dp(radiusDp));
         bg.setColor(colorRes == R.color.aixfy_surface_container && isNight()
-                ? Color.parseColor("#1A1D24") : getColor(colorRes));
+                ? Palette.card : getColor(colorRes));
         return bg;
     }
 
@@ -692,8 +692,8 @@ public class EditorActivity extends Activity {
             if (clipboard != null) {
                 clipboard.setPrimaryClip(ClipData.newPlainText(
                         "Aixfy output", outputLog.getText().toString()));
-                Toast.makeText(this, "Copied",
-                        Toast.LENGTH_SHORT).show();
+                Toasts.show(this, "Copied",
+                        Toast.LENGTH_SHORT);
             }
         });
         requireView(R.id.btn_output_rebuild).setOnClickListener(
@@ -813,8 +813,8 @@ public class EditorActivity extends Activity {
                 message = getString(R.string.share_failed);
             }
             final String shown = message;
-            runOnUiThread(() -> Toast.makeText(this, shown,
-                    Toast.LENGTH_LONG).show());
+            runOnUiThread(() -> Toasts.show(this, shown,
+                    Toast.LENGTH_LONG));
         }, "aixfy-share").start();
     }
 
@@ -824,8 +824,8 @@ public class EditorActivity extends Activity {
             return;
         }
         if (isImageFile(viewerFile)) {
-            Toast.makeText(this, R.string.editor_binary_file,
-                    Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.editor_binary_file,
+                    Toast.LENGTH_SHORT);
             return;
         }
         final File file = viewerFile;
@@ -985,7 +985,7 @@ public class EditorActivity extends Activity {
             return;
         }
         if (file.length() > MAX_EDITABLE_BYTES) {
-            Toast.makeText(this, R.string.editor_file_too_big, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.editor_file_too_big, Toast.LENGTH_LONG);
             return;
         }
         if (!forceText && isProbablyBinary(file)) {
@@ -999,8 +999,8 @@ public class EditorActivity extends Activity {
         pendingOpens.put(key, callbacks);
         // Read off the UI thread: a big file must never freeze
         // the tap that opened it. The tab appears when ready.
-        Toast.makeText(this, getString(R.string.editor_loading_file,
-                file.getName()), Toast.LENGTH_SHORT).show();
+        Toasts.show(this, getString(R.string.editor_loading_file,
+                file.getName()), Toast.LENGTH_SHORT);
         new Thread(() -> {
             final String text;
             try {
@@ -1010,9 +1010,9 @@ public class EditorActivity extends Activity {
                 runOnUiThread(() -> {
                     pendingOpens.remove(key);
                     if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(this,
+                        Toasts.show(this,
                                 R.string.editor_open_failed,
-                                Toast.LENGTH_LONG).show();
+                                Toast.LENGTH_LONG);
                     }
                 });
                 return;
@@ -1152,7 +1152,7 @@ public class EditorActivity extends Activity {
             return false;
         }
         afterSave();
-        Toast.makeText(this, R.string.editor_saved, Toast.LENGTH_SHORT).show();
+        Toasts.show(this, R.string.editor_saved, Toast.LENGTH_SHORT);
         return true;
     }
 
@@ -1186,15 +1186,15 @@ public class EditorActivity extends Activity {
                             }
                             afterSave();
                         } catch (IOException e) {
-                            Toast.makeText(this, R.string.editor_open_failed,
-                                    Toast.LENGTH_LONG).show();
+                            Toasts.show(this, R.string.editor_open_failed,
+                                    Toast.LENGTH_LONG);
                         }
                     },
                     () -> {
                         if (saveTab(tab, true)) {
                             afterSave();
-                            Toast.makeText(this, R.string.editor_saved,
-                                    Toast.LENGTH_SHORT).show();
+                            Toasts.show(this, R.string.editor_saved,
+                                    Toast.LENGTH_SHORT);
                         }
                     });
             return;
@@ -1214,16 +1214,16 @@ public class EditorActivity extends Activity {
      */
     private boolean saveTab(OpenTab tab, boolean force) {
         if (!force && changedOnDisk(tab)) {
-            Toast.makeText(this, getString(R.string.editor_changed_on_disk,
-                    tab.file.getName()), Toast.LENGTH_LONG).show();
+            Toasts.show(this, getString(R.string.editor_changed_on_disk,
+                    tab.file.getName()), Toast.LENGTH_LONG);
             return false;
         }
         try {
             FileIo.writeAtomically(tab.file,
                     tab.text.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
-            Toast.makeText(this, R.string.editor_save_failed,
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.editor_save_failed,
+                    Toast.LENGTH_LONG);
             return false;
         }
         tab.dirty = false;
@@ -1822,9 +1822,9 @@ public class EditorActivity extends Activity {
         row.setText(text);
         row.setTextSize(13);
         row.setTypeface(android.graphics.Typeface.MONOSPACE);
-        row.setTextColor(0xFFF2F4F8);
+        row.setTextColor(Palette.text);
         GradientDrawable rowBg = new GradientDrawable();
-        rowBg.setColor(0xFF22262F);
+        rowBg.setColor(Palette.elevated);
         rowBg.setCornerRadius(dp(14));
         row.setBackground(rowBg);
         row.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -1919,7 +1919,7 @@ public class EditorActivity extends Activity {
 
     private void stepFind(int direction) {
         if (findMatches.isEmpty()) {
-            Toast.makeText(this, R.string.editor_find_none, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.editor_find_none, Toast.LENGTH_SHORT);
             return;
         }
         if (findCurrent < 0) {
@@ -1991,7 +1991,7 @@ public class EditorActivity extends Activity {
         String replaced = findCaseSensitive ? text.replace(query, replacement)
                 : replaceIgnoreCase(text, query, replacement);
         if (replaced.equals(text)) {
-            Toast.makeText(this, R.string.editor_find_none, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.editor_find_none, Toast.LENGTH_SHORT);
             return;
         }
         applyingEdit = true;
@@ -2060,13 +2060,18 @@ public class EditorActivity extends Activity {
         List<String> candidates = CompletionHelper.candidates(
                 text.toString(), partial, snippets);
         if (candidates.isEmpty()) {
-            Toast.makeText(this, R.string.editor_complete_none, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.editor_complete_none, Toast.LENGTH_SHORT);
             return;
         }
         final int start = wordStart;
         final int end = cursor;
-        Dialogs.showList(this, getString(R.string.editor_complete_title),
-                candidates, which -> {
+        List<String> kinds = new ArrayList<>();
+        for (String candidate : candidates) {
+            kinds.add(CompletionHelper.findSnippet(snippets, candidate) != null
+                    ? "Snippet" : "Word");
+        }
+        Dialogs.showCompletions(this, getString(R.string.editor_complete_title),
+                candidates, kinds, which -> {
                             String picked = candidates.get(which);
                             CompletionHelper.Snippet snippet =
                                     CompletionHelper.findSnippet(snippets, picked);
@@ -2097,23 +2102,7 @@ public class EditorActivity extends Activity {
             return;
         }
         int lineCount = codeEdit.getText().toString().split("\n", -1).length;
-        Dialogs.showTextInput(this, R.string.editor_goto_line, R.string.editor_goto_hint,
-                null,
-                text -> {
-                    if (text.isEmpty()) {
-                        return getString(R.string.field_required);
-                    }
-                    try {
-                        int line = Integer.parseInt(text);
-                        if (line < 1 || line > lineCount) {
-                            return getString(R.string.editor_line_invalid, lineCount);
-                        }
-                    } catch (NumberFormatException e) {
-                        return getString(R.string.editor_line_invalid, lineCount);
-                    }
-                    return null;
-                },
-                text -> goToLine(Integer.parseInt(text)));
+        Dialogs.showGoToLine(this, lineCount, this::goToLine);
     }
 
     /** Moves the cursor to the start of a 1-based line. */
@@ -2182,12 +2171,12 @@ public class EditorActivity extends Activity {
         EditText filter = new EditText(this);
         filter.setHint(R.string.editor_quick_hint);
         GradientDrawable filterBg = new GradientDrawable();
-        filterBg.setColor(0xFF22262F);
+        filterBg.setColor(Palette.elevated);
         filterBg.setCornerRadius(dp(14));
-        filterBg.setStroke(dp(1), 0xFF48F5E2);
+        filterBg.setStroke(dp(1), Palette.primary);
         filter.setBackground(filterBg);
-        filter.setTextColor(0xFFF2F4F8);
-        filter.setHintTextColor(0xFF9AA3B2);
+        filter.setTextColor(Palette.text);
+        filter.setHintTextColor(Palette.muted);
         filter.setPadding(dp(14), dp(12), dp(14), dp(12));
         filter.setSingleLine(true);
         layout.addView(filter);
@@ -2280,8 +2269,8 @@ public class EditorActivity extends Activity {
                     return;
                 }
                 if (found.isEmpty()) {
-                    Toast.makeText(EditorActivity.this,
-                            R.string.editor_search_none, Toast.LENGTH_SHORT).show();
+                    Toasts.show(EditorActivity.this,
+                            R.string.editor_search_none, Toast.LENGTH_SHORT);
                     return;
                 }
                 List<CharSequence> rows = new ArrayList<>();
@@ -2289,7 +2278,7 @@ public class EditorActivity extends Activity {
                     SpannableString span = new SpannableString(row);
                     int at = row.indexOf(query);
                     if (at >= 0) {
-                        span.setSpan(new ForegroundColorSpan(0xFF48F5E2),
+                        span.setSpan(new ForegroundColorSpan(Palette.primary),
                                 at, at + query.length(),
                                 android.text.Spannable
                                         .SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -2349,7 +2338,7 @@ public class EditorActivity extends Activity {
         // Red count badge on the problems icon, always shown.
         GradientDrawable badgeBg = new GradientDrawable();
         badgeBg.setShape(GradientDrawable.OVAL);
-        badgeBg.setColor(Color.parseColor("#D32F2F"));
+        badgeBg.setColor(Palette.error);
         problemsBadgeCount.setBackground(badgeBg);
         requireView(R.id.btn_problems_tab_errors).setOnClickListener(v -> {
             problemsShowErrors = true;
@@ -2430,14 +2419,14 @@ public class EditorActivity extends Activity {
     /** Tap on a problem: open its file at the exact line/column. */
     private void openProblem(ProblemParser.Problem problem) {
         if (problem.file == null) {
-            Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show();
+            Toasts.show(this, problem.message, Toast.LENGTH_LONG);
             return;
         }
         if (!problem.file.isFile()) {
-            Toast.makeText(this, getString(
+            Toasts.show(this, getString(
                     R.string.editor_problem_file_missing,
                     problem.locationLabel(projectDir)),
-                    Toast.LENGTH_LONG).show();
+                    Toast.LENGTH_LONG);
             return;
         }
         openFile(problem.file, () -> {
@@ -2477,10 +2466,10 @@ public class EditorActivity extends Activity {
         }
         clipboard.setPrimaryClip(
                 ClipData.newPlainText("Aixfy problems", text.toString()));
-        Toast.makeText(this, sorted.size() == 1
+        Toasts.show(this, sorted.size() == 1
                 ? getString(R.string.editor_problem_copied)
                 : getString(R.string.editor_problems_copied, sorted.size()),
-                Toast.LENGTH_SHORT).show();
+                Toast.LENGTH_SHORT);
     }
 
     /** Badge, tabs, header and rows follow the list. */
@@ -2712,7 +2701,7 @@ public class EditorActivity extends Activity {
      */
     private void runCheck() {
         if (checkRunning) {
-            Toast.makeText(this, R.string.editor_check_running, Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.editor_check_running, Toast.LENGTH_SHORT);
             return;
         }
         checkRunning = true;
@@ -2742,10 +2731,10 @@ public class EditorActivity extends Activity {
                             refreshOutput();
                             showProblems(found);
                             if (found.isEmpty()) {
-                                Toast.makeText(EditorActivity.this,
+                                Toasts.show(EditorActivity.this,
                                         code == 0 ? R.string.editor_check_pass
                                                 : R.string.editor_check_fail,
-                                        Toast.LENGTH_SHORT).show();
+                                        Toast.LENGTH_SHORT);
                             }
                         });
                     }
@@ -2788,8 +2777,8 @@ public class EditorActivity extends Activity {
                             openFile(target);
                         }
                     } catch (IOException e) {
-                        Toast.makeText(this, R.string.editor_create_failed,
-                                Toast.LENGTH_LONG).show();
+                        Toasts.show(this, R.string.editor_create_failed,
+                                Toast.LENGTH_LONG);
                     }
                 });
     }
@@ -2860,8 +2849,8 @@ public class EditorActivity extends Activity {
                         return;
                     }
                     if (!file.renameTo(dest)) {
-                        Toast.makeText(this, R.string.editor_save_failed,
-                                Toast.LENGTH_LONG).show();
+                        Toasts.show(this, R.string.editor_save_failed,
+                                Toast.LENGTH_LONG);
                         return;
                     }
                     retargetOpenTabs(file, dest);
@@ -2898,7 +2887,7 @@ public class EditorActivity extends Activity {
             copyRecursively(file, dest);
             refreshTree();
         } catch (IOException e) {
-            Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.editor_save_failed, Toast.LENGTH_LONG);
         }
     }
 
@@ -2933,8 +2922,7 @@ public class EditorActivity extends Activity {
         for (File dir : dirs) {
             names.add(relativePath(dir));
         }
-        Dialogs.showList(this, getString(R.string.editor_move_title),
-                names, which -> {
+        Dialogs.showMoveFile(this, file.getName(), names, which -> {
                     File destDir = dirs.get(which);
                     if (destDir.equals(file.getParentFile())) {
                         return;
@@ -2942,19 +2930,19 @@ public class EditorActivity extends Activity {
                     if (file.isDirectory()
                             && destDir.getAbsolutePath().startsWith(
                                     file.getAbsolutePath() + File.separator)) {
-                        Toast.makeText(this, R.string.editor_move_invalid,
-                                Toast.LENGTH_LONG).show();
+                        Toasts.show(this, R.string.editor_move_invalid,
+                                Toast.LENGTH_LONG);
                         return;
                     }
                     File dest = new File(destDir, file.getName());
                     if (dest.exists()) {
-                        Toast.makeText(this, R.string.editor_name_exists,
-                                Toast.LENGTH_LONG).show();
+                        Toasts.show(this, R.string.editor_name_exists,
+                                Toast.LENGTH_LONG);
                         return;
                     }
                     if (!file.renameTo(dest)) {
-                        Toast.makeText(this, R.string.editor_save_failed,
-                                Toast.LENGTH_LONG).show();
+                        Toasts.show(this, R.string.editor_save_failed,
+                                Toast.LENGTH_LONG);
                         return;
                     }
                     retargetOpenTabs(file, dest);
@@ -3111,13 +3099,13 @@ public class EditorActivity extends Activity {
             try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
                 zipDir(projectDir, projectDir, out);
             } catch (IOException e) {
-                runOnUiThread(() -> Toast.makeText(EditorActivity.this,
-                        R.string.editor_export_failed, Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> Toasts.show(EditorActivity.this,
+                        R.string.editor_export_failed, Toast.LENGTH_LONG));
                 return;
             }
-            runOnUiThread(() -> Toast.makeText(EditorActivity.this,
+            runOnUiThread(() -> Toasts.show(EditorActivity.this,
                     getString(R.string.editor_export_done, zip.getAbsolutePath()),
-                    Toast.LENGTH_LONG).show());
+                    Toast.LENGTH_LONG));
         }).start();
     }
 
@@ -3395,8 +3383,8 @@ public class EditorActivity extends Activity {
         // last saved — and stop when a save fails instead of
         // quietly building stale sources.
         if (!saveAllDirtyTabs()) {
-            Toast.makeText(this, R.string.editor_build_save_failed,
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.editor_build_save_failed,
+                    Toast.LENGTH_LONG);
             return;
         }
         // Ask for the project's daemons explicitly on the

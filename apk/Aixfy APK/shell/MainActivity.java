@@ -143,10 +143,10 @@ public class MainActivity extends Activity {
                 // and the user still deserves the cause on
                 // screen instead of a crash.
                 CrashLog.log(MainActivity.this, e);
-                Toast.makeText(MainActivity.this,
+                Toasts.show(MainActivity.this,
                         getString(R.string.editor_open_failed)
                                 + " (" + CrashLog.shortCauseChain(e) + ")",
-                        Toast.LENGTH_LONG).show();
+                        Toast.LENGTH_LONG);
             }
         });
         // Long-press: Git view, terminal, rename and delete for this
@@ -228,7 +228,7 @@ public class MainActivity extends Activity {
                             findViewById(R.id.txt_toolchain_done)
                                     .setVisibility(View.VISIBLE);
                             ((ImageView) findViewById(R.id.img_toolchain_check))
-                                    .setColorFilter(Color.parseColor("#4ADE80"));
+                                    .setColorFilter(Palette.success);
                         } else {
                             setupStatusView.setText(line);
                             setupStatusView.setVisibility(View.VISIBLE);
@@ -256,8 +256,8 @@ public class MainActivity extends Activity {
                         setupStatusView.setText(message);
                         setupStatusView.setVisibility(View.VISIBLE);
                     }
-                    Toast.makeText(MainActivity.this,
-                            message, Toast.LENGTH_LONG).show();
+                    Toasts.show(MainActivity.this,
+                            message, Toast.LENGTH_LONG);
                 });
             }
         }, "aixfy-setup").start();
@@ -296,12 +296,12 @@ public class MainActivity extends Activity {
                 projectsDir != null ? projectsDir.getAbsolutePath()
                         : "Not chosen yet");
         ((ImageView) findViewById(R.id.img_folder_check)).setColorFilter(
-                Color.parseColor(projectsDir != null ? "#4ADE80" : "#5A6068"));
+                projectsDir != null ? Palette.success : Palette.muted);
         if (TermuxSetup.isBundleReady(this)) {
             ((TextView) findViewById(R.id.txt_toolchain_status)).setText("Ready");
             findViewById(R.id.txt_toolchain_done).setVisibility(View.VISIBLE);
             ((ImageView) findViewById(R.id.img_toolchain_check))
-                    .setColorFilter(Color.parseColor("#4ADE80"));
+                    .setColorFilter(Palette.success);
         }
 
         // Step bars: storage, folder, toolchain.
@@ -311,7 +311,7 @@ public class MainActivity extends Activity {
         int[] bars = {R.id.setup_bar_1, R.id.setup_bar_2, R.id.setup_bar_3};
         for (int i = 0; i < bars.length; i++) {
             findViewById(bars[i]).setBackground(roundBg(
-                    i < step ? "#48F5E2" : "#262A33", 3, null));
+                    i < step ? Palette.primary : Palette.border, 3, null));
         }
 
         if (storageOk && projectsDir != null) {
@@ -365,8 +365,8 @@ public class MainActivity extends Activity {
     /** Bottom-nav Editor: opens the most recent project. */
     private void openRecentInEditor() {
         if (projects.isEmpty()) {
-            Toast.makeText(this, "Create a project first",
-                    Toast.LENGTH_SHORT).show();
+            Toasts.show(this, "Create a project first",
+                    Toast.LENGTH_SHORT);
             showCreateDialog();
             return;
         }
@@ -379,9 +379,9 @@ public class MainActivity extends Activity {
             EditorActivity.start(this, dir);
         } catch (Throwable e) {
             CrashLog.log(this, e);
-            Toast.makeText(this, getString(R.string.editor_open_failed)
+            Toasts.show(this, getString(R.string.editor_open_failed)
                     + " (" + CrashLog.shortCauseChain(e) + ")",
-                    Toast.LENGTH_LONG).show();
+                    Toast.LENGTH_LONG);
         }
     }
 
@@ -393,20 +393,20 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private GradientDrawable roundBg(String color, int radiusDp, String stroke) {
+    private GradientDrawable roundBg(int color, int radiusDp, Integer stroke) {
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(color));
+        bg.setColor(color);
         bg.setCornerRadius(dp(radiusDp));
         if (stroke != null) {
-            bg.setStroke(dp(1), Color.parseColor(stroke));
+            bg.setStroke(dp(1), stroke);
         }
         return bg;
     }
 
-    private GradientDrawable dotBg(String color) {
+    private GradientDrawable dotBg(int color) {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(Color.parseColor(color));
+        bg.setColor(color);
         return bg;
     }
 
@@ -414,26 +414,26 @@ public class MainActivity extends Activity {
     private void styleScreens() {
         int[] cards = {R.id.card_storage, R.id.card_checklist};
         for (int id : cards) {
-            findViewById(id).setBackground(roundBg("#1A1D24", 20, "#262A33"));
+            findViewById(id).setBackground(roundBg(Palette.card, 20, Palette.border));
         }
-        findViewById(R.id.setup_logo).setBackground(roundBg("#0B3D36", 14, null));
-        findViewById(R.id.home_logo).setBackground(roundBg("#0B3D36", 14, null));
+        findViewById(R.id.setup_logo).setBackground(roundBg(Palette.primaryContainer, 14, null));
+        findViewById(R.id.home_logo).setBackground(roundBg(Palette.primaryContainer, 14, null));
         findViewById(R.id.img_storage_icon)
-                .setBackground(roundBg("#0E2E1B", 16, null));
+                .setBackground(roundBg(Palette.successContainer, 16, null));
         findViewById(R.id.txt_storage_done)
-                .setBackground(roundBg("#0E2E1B", 999, null));
+                .setBackground(roundBg(Palette.successContainer, 999, null));
         findViewById(R.id.btn_get_started)
-                .setBackground(roundBg("#48F5E2", 18, null));
-        findViewById(R.id.sdk_pill).setBackground(roundBg("#1A1D24", 999, "#262A33"));
-        findViewById(R.id.sdk_dot).setBackground(dotBg("#4ADE80"));
-        findViewById(R.id.btn_menu).setBackground(roundBg("#1A1D24", 14, "#262A33"));
-        findViewById(R.id.search_box).setBackground(roundBg("#1A1D24", 16, "#262A33"));
+                .setBackground(roundBg(Palette.primary, 18, null));
+        findViewById(R.id.sdk_pill).setBackground(roundBg(Palette.card, 999, Palette.border));
+        findViewById(R.id.sdk_dot).setBackground(dotBg(Palette.success));
+        findViewById(R.id.btn_menu).setBackground(roundBg(Palette.card, 14, Palette.border));
+        findViewById(R.id.search_box).setBackground(roundBg(Palette.card, 16, Palette.border));
         findViewById(R.id.btn_new_project)
-                .setBackground(roundBg("#48F5E2", 18, null));
+                .setBackground(roundBg(Palette.primary, 18, null));
         findViewById(R.id.btn_clone_home)
-                .setBackground(roundBg("#1A1D24", 18, "#262A33"));
-        findViewById(R.id.bottom_nav).setBackground(roundBg("#16181D", 0, null));
-        setupStatusView.setBackground(roundBg("#1A1D24", 18, "#262A33"));
+                .setBackground(roundBg(Palette.card, 18, Palette.border));
+        findViewById(R.id.bottom_nav).setBackground(roundBg(Palette.card, 0, null));
+        setupStatusView.setBackground(roundBg(Palette.card, 18, Palette.border));
     }
 
     // ------------------------------------------------------------------
@@ -495,7 +495,7 @@ public class MainActivity extends Activity {
                 needed && !granted && !skipped ? View.VISIBLE : View.GONE);
         findViewById(R.id.txt_notif_done).setVisibility(granted ? View.VISIBLE : View.GONE);
         ((ImageView) findViewById(R.id.img_notif_check)).setColorFilter(
-                Color.parseColor(granted ? "#4ADE80" : "#5A6068"));
+                granted ? Palette.success : Palette.muted);
     }
 
     private void requestNotifPermission() {
@@ -556,7 +556,7 @@ public class MainActivity extends Activity {
                 } else {
                     // Could not map the tree to a real path (e.g. SD card
                     // via a provider that hides it) — fall back to typing it.
-                    Toast.makeText(this, R.string.folder_invalid, Toast.LENGTH_LONG).show();
+                    Toasts.show(this, R.string.folder_invalid, Toast.LENGTH_LONG);
                     showManualPathDialog();
                 }
             }
@@ -591,8 +591,8 @@ public class MainActivity extends Activity {
         // Shared input dialog: the keyboard opens on the field, and an
         // invalid folder keeps the dialog open with the error on the
         // field instead of dismissing and toasting after the fact.
-        Dialogs.showTextInput(this, R.string.folder_manual_title,
-                R.string.folder_manual_hint,
+        Dialogs.showManualPath(this, getString(R.string.folder_manual_title),
+                getString(R.string.folder_manual_hint),
                 projectsDir != null ? projectsDir.getAbsolutePath() : null,
                 text -> {
                     File dir = new File(text);
@@ -601,7 +601,8 @@ public class MainActivity extends Activity {
                     }
                     return getString(R.string.folder_invalid);
                 },
-                text -> saveProjectsDir(new File(text)));
+                text -> saveProjectsDir(new File(text)),
+                this::openFolderPicker);
     }
 
     private void saveProjectsDir(File dir) {
@@ -785,11 +786,11 @@ public class MainActivity extends Activity {
         ImageButton close = new ImageButton(this);
         close.setImageResource(R.drawable.ic_arrow_back);
         close.setColorFilter(Color.WHITE);
-        close.setBackground(roundBg("#1A1D24", 14, "#262A33"));
+        close.setBackground(roundBg(Palette.card, 14, Palette.border));
         close.setPadding(dp(11), dp(11), dp(11), dp(11));
         close.setContentDescription(getString(R.string.close));
         header.addView(close, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        TextView title = dialogText("Clone Repository", 22, "#FFFFFF", true);
+        TextView title = dialogText("Clone Repository", 22, Palette.text, true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -800,7 +801,7 @@ public class MainActivity extends Activity {
         // Fields card.
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundBg("#1A1D24", 20, "#262A33"));
+        card.setBackground(roundBg(Palette.card, 20, Palette.border));
         card.setPadding(dp(18), dp(18), dp(18), dp(18));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -808,7 +809,7 @@ public class MainActivity extends Activity {
         cardParams.topMargin = dp(20);
         root.addView(card, cardParams);
 
-        card.addView(dialogText("Git Repository URL", 14, "#A8ADB5", false));
+        card.addView(dialogText("Git Repository URL", 14, Palette.muted, false));
         EditText urlInput = dialogInput(R.string.git_clone_hint, true);
         card.addView(urlInput, fieldParams());
 
@@ -822,7 +823,7 @@ public class MainActivity extends Activity {
 
         LinearLayout branchBox = new LinearLayout(this);
         branchBox.setOrientation(LinearLayout.VERTICAL);
-        branchBox.addView(dialogText("Branch", 14, "#A8ADB5", false));
+        branchBox.addView(dialogText("Branch", 14, Palette.muted, false));
         EditText branchInput = new EditText(this);
         branchInput.setHint("Default branch");
         styleField(branchInput);
@@ -833,11 +834,11 @@ public class MainActivity extends Activity {
 
         LinearLayout authBox = new LinearLayout(this);
         authBox.setOrientation(LinearLayout.VERTICAL);
-        authBox.addView(dialogText("Authentication", 14, "#A8ADB5", false));
+        authBox.addView(dialogText("Authentication", 14, Palette.muted, false));
         TextView authView = dialogText(connected
                 ? "GitHub: " + GitHubAccount.displayName(this)
-                : "Connect GitHub", 14, "#48F5E2", false);
-        authView.setBackground(roundBg("#22262F", 14, null));
+                : "Connect GitHub", 14, Palette.primary, false);
+        authView.setBackground(roundBg(Palette.elevated, 14, null));
         authView.setPadding(dp(14), 0, dp(14), 0);
         authView.setGravity(android.view.Gravity.CENTER_VERTICAL);
         authView.setSingleLine(true);
@@ -853,16 +854,16 @@ public class MainActivity extends Activity {
         authBoxParams.leftMargin = dp(14);
         row.addView(authBox, authBoxParams);
 
-        TextView destLabel = dialogText("Destination Folder", 14, "#A8ADB5", false);
+        TextView destLabel = dialogText("Destination Folder", 14, Palette.muted, false);
         LinearLayout.LayoutParams destLabelParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         destLabelParams.topMargin = dp(18);
         card.addView(destLabel, destLabelParams);
         TextView destView = dialogText(projectsDir.getAbsolutePath(), 14,
-                "#D7DADE", false);
+                Palette.text, false);
         destView.setTypeface(android.graphics.Typeface.MONOSPACE);
-        destView.setBackground(roundBg("#22262F", 14, null));
+        destView.setBackground(roundBg(Palette.elevated, 14, null));
         destView.setPadding(dp(16), 0, dp(16), 0);
         destView.setGravity(android.view.Gravity.CENTER_VERTICAL);
         destView.setSingleLine(true);
@@ -884,7 +885,7 @@ public class MainActivity extends Activity {
         // Progress card, shown while cloning.
         LinearLayout progressCard = new LinearLayout(this);
         progressCard.setOrientation(LinearLayout.VERTICAL);
-        progressCard.setBackground(roundBg("#1A1D24", 20, "#262A33"));
+        progressCard.setBackground(roundBg(Palette.card, 20, Palette.border));
         progressCard.setPadding(dp(18), dp(16), dp(18), dp(16));
         progressCard.setVisibility(View.GONE);
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
@@ -893,18 +894,18 @@ public class MainActivity extends Activity {
         progressParams.topMargin = dp(14);
         root.addView(progressCard, progressParams);
         TextView progressTitle = dialogText("Receiving objects…", 15,
-                "#FFFFFF", false);
+                Palette.text, false);
         progressCard.addView(progressTitle);
         ProgressBar progressBar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         progressBar.setIndeterminate(true);
         progressBar.getIndeterminateDrawable().setColorFilter(
-                Color.parseColor("#48F5E2"), android.graphics.PorterDuff.Mode.SRC_IN);
+                Palette.primary, android.graphics.PorterDuff.Mode.SRC_IN);
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8));
         barParams.topMargin = dp(12);
         progressCard.addView(progressBar, barParams);
-        TextView progressText = dialogText("", 13, "#A8ADB5", false);
+        TextView progressText = dialogText("", 13, Palette.muted, false);
         progressText.setTypeface(android.graphics.Typeface.MONOSPACE);
         progressText.setMaxLines(4);
         LinearLayout.LayoutParams progressTextParams = new LinearLayout.LayoutParams(
@@ -915,9 +916,9 @@ public class MainActivity extends Activity {
 
         // Clone button.
         TextView cloneButton = dialogText("↓  Clone Repository", 17,
-                "#06231F", true);
+                Palette.onPrimary, true);
         cloneButton.setGravity(android.view.Gravity.CENTER);
-        cloneButton.setBackground(roundBg("#48F5E2", 18, null));
+        cloneButton.setBackground(roundBg(Palette.primary, 18, null));
         cloneButton.setClickable(true);
         cloneButton.setFocusable(true);
         LinearLayout.LayoutParams cloneParams = new LinearLayout.LayoutParams(
@@ -981,12 +982,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    private TextView dialogText(String text, int sizeSp, String color,
+    private TextView dialogText(String text, int sizeSp, int color,
                                 boolean medium) {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextSize(sizeSp);
-        view.setTextColor(Color.parseColor(color));
+        view.setTextColor(color);
         if (medium) {
             view.setTypeface(android.graphics.Typeface.create(
                     "sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -995,9 +996,9 @@ public class MainActivity extends Activity {
     }
 
     private void styleField(EditText input) {
-        input.setBackground(roundBg("#22262F", 14, null));
+        input.setBackground(roundBg(Palette.elevated, 14, null));
         input.setTextColor(Color.WHITE);
-        input.setHintTextColor(Color.parseColor("#6E747D"));
+        input.setHintTextColor(Palette.muted);
         input.setTextSize(15);
         input.setPadding(dp(16), 0, dp(16), 0);
     }
@@ -1024,7 +1025,7 @@ public class MainActivity extends Activity {
         if (dialog.getWindow() == null) {
             return;
         }
-        dialog.getWindow().setBackgroundDrawable(roundBg("#111317", 24, null));
+        dialog.getWindow().setBackgroundDrawable(roundBg(Palette.bg, 24, null));
         dialog.getWindow().setLayout(
                 android.view.WindowManager.LayoutParams.MATCH_PARENT,
                 android.view.WindowManager.LayoutParams.WRAP_CONTENT);
@@ -1037,38 +1038,32 @@ public class MainActivity extends Activity {
 
     private void cloneFromHome(String url, String branch, CloneUi ui) {
         if (GitBridge.hasEmbeddedCredentials(url)) {
-            Toast.makeText(this, R.string.git_url_credentials,
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.git_url_credentials,
+                    Toast.LENGTH_LONG);
             resetCloneUi(ui);
             return;
         }
         String name = GitBridge.deriveCloneName(url);
         if (name == null || projectsDir == null) {
-            Toast.makeText(this, R.string.git_clone_invalid,
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.git_clone_invalid,
+                    Toast.LENGTH_LONG);
             resetCloneUi(ui);
             return;
         }
         File target = new File(projectsDir, name);
         if (target.exists()) {
-            Toast.makeText(this, R.string.git_clone_exists,
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.git_clone_exists,
+                    Toast.LENGTH_LONG);
             resetCloneUi(ui);
             return;
         }
-        AlertDialog progress = null;
-        TextView messageView = null;
+        Dialogs.Progress progress = null;
         if (ui == null) {
-            progress = new AlertDialog.Builder(this)
-                    .setTitle(getString(R.string.git_clone_running, name))
-                    .setMessage(R.string.git_loading)
-                    .setCancelable(false)
-                    .create();
-            progress.show();
-            messageView = progress.findViewById(android.R.id.message);
+            progress = Dialogs.showProgress(this,
+                    getString(R.string.git_clone_running, name), null);
+            progress.update(getString(R.string.git_loading));
         }
-        final AlertDialog progressDialog = progress;
-        final TextView progressMessage = messageView;
+        final Dialogs.Progress progressDialog = progress;
 
         CliBridge.runCli(this,
                 new String[]{"git", "clone", url, target.getAbsolutePath()},
@@ -1084,8 +1079,8 @@ public class MainActivity extends Activity {
                             }
                             if (ui != null) {
                                 ui.progressText.setText(lastLines(output));
-                            } else if (progressMessage != null) {
-                                progressMessage.setText(output.toString());
+                            } else if (progressDialog != null) {
+                                progressDialog.update(output.toString());
                             }
                         });
                     }
@@ -1123,9 +1118,9 @@ public class MainActivity extends Activity {
                                         () -> GitActivity.startAccount(
                                                 MainActivity.this, projectsDir));
                             } else if (authProblem) {
-                                Toast.makeText(MainActivity.this,
+                                Toasts.show(MainActivity.this,
                                         R.string.git_clone_no_access,
-                                        Toast.LENGTH_LONG).show();
+                                        Toast.LENGTH_LONG);
                             } else {
                                 // The real reason, on screen — not a
                                 // bare toast (phone report 2026-12-25).
@@ -1163,8 +1158,8 @@ public class MainActivity extends Activity {
         if (ui != null) {
             ui.dialog.dismiss();
         }
-        Toast.makeText(this, getString(R.string.git_clone_done, name),
-                Toast.LENGTH_SHORT).show();
+        Toasts.show(this, getString(R.string.git_clone_done, name),
+                Toast.LENGTH_SHORT);
         loadProjects();
     }
 
@@ -1188,10 +1183,10 @@ public class MainActivity extends Activity {
                                 return;
                             }
                             if (code != 0) {
-                                Toast.makeText(MainActivity.this,
+                                Toasts.show(MainActivity.this,
                                         "Cloned, but branch \"" + branch
                                                 + "\" could not be checked out",
-                                        Toast.LENGTH_LONG).show();
+                                        Toast.LENGTH_LONG);
                             }
                             finishClone(name, ui);
                         });
@@ -1260,8 +1255,8 @@ public class MainActivity extends Activity {
     private void renameProject(ProjectInfo info, String newName) {
         File parent = info.dir.getParentFile();
         if (parent == null || !info.dir.isDirectory()) {
-            Toast.makeText(this, getString(R.string.project_rename_failed,
-                    info.dir.getName()), Toast.LENGTH_LONG).show();
+            Toasts.show(this, getString(R.string.project_rename_failed,
+                    info.dir.getName()), Toast.LENGTH_LONG);
             loadProjects();
             return;
         }
@@ -1277,19 +1272,19 @@ public class MainActivity extends Activity {
             // Fall through: the exists() check below still applies.
         }
         if (target.exists() && !sameFolder) {
-            Toast.makeText(this, getString(R.string.project_rename_exists, newName),
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, getString(R.string.project_rename_exists, newName),
+                    Toast.LENGTH_LONG);
             return;
         }
         if (!info.dir.renameTo(target)) {
-            Toast.makeText(this, getString(R.string.project_rename_failed,
-                    info.dir.getName()), Toast.LENGTH_LONG).show();
+            Toasts.show(this, getString(R.string.project_rename_failed,
+                    info.dir.getName()), Toast.LENGTH_LONG);
             loadProjects();
             return;
         }
         moveBuildStatus(info.dir, target);
-        Toast.makeText(this, getString(R.string.project_renamed, newName),
-                Toast.LENGTH_SHORT).show();
+        Toasts.show(this, getString(R.string.project_renamed, newName),
+                Toast.LENGTH_SHORT);
         loadProjects();
     }
 
@@ -1333,16 +1328,13 @@ public class MainActivity extends Activity {
         // folder — never the projects folder itself, never anything
         // outside it, whatever the list happened to hold.
         if (!isDirectChildOfProjectsDir(info.dir)) {
-            Toast.makeText(this, getString(R.string.project_delete_failed, name),
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, getString(R.string.project_delete_failed, name),
+                    Toast.LENGTH_LONG);
             loadProjects();
             return;
         }
-        AlertDialog progress = new AlertDialog.Builder(this)
-                .setMessage(getString(R.string.project_deleting, name))
-                .setCancelable(false)
-                .create();
-        progress.show();
+        Dialogs.Progress progress = Dialogs.showProgress(this,
+                getString(R.string.project_deleting, name), null);
         new Thread(() -> {
             boolean deleted;
             try {
@@ -1358,12 +1350,12 @@ public class MainActivity extends Activity {
                 progress.dismiss();
                 if (success) {
                     moveBuildStatus(info.dir, null);
-                    Toast.makeText(this, getString(R.string.project_deleted, name),
-                            Toast.LENGTH_SHORT).show();
+                    Toasts.show(this, getString(R.string.project_deleted, name),
+                            Toast.LENGTH_SHORT);
                 } else {
-                    Toast.makeText(this,
+                    Toasts.show(this,
                             getString(R.string.project_delete_failed, name),
-                            Toast.LENGTH_LONG).show();
+                            Toast.LENGTH_LONG);
                 }
                 loadProjects();
             });
@@ -1479,15 +1471,15 @@ public class MainActivity extends Activity {
 
         // Stitch surfaces: card, fields, teal Create button.
         view.findViewById(R.id.create_card)
-                .setBackground(roundBg("#1A1D24", 20, "#262A33"));
+                .setBackground(roundBg(Palette.card, 20, Palette.border));
         view.findViewById(R.id.btn_create_close)
-                .setBackground(roundBg("#1A1D24", 14, "#262A33"));
+                .setBackground(roundBg(Palette.card, 14, Palette.border));
         view.findViewById(R.id.create_location_box)
-                .setBackground(roundBg("#22262F", 14, null));
+                .setBackground(roundBg(Palette.elevated, 14, null));
         view.findViewById(R.id.btn_create_project)
-                .setBackground(roundBg("#48F5E2", 18, null));
+                .setBackground(roundBg(Palette.primary, 18, null));
         for (EditText input : new EditText[]{nameInput, packageInput, authorInput}) {
-            input.setBackground(roundBg("#22262F", 14, null));
+            input.setBackground(roundBg(Palette.elevated, 14, null));
         }
         // Author prefilled from the connected GitHub account.
         String author = GitHubAccount.displayName(this);
@@ -1532,16 +1524,16 @@ public class MainActivity extends Activity {
         Runnable refreshLangCards = () -> {
             for (int i = 0; i < langCards.length; i++) {
                 boolean selected = languages[i].equals(selectedLang[0]);
-                GradientDrawable bg = roundBg(selected ? "#0B3D36" : "#1A1D24",
-                        18, selected ? "#48F5E2" : "#262A33");
+                GradientDrawable bg = roundBg(selected ? Palette.primaryContainer : Palette.card,
+                        18, selected ? Palette.primary : Palette.border);
                 if (selected) {
-                    bg.setStroke(dp(2), Color.parseColor("#48F5E2"));
+                    bg.setStroke(dp(2), Palette.primary);
                 }
                 langCards[i].setBackground(bg);
-                langNames[i].setTextColor(Color.parseColor(
-                        selected ? "#48F5E2" : "#FFFFFF"));
-                langSubs[i].setTextColor(Color.parseColor(
-                        selected ? "#48F5E2" : "#A8ADB5"));
+                langNames[i].setTextColor(
+                        selected ? Palette.primary : Palette.text);
+                langSubs[i].setTextColor(
+                        selected ? Palette.primary : Palette.muted);
             }
         };
         for (int i = 0; i < langCards.length; i++) {
@@ -1645,8 +1637,8 @@ public class MainActivity extends Activity {
                             }
                             progress.dismiss();
                             if (code == 0) {
-                                Toast.makeText(MainActivity.this,
-                                        R.string.create_done, Toast.LENGTH_SHORT).show();
+                                Toasts.show(MainActivity.this,
+                                        R.string.create_done, Toast.LENGTH_SHORT);
                                 loadProjects();
                                 // Warm the new project's daemon set
                                 // right away (also records the
@@ -1674,7 +1666,7 @@ public class MainActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextSize(13);
-        view.setTextColor(0xFFF2F4F8);
+        view.setTextColor(Palette.text);
         view.setTypeface(android.graphics.Typeface.MONOSPACE);
         view.setTextIsSelectable(true);
         int pad = Math.round(16 * getResources().getDisplayMetrics().density);
@@ -1746,18 +1738,18 @@ public class MainActivity extends Activity {
             String name = info.dir.getName();
             String lang = info.language != null ? info.language
                     : context.getString(R.string.project_language_unknown);
-            String accent = langColor(lang);
+            int accent = langColor(lang);
             int density = Math.round(context.getResources()
                     .getDisplayMetrics().density);
 
             // Card + tinted icon square, Stitch colours.
             GradientDrawable card = new GradientDrawable();
-            card.setColor(Color.parseColor("#1A1D24"));
+            card.setColor(Palette.card);
             card.setCornerRadius(20 * density);
-            card.setStroke(density, Color.parseColor("#262A33"));
+            card.setStroke(density, Palette.border);
             view.setBackground(card);
             GradientDrawable iconBox = new GradientDrawable();
-            iconBox.setColor(Color.parseColor(iconTint(lang)));
+            iconBox.setColor(iconTint(lang));
             iconBox.setCornerRadius(16 * density);
             view.findViewById(R.id.project_icon_box).setBackground(iconBox);
 
@@ -1776,13 +1768,13 @@ public class MainActivity extends Activity {
                 iconView.setVisibility(View.GONE);
                 iconView.setImageBitmap(null);
                 avatarView.setVisibility(View.VISIBLE);
-                avatarView.setTextColor(Color.parseColor(accent));
+                avatarView.setTextColor(accent);
                 avatarView.setText(
                         name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT));
             }
             GradientDrawable dot = new GradientDrawable();
             dot.setShape(GradientDrawable.OVAL);
-            dot.setColor(Color.parseColor(accent));
+            dot.setColor(accent);
             view.findViewById(R.id.lang_dot).setBackground(dot);
             view.<TextView>findViewById(R.id.txt_project_lang).setText(lang);
             TextView branchView = view.findViewById(R.id.txt_project_branch);
@@ -1804,36 +1796,36 @@ public class MainActivity extends Activity {
             } else {
                 buildView.setVisibility(View.VISIBLE);
                 buildView.setText(buildLine);
-                buildView.setTextColor(Color.parseColor(
-                        info.buildStatus.ok ? "#4ADE80" : "#FFB4AB"));
+                buildView.setTextColor(info.buildStatus.ok
+                        ? Palette.success : Palette.error);
             }
             return view;
         }
 
-        private static String langColor(String lang) {
+        private static int langColor(String lang) {
             if ("Kotlin".equals(lang)) {
-                return "#48F5E2";
+                return Palette.primary;
             }
             if ("Java".equals(lang)) {
-                return "#FFB454";
+                return Palette.warning;
             }
             if ("Xtend".equals(lang)) {
-                return "#7CC7FF";
+                return Palette.info;
             }
-            return "#A8ADB5";
+            return Palette.muted;
         }
 
-        private static String iconTint(String lang) {
+        private static int iconTint(String lang) {
             if ("Kotlin".equals(lang)) {
-                return "#0B3D36";
+                return Palette.primaryContainer;
             }
             if ("Java".equals(lang)) {
-                return "#33240E";
+                return Palette.warningContainer;
             }
             if ("Xtend".equals(lang)) {
-                return "#12293D";
+                return Palette.infoContainer;
             }
-            return "#22262F";
+            return Palette.elevated;
         }
 
         /** Short relative time, like the design: 2m ago, Yesterday. */

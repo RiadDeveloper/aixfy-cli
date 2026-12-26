@@ -52,9 +52,6 @@ final class TerminalSurface extends View {
     }
 
     // Stitch palette: bg #111317, text #F2F4F8, teal cursor.
-    static final int BG = 0xFF111317;
-    static final int FG = 0xFFF2F4F8;
-    private static final int CURSOR = 0xFF48F5E2;
 
     private final TerminalEmulator emulator;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -88,7 +85,7 @@ final class TerminalSurface extends View {
         this.emulator = emulator;
         setFocusable(true);
         setFocusableInTouchMode(true);
-        setBackgroundColor(BG);
+        setBackgroundColor(Palette.bg);
 
         float density = getResources().getDisplayMetrics().density;
         padX = Math.round(8 * density);
@@ -285,7 +282,7 @@ final class TerminalSurface extends View {
                 end++;
             }
             int bg = effectiveBg(first);
-            if (bg != BG) {
+            if (bg != Palette.bg) {
                 paint.setColor(bg);
                 canvas.drawRect(padX + col * charWidth, y,
                         padX + end * charWidth, y + lineHeight, paint);
@@ -307,7 +304,7 @@ final class TerminalSurface extends View {
         for (int col = 0; col < cols && col < line.length; col++) {
             TerminalEmulator.Cell cell = line[col];
             int bg = effectiveBg(cell);
-            if (bg != BG) {
+            if (bg != Palette.bg) {
                 paint.setColor(bg);
                 canvas.drawRect(padX + col * charWidth, y,
                         padX + (col + 1) * charWidth,
@@ -339,17 +336,17 @@ final class TerminalSurface extends View {
         float y = padY + row * lineHeight;
         boolean focused = hasFocus();
         if (focused && cursorOn) {
-            paint.setColor(CURSOR);
+            paint.setColor(Palette.primary);
             canvas.drawRect(x, y, x + charWidth, y + lineHeight, paint);
             if (cell.ch != ' ') {
                 resetStyle();
-                paint.setColor(BG);
+                paint.setColor(Palette.bg);
                 canvas.drawText(String.valueOf(
                         Character.toChars(cell.ch)),
                         x, y + baselineOffset, paint);
             }
         } else {
-            paint.setColor(CURSOR);
+            paint.setColor(Palette.primary);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(1.5f);
             canvas.drawRect(x + 0.75f, y + 0.75f,
@@ -378,7 +375,7 @@ final class TerminalSurface extends View {
                 (cell.flags & TerminalEmulator.FLAG_REVERSE) != 0;
         int fg = reverse ? cell.bg : cell.fg;
         if (fg == TerminalEmulator.DEFAULT_COLOR) {
-            fg = reverse ? BG : FG;
+            fg = reverse ? Palette.bg : Palette.text;
         }
         if ((cell.flags & TerminalEmulator.FLAG_DIM) != 0) {
             fg = dim(fg);
@@ -391,7 +388,7 @@ final class TerminalSurface extends View {
                 (cell.flags & TerminalEmulator.FLAG_REVERSE) != 0;
         int bg = reverse ? cell.fg : cell.bg;
         if (bg == TerminalEmulator.DEFAULT_COLOR) {
-            bg = reverse ? FG : BG;
+            bg = reverse ? Palette.text : Palette.bg;
         }
         return bg;
     }
@@ -513,8 +510,8 @@ final class TerminalSurface extends View {
         }
         clipboard.setPrimaryClip(ClipData.newPlainText(
                 "terminal", emulator.plainText()));
-        Toast.makeText(getContext(), "Terminal text copied",
-                Toast.LENGTH_SHORT).show();
+        Toasts.show(getContext(), "Terminal text copied",
+                Toast.LENGTH_SHORT);
     }
 
     void paste() {

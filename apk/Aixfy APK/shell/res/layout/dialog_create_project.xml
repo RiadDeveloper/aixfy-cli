@@ -4,7 +4,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="#111317">
+    android:background="@color/aixfy_bg">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -28,7 +28,7 @@
                 android:contentDescription="@string/close"
                 android:padding="11dp"
                 android:src="@drawable/ic_arrow_back"
-                android:tint="#FFFFFF" />
+                android:tint="@color/aixfy_text" />
 
             <TextView
                 android:layout_width="wrap_content"
@@ -36,7 +36,7 @@
                 android:layout_marginStart="14dp"
                 android:fontFamily="sans-serif-medium"
                 android:text="New Project"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/aixfy_text"
                 android:textSize="22sp" />
         </LinearLayout>
 
@@ -52,7 +52,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/create_name"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
             <EditText
                 android:id="@+id/input_name"
@@ -65,8 +65,8 @@
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp"
                 android:singleLine="true"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#6E747D"
+                android:textColor="@color/aixfy_text"
+                android:textColorHint="@color/aixfy_muted"
                 android:textSize="15sp" />
 
             <TextView
@@ -74,7 +74,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
                 android:text="@string/create_package"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
             <EditText
                 android:id="@+id/input_package"
@@ -87,8 +87,8 @@
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp"
                 android:singleLine="true"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#6E747D"
+                android:textColor="@color/aixfy_text"
+                android:textColorHint="@color/aixfy_muted"
                 android:textSize="15sp"
                 android:typeface="monospace" />
 
@@ -97,7 +97,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
                 android:text="@string/create_author"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
             <EditText
                 android:id="@+id/input_author"
@@ -110,8 +110,8 @@
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp"
                 android:singleLine="true"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#6E747D"
+                android:textColor="@color/aixfy_text"
+                android:textColorHint="@color/aixfy_muted"
                 android:textSize="15sp" />
 
             <TextView
@@ -119,7 +119,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
                 android:text="Location"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
             <LinearLayout
                 android:id="@+id/create_location_box"
@@ -136,7 +136,7 @@
                     android:layout_height="20dp"
                     android:contentDescription="Location"
                     android:src="@drawable/ic_folder"
-                    android:tint="#A8ADB5" />
+                    android:tint="@color/aixfy_muted" />
                 <TextView
                     android:id="@+id/txt_create_location"
                     android:layout_width="0dp"
@@ -145,7 +145,7 @@
                     android:layout_weight="1"
                     android:ellipsize="middle"
                     android:singleLine="true"
-                    android:textColor="#D7DADE"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="14sp"
                     android:typeface="monospace" />
             </LinearLayout>
@@ -156,7 +156,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
             android:text="@string/create_language"
-            android:textColor="#A8ADB5"
+            android:textColor="@color/aixfy_muted"
             android:textSize="15sp" />
 
         <LinearLayout
@@ -180,14 +180,14 @@
                     android:layout_height="28dp"
                     android:contentDescription="Java"
                     android:src="@drawable/ic_code"
-                    android:tint="#FFB454" />
+                    android:tint="@color/aixfy_amber" />
                 <TextView
                     android:id="@+id/txt_lang_java"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="Java"
-                    android:textColor="#FFFFFF"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="15sp" />
                 <TextView
                     android:id="@+id/txt_lang_java_sub"
@@ -195,7 +195,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
                     android:text="JDK 17"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="13sp" />
             </LinearLayout>
 
@@ -215,14 +215,14 @@
                     android:layout_height="28dp"
                     android:contentDescription="Kotlin"
                     android:src="@drawable/ic_play"
-                    android:tint="#48F5E2" />
+                    android:tint="@color/aixfy_primary" />
                 <TextView
                     android:id="@+id/txt_lang_kotlin"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="Kotlin"
-                    android:textColor="#FFFFFF"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="15sp" />
                 <TextView
                     android:id="@+id/txt_lang_kotlin_sub"
@@ -230,7 +230,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
                     android:text="2.4.21"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="13sp" />
             </LinearLayout>
 
@@ -250,14 +250,14 @@
                     android:layout_height="28dp"
                     android:contentDescription="Xtend"
                     android:src="@drawable/ic_inventory"
-                    android:tint="#7CC7FF" />
+                    android:tint="@color/aixfy_blue" />
                 <TextView
                     android:id="@+id/txt_lang_xtend"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="Xtend"
-                    android:textColor="#FFFFFF"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="15sp" />
                 <TextView
                     android:id="@+id/txt_lang_xtend_sub"
@@ -265,7 +265,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
                     android:text="DSL"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="13sp" />
             </LinearLayout>
         </LinearLayout>
@@ -285,14 +285,14 @@
                 android:layout_height="22dp"
                 android:contentDescription="@string/create_button"
                 android:src="@drawable/ic_folder_open"
-                android:tint="#06231F" />
+                android:tint="@color/aixfy_on_primary" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="9dp"
                 android:fontFamily="sans-serif-medium"
                 android:text="Create Project"
-                android:textColor="#06231F"
+                android:textColor="@color/aixfy_on_primary"
                 android:textSize="17sp" />
         </LinearLayout>
 
@@ -306,7 +306,7 @@
             android:focusable="true"
             android:padding="8dp"
             android:text="@string/create_cancel"
-            android:textColor="#A8ADB5"
+            android:textColor="@color/aixfy_muted"
             android:textSize="15sp" />
     </LinearLayout>
 </ScrollView>

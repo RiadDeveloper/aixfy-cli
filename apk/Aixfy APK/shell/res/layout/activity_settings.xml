@@ -7,7 +7,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#111317"
+    android:background="@color/aixfy_bg"
     android:orientation="vertical">
 
     <LinearLayout
@@ -25,14 +25,14 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/back"
             android:src="@drawable/ic_arrow_back"
-            android:tint="#E2E2E8" />
+            android:tint="@color/aixfy_text" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="@string/settings_title"
-            android:textColor="#F2F4F8"
+            android:textColor="@color/aixfy_text"
             android:textSize="26sp"
             android:fontFamily="sans-serif-medium" />
 
@@ -41,7 +41,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginEnd="8dp"
-            android:textColor="#9AA3B2"
+            android:textColor="@color/aixfy_muted"
             android:textSize="13sp"
             android:typeface="monospace" />
     </LinearLayout>

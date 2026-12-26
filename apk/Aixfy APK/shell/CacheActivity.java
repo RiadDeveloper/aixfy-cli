@@ -62,11 +62,6 @@ public class CacheActivity extends Activity {
     public static final String EXTRA_PROJECT_DIR = "project_dir";
 
     // Stitch palette.
-    private static final int CARD_BG = 0xFF1A1D24;
-    private static final int CARD_BORDER = 0xFF262B36;
-    private static final int TEAL = 0xFF48F5E2;
-    private static final int TEXT = 0xFFF2F4F8;
-    private static final int MUTED = 0xFF9AA3B2;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, CacheActivity.class));
@@ -309,8 +304,8 @@ public class CacheActivity extends Activity {
     private void showLoadError(String reason) {
         if (loaded) {
             // A refresh failed: keep the old numbers, say why.
-            Toast.makeText(this, getString(R.string.cache_failed, reason),
-                    Toast.LENGTH_LONG).show();
+            Toasts.show(this, getString(R.string.cache_failed, reason),
+                    Toast.LENGTH_LONG);
             return;
         }
         errorText.setText(reason);
@@ -417,13 +412,13 @@ public class CacheActivity extends Activity {
         ringValue.setText(formatBytes(totalBytes));
         ringValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         ringValue.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        ringValue.setTextColor(TEXT);
+        ringValue.setTextColor(Palette.text);
         ringValue.setGravity(Gravity.CENTER);
         ringText.addView(ringValue);
         TextView ringLabel = new TextView(this);
         ringLabel.setText("used");
         ringLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        ringLabel.setTextColor(MUTED);
+        ringLabel.setTextColor(Palette.muted);
         ringLabel.setGravity(Gravity.CENTER);
         ringText.addView(ringLabel);
         ringBox.addView(ringText);
@@ -439,24 +434,24 @@ public class CacheActivity extends Activity {
         title.setText(R.string.cache_total);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setTextColor(TEXT);
+        title.setTextColor(Palette.text);
         texts.addView(title);
         TextView detail = new TextView(this);
         detail.setText(formatBytes(totalBytes) + " of " + formatBytes(volume));
         detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        detail.setTextColor(MUTED);
+        detail.setTextColor(Palette.muted);
         detail.setPadding(0, dp(4), 0, 0);
         texts.addView(detail);
         TextView available = new TextView(this);
         available.setText(getString(R.string.cache_free_space, formatBytes(free)));
         available.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        available.setTextColor(TEAL);
+        available.setTextColor(Palette.primary);
         available.setPadding(0, dp(2), 0, 0);
         texts.addView(available);
         TextView files = new TextView(this);
         files.setText(getString(R.string.cache_files_count, totalFiles));
         files.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        files.setTextColor(MUTED);
+        files.setTextColor(Palette.muted);
         files.setPadding(0, dp(2), 0, 0);
         texts.addView(files);
         card.addView(texts);
@@ -485,10 +480,10 @@ public class CacheActivity extends Activity {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(stroke);
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(0xFF262B36);
+            paint.setColor(Palette.border);
             canvas.drawArc(oval, 0, 360, false, paint);
             if (share > 0f) {
-                paint.setColor(TEAL);
+                paint.setColor(Palette.primary);
                 // A tiny cache still shows a visible arc tip.
                 canvas.drawArc(oval, -90, Math.max(6f, 360f * share),
                         false, paint);
@@ -527,14 +522,14 @@ public class CacheActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(categoryLabel(cat.name));
         title.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        title.setTextColor(TEXT);
+        title.setTextColor(Palette.text);
         title.setTypeface(android.graphics.Typeface.create(
                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
         texts.addView(title);
         TextView desc = new TextView(this);
         desc.setText(categoryDescription(cat.name));
         desc.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-        desc.setTextColor(MUTED);
+        desc.setTextColor(Palette.muted);
         desc.setPadding(0, dp(2), dp(8), 0);
         texts.addView(desc);
         top.addView(texts);
@@ -545,13 +540,13 @@ public class CacheActivity extends Activity {
         TextView size = new TextView(this);
         size.setText(formatBytes(cat.bytes));
         size.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        size.setTextColor(TEAL);
+        size.setTextColor(Palette.primary);
         size.setTypeface(android.graphics.Typeface.MONOSPACE);
         sizeSide.addView(size);
         TextView files = new TextView(this);
         files.setText(getString(R.string.cache_files_count, cat.files));
         files.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-        files.setTextColor(MUTED);
+        files.setTextColor(Palette.muted);
         sizeSide.addView(files);
         top.addView(sizeSide);
         card.addView(top);
@@ -562,7 +557,7 @@ public class CacheActivity extends Activity {
             TextView path = new TextView(this);
             path.setText(shortPath(cat.path));
             path.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-            path.setTextColor(MUTED);
+            path.setTextColor(Palette.muted);
             path.setTypeface(android.graphics.Typeface.MONOSPACE);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.START);
@@ -574,13 +569,13 @@ public class CacheActivity extends Activity {
             copy.setImageResource(R.drawable.ic_copy);
             copy.setBackgroundResource(
                     android.R.drawable.list_selector_background);
-            copy.setColorFilter(MUTED);
+            copy.setColorFilter(Palette.muted);
             copy.setContentDescription(getString(R.string.cache_copy_path));
             copy.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
             copy.setOnClickListener(v -> {
                 CliBridge.copyToClipboard(this, cat.path);
-                Toast.makeText(this, R.string.cache_path_copied,
-                        Toast.LENGTH_SHORT).show();
+                Toasts.show(this, R.string.cache_path_copied,
+                        Toast.LENGTH_SHORT);
             });
             pathRow.addView(copy);
             card.addView(pathRow);
@@ -591,7 +586,7 @@ public class CacheActivity extends Activity {
             TextView warning = new TextView(this);
             warning.setText(cat.warning);
             warning.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-            warning.setTextColor(0xFFFFB74D);
+            warning.setTextColor(Palette.warning);
             warning.setPadding(0, dp(8), 0, 0);
             card.addView(warning);
         }
@@ -602,9 +597,9 @@ public class CacheActivity extends Activity {
         clear.setAllCaps(false);
         clear.setEnabled(canClear);
         clear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        clear.setTextColor(canClear ? TEAL : MUTED);
-        clear.setBackground(rounded(0xFF22262F, 999,
-                canClear ? TEAL : CARD_BORDER));
+        clear.setTextColor(canClear ? Palette.primary : Palette.muted);
+        clear.setBackground(rounded(Palette.elevated, 999,
+                canClear ? Palette.primary : Palette.border));
         clear.setMinWidth(0);
         clear.setMinimumWidth(0);
         LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
@@ -622,26 +617,26 @@ public class CacheActivity extends Activity {
         addSectionHeader(R.string.cache_deps_title);
         depsSummary = new TextView(this);
         depsSummary.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-        depsSummary.setTextColor(MUTED);
+        depsSummary.setTextColor(Palette.muted);
         depsSummary.setPadding(0, 0, 0, dp(8));
         container.addView(depsSummary);
 
         LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
-        searchRow.setBackground(rounded(0xFF1A1D24, 14, TEAL));
+        searchRow.setBackground(rounded(Palette.card, 14, Palette.primary));
         searchRow.setPadding(dp(12), 0, dp(12), 0);
         ImageView searchIcon = new ImageView(this);
         searchIcon.setImageResource(R.drawable.ic_search);
-        searchIcon.setColorFilter(MUTED);
+        searchIcon.setColorFilter(Palette.muted);
         searchIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
         searchRow.addView(searchIcon);
         EditText search = new EditText(this);
         search.setHint(R.string.cache_deps_search_hint);
         search.setSingleLine(true);
         search.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        search.setTextColor(TEXT);
-        search.setHintTextColor(MUTED);
+        search.setTextColor(Palette.text);
+        search.setHintTextColor(Palette.muted);
         search.setText(searchQuery);
         search.setSelection(searchQuery.length());
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(
@@ -701,7 +696,7 @@ public class CacheActivity extends Activity {
             empty.setText(deps.isEmpty()
                     ? R.string.cache_deps_empty : R.string.cache_deps_no_match);
             empty.setTextAppearance(this, R.style.Text_Aixfy_Body);
-            empty.setTextColor(MUTED);
+            empty.setTextColor(Palette.muted);
             empty.setPadding(0, dp(12), 0, dp(12));
             depsRows.addView(empty);
             return;
@@ -722,8 +717,8 @@ public class CacheActivity extends Activity {
             more.setText(getString(R.string.cache_deps_show_more,
                     matching.size() - shown));
             more.setAllCaps(false);
-            more.setTextColor(TEAL);
-            more.setBackground(rounded(CARD_BG, 14, CARD_BORDER));
+            more.setTextColor(Palette.primary);
+            more.setBackground(rounded(Palette.card, 14, Palette.border));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
             params.topMargin = dp(8);
@@ -748,7 +743,7 @@ public class CacheActivity extends Activity {
         TextView name = new TextView(this);
         name.setText(dep.group + ":" + dep.artifact);
         name.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        name.setTextColor(TEXT);
+        name.setTextColor(Palette.text);
         name.setTypeface(android.graphics.Typeface.MONOSPACE);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -768,7 +763,7 @@ public class CacheActivity extends Activity {
         }
         detail.setText(detailText.toString());
         detail.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-        detail.setTextColor(MUTED);
+        detail.setTextColor(Palette.muted);
         detail.setPadding(0, dp(2), dp(8), 0);
         texts.addView(detail);
         top.addView(texts);
@@ -776,7 +771,7 @@ public class CacheActivity extends Activity {
         TextView size = new TextView(this);
         size.setText(formatBytes(dep.bytes));
         size.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        size.setTextColor(TEAL);
+        size.setTextColor(Palette.primary);
         size.setTypeface(android.graphics.Typeface.MONOSPACE);
         top.addView(size);
 
@@ -784,7 +779,7 @@ public class CacheActivity extends Activity {
         delete.setImageResource(R.drawable.ic_delete);
         delete.setBackgroundResource(
                 android.R.drawable.list_selector_background);
-        delete.setColorFilter(0xFFFF8A80);
+        delete.setColorFilter(Palette.error);
         delete.setContentDescription(getString(R.string.cache_dep_delete));
         delete.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         delete.setOnClickListener(v -> confirmDeleteDep(dep));
@@ -846,15 +841,15 @@ public class CacheActivity extends Activity {
             busy = false;
             hideLoading();
             if (error != null) {
-                Toast.makeText(this, getString(R.string.cache_failed, error),
-                        Toast.LENGTH_LONG).show();
+                Toasts.show(this, getString(R.string.cache_failed, error),
+                        Toast.LENGTH_LONG);
                 return;
             }
             int files = json.optInt("removedFiles", 0);
             long bytes = json.optLong("freedBytes", 0);
             if (files == 0) {
-                Toast.makeText(this, R.string.cache_prune_none,
-                        Toast.LENGTH_SHORT).show();
+                Toasts.show(this, R.string.cache_prune_none,
+                        Toast.LENGTH_SHORT);
                 return;
             }
             Dialogs.showConfirm(this, getString(R.string.cache_prune_title),
@@ -907,8 +902,8 @@ public class CacheActivity extends Activity {
             busy = false;
             hideLoading();
             if (error != null) {
-                Toast.makeText(this, getString(R.string.cache_failed, error),
-                        Toast.LENGTH_LONG).show();
+                Toasts.show(this, getString(R.string.cache_failed, error),
+                        Toast.LENGTH_LONG);
                 return;
             }
             done.onDone(json);
@@ -918,9 +913,9 @@ public class CacheActivity extends Activity {
 
     private void freedToast(JSONObject json, String message) {
         long freed = json.optLong("freedBytes", 0);
-        Toast.makeText(this, freed > 0 ? message
+        Toasts.show(this, freed > 0 ? message
                         : getString(R.string.cache_nothing_freed),
-                Toast.LENGTH_LONG).show();
+                Toast.LENGTH_LONG);
     }
 
     // ------------------------------------------------------------------
@@ -1017,7 +1012,7 @@ public class CacheActivity extends Activity {
         params.leftMargin = dp(16);
         params.rightMargin = dp(16);
         divider.setLayoutParams(params);
-        divider.setBackgroundColor(CARD_BORDER);
+        divider.setBackgroundColor(Palette.border);
         return divider;
     }
 
@@ -1034,19 +1029,19 @@ public class CacheActivity extends Activity {
 
     private int categoryTint(String name) {
         switch (name) {
-            case "dependencies": return TEAL;
+            case "dependencies": return Palette.primary;
             case "build": return 0xFF64B5F6;
-            case "index": return 0xFFFFB74D;
+            case "index": return Palette.warning;
             case "gradle": return 0xFF81C784;
             case "project": return 0xFFBA68C8;
-            default: return MUTED;
+            default: return Palette.muted;
         }
     }
 
     private LinearLayout card() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(CARD_BG, 20, CARD_BORDER));
+        card.setBackground(rounded(Palette.card, 20, Palette.border));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1076,7 +1071,7 @@ public class CacheActivity extends Activity {
         TextView header = text(titleRes, R.style.Text_Aixfy_SectionHeader);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         header.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        header.setTextColor(TEXT);
+        header.setTextColor(Palette.text);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

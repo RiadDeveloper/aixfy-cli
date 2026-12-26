@@ -4,7 +4,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#111317"
+    android:background="@color/aixfy_bg"
     android:orientation="vertical">
 
     <LinearLayout
@@ -22,7 +22,7 @@
             android:background="@drawable/bg_card"
             android:contentDescription="@string/back"
             android:src="@drawable/ic_arrow_back"
-            android:tint="#E2E2E8" />
+            android:tint="@color/aixfy_text" />
 
         <TextView
             android:layout_width="0dp"
@@ -30,7 +30,7 @@
             android:layout_weight="1"
             android:layout_marginStart="12dp"
             android:text="@string/migrate_title"
-            android:textColor="#F2F4F8"
+            android:textColor="@color/aixfy_text"
             android:textSize="21sp"
             android:fontFamily="sans-serif-medium" />
     </LinearLayout>
@@ -54,7 +54,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/space_2"
                 android:text="@string/migrate_step_archive"
-                android:textColor="#9AA3B2"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
 
             <LinearLayout
@@ -73,7 +73,7 @@
                     android:background="@drawable/bg_icon_tint"
                     android:padding="8dp"
                     android:src="@drawable/ic_folder_zip"
-                    android:tint="#48F5E2"
+                    android:tint="@color/aixfy_primary"
                     android:contentDescription="@string/migrate_step_archive" />
 
                 <LinearLayout
@@ -89,7 +89,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="middle"
                         android:singleLine="true"
-                        android:textColor="#F2F4F8"
+                        android:textColor="@color/aixfy_text"
                         android:textSize="14sp"
                         android:typeface="monospace" />
 
@@ -98,7 +98,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="@dimen/space_1"
-                        android:textColor="#9AA3B2"
+                        android:textColor="@color/aixfy_muted"
                         android:textSize="13sp"
                         android:typeface="monospace" />
                 </LinearLayout>
@@ -125,7 +125,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="@string/migrate_step_format"
-                    android:textColor="#9AA3B2"
+                    android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
 
                 <TextView
@@ -133,7 +133,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text=""
-                    android:textColor="#48F5E2"
+                    android:textColor="@color/aixfy_primary"
                     android:textSize="13sp"
                     android:typeface="monospace" />
             </LinearLayout>
@@ -151,7 +151,7 @@
                     android:layout_weight="1"
                     android:background="@drawable/bg_lang_unselected"
                     android:text="aixfy"
-                    android:textColor="#F2F4F8"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="14sp"
                     android:typeface="monospace"
                     android:textAllCaps="false" />
@@ -164,7 +164,7 @@
                     android:layout_marginStart="@dimen/space_2"
                     android:background="@drawable/bg_lang_unselected"
                     android:text="Rush"
-                    android:textColor="#F2F4F8"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="14sp"
                     android:typeface="monospace"
                     android:textAllCaps="false" />
@@ -177,7 +177,7 @@
                     android:layout_marginStart="@dimen/space_2"
                     android:background="@drawable/bg_lang_unselected"
                     android:text="Fast"
-                    android:textColor="#F2F4F8"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="14sp"
                     android:typeface="monospace"
                     android:textAllCaps="false" />
@@ -196,7 +196,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="@string/migrate_step_conversion"
-                    android:textColor="#9AA3B2"
+                    android:textColor="@color/aixfy_muted"
                 android:textSize="14sp" />
 
                 <TextView
@@ -204,7 +204,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="0%"
-                    android:textColor="#48F5E2"
+                    android:textColor="@color/aixfy_primary"
                     android:textSize="13sp"
                     android:typeface="monospace" />
             </LinearLayout>
@@ -225,8 +225,8 @@
                     android:layout_height="4dp"
                     android:max="100"
                     android:progress="0"
-                    android:progressTint="#48F5E2"
-                    android:progressBackgroundTint="#2A2F3A" />
+                    android:progressTint="@color/aixfy_primary"
+                    android:progressBackgroundTint="@color/aixfy_border" />
 
                 <TextView
                     android:id="@+id/txt_step_1"
@@ -234,7 +234,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="@dimen/space_3"
                     android:text="@string/migrate_extract"
-                    android:textColor="#9AA3B2"
+                    android:textColor="@color/aixfy_muted"
                         android:textSize="13sp"
                         android:typeface="monospace" />
 
@@ -244,7 +244,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="@dimen/space_2"
                     android:text="@string/migrate_import"
-                    android:textColor="#9AA3B2"
+                    android:textColor="@color/aixfy_muted"
                         android:textSize="13sp"
                         android:typeface="monospace" />
 
@@ -254,7 +254,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="@dimen/space_2"
                     android:text="@string/migrate_cli"
-                    android:textColor="#9AA3B2"
+                    android:textColor="@color/aixfy_muted"
                         android:textSize="13sp"
                         android:typeface="monospace" />
             </LinearLayout>
@@ -267,7 +267,7 @@
                 android:layout_marginTop="@dimen/space_4"
                 android:padding="16dp"
                 android:text="Your original ZIP is not changed. Migration works on a copy, and Rush / Fast projects become a normal aixfy project."
-                android:textColor="#FFD6AA"
+                android:textColor="@color/aixfy_amber"
                 android:textSize="13sp" />
 
             <!-- Step 4: success -->
@@ -291,7 +291,7 @@
                         android:layout_width="24dp"
                         android:layout_height="24dp"
                         android:src="@drawable/ic_check_circle"
-                        android:tint="#4ADE80"
+                        android:tint="@color/aixfy_green"
                         android:contentDescription="@string/migrate_complete" />
 
                     <TextView
@@ -299,7 +299,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="@dimen/space_2"
                         android:text="@string/migrate_complete"
-                        android:textColor="#F2F4F8"
+                        android:textColor="@color/aixfy_text"
                         android:textSize="16sp"
                         android:fontFamily="sans-serif-medium" />
                 </LinearLayout>
@@ -309,7 +309,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="@dimen/space_2"
-                    android:textColor="#9AA3B2"
+                    android:textColor="@color/aixfy_muted"
                         android:textSize="13sp"
                         android:typeface="monospace" />
 

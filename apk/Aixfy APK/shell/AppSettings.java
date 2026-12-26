@@ -133,6 +133,7 @@ public final class AppSettings {
     public static Context wrapContext(Context base) {
         String theme = getTheme(base);
         if (THEME_SYSTEM.equals(theme)) {
+            Palette.load(base);
             return base;
         }
         Configuration config = new Configuration(
@@ -141,7 +142,9 @@ public final class AppSettings {
                 ? Configuration.UI_MODE_NIGHT_YES
                 : Configuration.UI_MODE_NIGHT_NO;
         config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | nightBit;
-        return base.createConfigurationContext(config);
+        Context wrapped = base.createConfigurationContext(config);
+        Palette.load(wrapped);
+        return wrapped;
     }
 
     // --- editor ---------------------------------------------------------

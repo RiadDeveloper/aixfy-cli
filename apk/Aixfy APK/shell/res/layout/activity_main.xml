@@ -5,7 +5,7 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#111317">
+    android:background="@color/aixfy_bg">
 
     <!-- ============ First setup ============ -->
     <ScrollView
@@ -37,7 +37,7 @@
                     android:contentDescription="@string/app_name"
                     android:padding="10dp"
                     android:src="@drawable/ic_code"
-                    android:tint="#48F5E2" />
+                    android:tint="@color/aixfy_primary" />
 
                 <TextView
                     android:layout_width="0dp"
@@ -46,14 +46,14 @@
                     android:layout_weight="1"
                     android:fontFamily="sans-serif-medium"
                     android:text="Aixfy Setup"
-                    android:textColor="#FFFFFF"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="19sp" />
 
                 <TextView
                     android:id="@+id/txt_setup_step"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:textColor="#48F5E2"
+                    android:textColor="@color/aixfy_primary"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -88,7 +88,7 @@
                 android:layout_marginTop="24dp"
                 android:fontFamily="sans-serif-medium"
                 android:text="Configure Your Mobile IDE"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/aixfy_text"
                 android:textSize="29sp" />
 
             <TextView
@@ -97,7 +97,7 @@
                 android:layout_marginTop="8dp"
                 android:lineSpacingMultiplier="1.35"
                 android:text="Verify storage access, notifications, and your projects folder before opening your workspace."
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="15sp" />
 
             <!-- Storage -->
@@ -117,7 +117,7 @@
                     android:contentDescription="@string/step_storage_title"
                     android:padding="14dp"
                     android:src="@drawable/ic_folder"
-                    android:tint="#4ADE80" />
+                    android:tint="@color/aixfy_green" />
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -131,7 +131,7 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="sans-serif-medium"
                         android:text="Storage Permission"
-                        android:textColor="#FFFFFF"
+                        android:textColor="@color/aixfy_text"
                         android:textSize="17sp" />
 
                     <TextView
@@ -141,7 +141,7 @@
                         android:layout_marginTop="3dp"
                         android:ellipsize="middle"
                         android:singleLine="true"
-                        android:textColor="#A8ADB5"
+                        android:textColor="@color/aixfy_muted"
                         android:textSize="13sp"
                         android:typeface="monospace" />
                 </LinearLayout>
@@ -155,7 +155,7 @@
                     android:paddingTop="6dp"
                     android:paddingBottom="6dp"
                     android:text="Granted"
-                    android:textColor="#4ADE80"
+                    android:textColor="@color/aixfy_green"
                     android:textSize="13sp"
                     android:visibility="gone" />
 
@@ -171,7 +171,7 @@
                     android:paddingTop="8dp"
                     android:paddingBottom="8dp"
                     android:text="Allow"
-                    android:textColor="#48F5E2"
+                    android:textColor="@color/aixfy_primary"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -180,7 +180,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="24dp"
                 android:text="Setup Checklist"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="15sp" />
 
             <LinearLayout
@@ -209,7 +209,7 @@
                         android:layout_height="26dp"
                         android:contentDescription="@string/step_notif_title"
                         android:src="@drawable/ic_check_circle"
-                        android:tint="#5A6068" />
+                        android:tint="@color/aixfy_muted" />
 
                     <LinearLayout
                         android:layout_width="0dp"
@@ -222,14 +222,14 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Notifications"
-                            android:textColor="#FFFFFF"
+                            android:textColor="@color/aixfy_text"
                             android:textSize="16sp" />
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
                             android:text="Build finished alerts"
-                            android:textColor="#A8ADB5"
+                            android:textColor="@color/aixfy_muted"
                             android:textSize="13sp" />
                     </LinearLayout>
 
@@ -238,7 +238,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Ready"
-                        android:textColor="#4ADE80"
+                        android:textColor="@color/aixfy_green"
                         android:textSize="14sp"
                         android:visibility="gone" />
                     <TextView
@@ -250,7 +250,7 @@
                         android:fontFamily="sans-serif-medium"
                         android:padding="8dp"
                         android:text="Allow"
-                        android:textColor="#48F5E2"
+                        android:textColor="@color/aixfy_primary"
                         android:textSize="14sp" />
                     <TextView
                         android:id="@+id/btn_notif_skip"
@@ -260,14 +260,14 @@
                         android:focusable="true"
                         android:padding="8dp"
                         android:text="@string/step_notif_skip"
-                        android:textColor="#A8ADB5"
+                        android:textColor="@color/aixfy_muted"
                         android:textSize="14sp" />
                 </LinearLayout>
 
                 <View
                     android:layout_width="match_parent"
                     android:layout_height="1dp"
-                    android:background="#262A33" />
+                    android:background="@color/aixfy_border" />
 
                 <!-- Projects folder -->
                 <LinearLayout
@@ -284,7 +284,7 @@
                         android:layout_height="26dp"
                         android:contentDescription="@string/step_folder_title"
                         android:src="@drawable/ic_check_circle"
-                        android:tint="#5A6068" />
+                        android:tint="@color/aixfy_muted" />
 
                     <LinearLayout
                         android:layout_width="0dp"
@@ -297,7 +297,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Projects Folder"
-                            android:textColor="#FFFFFF"
+                            android:textColor="@color/aixfy_text"
                             android:textSize="16sp" />
                         <TextView
                             android:id="@+id/txt_folder_status"
@@ -307,7 +307,7 @@
                             android:ellipsize="middle"
                             android:singleLine="true"
                             android:text="Not chosen yet"
-                            android:textColor="#A8ADB5"
+                            android:textColor="@color/aixfy_muted"
                             android:textSize="13sp"
                             android:typeface="monospace" />
                     </LinearLayout>
@@ -321,7 +321,7 @@
                         android:fontFamily="sans-serif-medium"
                         android:padding="8dp"
                         android:text="Choose"
-                        android:textColor="#48F5E2"
+                        android:textColor="@color/aixfy_primary"
                         android:textSize="14sp" />
                 </LinearLayout>
 
@@ -336,13 +336,13 @@
                     android:paddingEnd="8dp"
                     android:paddingBottom="12dp"
                     android:text="@string/step_folder_manual"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="13sp" />
 
                 <View
                     android:layout_width="match_parent"
                     android:layout_height="1dp"
-                    android:background="#262A33" />
+                    android:background="@color/aixfy_border" />
 
                 <!-- Toolchain -->
                 <LinearLayout
@@ -359,7 +359,7 @@
                         android:layout_height="26dp"
                         android:contentDescription="Aixfy toolchain"
                         android:src="@drawable/ic_check_circle"
-                        android:tint="#5A6068" />
+                        android:tint="@color/aixfy_muted" />
 
                     <LinearLayout
                         android:layout_width="0dp"
@@ -372,7 +372,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Aixfy Toolchain"
-                            android:textColor="#FFFFFF"
+                            android:textColor="@color/aixfy_text"
                             android:textSize="16sp" />
                         <TextView
                             android:id="@+id/txt_toolchain_status"
@@ -382,7 +382,7 @@
                             android:ellipsize="end"
                             android:singleLine="true"
                             android:text="Preparing…"
-                            android:textColor="#A8ADB5"
+                            android:textColor="@color/aixfy_muted"
                             android:textSize="13sp" />
                     </LinearLayout>
 
@@ -391,7 +391,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Ready"
-                        android:textColor="#4ADE80"
+                        android:textColor="@color/aixfy_green"
                         android:textSize="14sp"
                         android:visibility="gone" />
                 </LinearLayout>
@@ -407,7 +407,7 @@
                 android:fontFamily="sans-serif-medium"
                 android:gravity="center"
                 android:text="Get Started  →"
-                android:textColor="#06231F"
+                android:textColor="@color/aixfy_on_primary"
                 android:textSize="17sp" />
         </LinearLayout>
     </ScrollView>
@@ -436,7 +436,7 @@
                 android:contentDescription="@string/app_name"
                 android:padding="11dp"
                 android:src="@drawable/ic_code"
-                android:tint="#48F5E2" />
+                android:tint="@color/aixfy_primary" />
 
             <TextView
                 android:layout_width="0dp"
@@ -445,7 +445,7 @@
                 android:layout_weight="1"
                 android:fontFamily="sans-serif-medium"
                 android:text="@string/app_name"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/aixfy_text"
                 android:textSize="21sp" />
 
             <LinearLayout
@@ -468,7 +468,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="7dp"
-                    android:textColor="#D7DADE"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="13sp"
                     android:typeface="monospace" />
             </LinearLayout>
@@ -481,7 +481,7 @@
                 android:contentDescription="@string/more_options"
                 android:padding="12dp"
                 android:src="@drawable/ic_more_vert"
-                android:tint="#D7DADE" />
+                android:tint="@color/aixfy_text" />
         </LinearLayout>
 
         <TextView
@@ -492,7 +492,7 @@
             android:layout_marginEnd="20dp"
             android:layout_marginTop="22dp"
             android:fontFamily="sans-serif-medium"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/aixfy_text"
             android:textSize="30sp" />
 
         <TextView
@@ -502,7 +502,7 @@
             android:layout_marginStart="20dp"
             android:layout_marginEnd="20dp"
             android:layout_marginTop="6dp"
-            android:textColor="#A8ADB5"
+            android:textColor="@color/aixfy_muted"
             android:textSize="15sp" />
 
         <TextView
@@ -514,7 +514,7 @@
             android:layout_marginTop="4dp"
             android:ellipsize="middle"
             android:singleLine="true"
-            android:textColor="#6E747D"
+            android:textColor="@color/aixfy_muted"
             android:textSize="12sp"
             android:typeface="monospace" />
 
@@ -536,7 +536,7 @@
                 android:layout_height="22dp"
                 android:contentDescription="@string/home_search_hint"
                 android:src="@drawable/ic_search"
-                android:tint="#A8ADB5" />
+                android:tint="@color/aixfy_muted" />
 
             <EditText
                 android:id="@+id/edt_search"
@@ -548,8 +548,8 @@
                 android:hint="Search projects, branches, or files…"
                 android:inputType="text"
                 android:singleLine="true"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#8A9099"
+                android:textColor="@color/aixfy_text"
+                android:textColorHint="@color/aixfy_muted"
                 android:textSize="15sp" />
         </LinearLayout>
 
@@ -577,14 +577,14 @@
                     android:layout_height="22dp"
                     android:contentDescription="@string/home_create"
                     android:src="@drawable/ic_add"
-                    android:tint="#06231F" />
+                    android:tint="@color/aixfy_on_primary" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:fontFamily="sans-serif-medium"
                     android:text="New Project"
-                    android:textColor="#06231F"
+                    android:textColor="@color/aixfy_on_primary"
                     android:textSize="16sp" />
             </LinearLayout>
 
@@ -604,14 +604,14 @@
                     android:layout_height="22dp"
                     android:contentDescription="@string/home_clone"
                     android:src="@drawable/ic_clone"
-                    android:tint="#48F5E2" />
+                    android:tint="@color/aixfy_primary" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:fontFamily="sans-serif-medium"
                     android:text="Clone Repo"
-                    android:textColor="#FFFFFF"
+                    android:textColor="@color/aixfy_text"
                     android:textSize="16sp" />
             </LinearLayout>
         </LinearLayout>
@@ -632,7 +632,7 @@
                 android:layout_weight="1"
                 android:fontFamily="sans-serif-medium"
                 android:text="Recent Projects"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/aixfy_text"
                 android:textSize="19sp" />
 
             <TextView
@@ -643,7 +643,7 @@
                 android:focusable="true"
                 android:padding="6dp"
                 android:text="View all"
-                android:textColor="#48F5E2"
+                android:textColor="@color/aixfy_primary"
                 android:textSize="14sp" />
         </LinearLayout>
 
@@ -676,7 +676,7 @@
                 android:alpha="0.45"
                 android:contentDescription="@string/app_name"
                 android:src="@drawable/ic_code"
-                android:tint="#48F5E2" />
+                android:tint="@color/aixfy_primary" />
 
             <TextView
                 android:id="@+id/txt_empty_message"
@@ -685,7 +685,7 @@
                 android:layout_marginTop="16dp"
                 android:gravity="center"
                 android:lineSpacingMultiplier="1.35"
-                android:textColor="#A8ADB5"
+                android:textColor="@color/aixfy_muted"
                 android:textSize="15sp" />
         </LinearLayout>
 
@@ -712,13 +712,13 @@
                     android:layout_height="24dp"
                     android:contentDescription="Home"
                     android:src="@drawable/ic_folder_open"
-                    android:tint="#48F5E2" />
+                    android:tint="@color/aixfy_primary" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Home"
-                    android:textColor="#48F5E2"
+                    android:textColor="@color/aixfy_primary"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -736,13 +736,13 @@
                     android:layout_height="24dp"
                     android:contentDescription="Editor"
                     android:src="@drawable/ic_code"
-                    android:tint="#A8ADB5" />
+                    android:tint="@color/aixfy_muted" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Editor"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -760,13 +760,13 @@
                     android:layout_height="24dp"
                     android:contentDescription="Repos"
                     android:src="@drawable/ic_folder"
-                    android:tint="#A8ADB5" />
+                    android:tint="@color/aixfy_muted" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Repos"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -784,13 +784,13 @@
                     android:layout_height="24dp"
                     android:contentDescription="Git"
                     android:src="@drawable/ic_clone"
-                    android:tint="#A8ADB5" />
+                    android:tint="@color/aixfy_muted" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Git"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -808,13 +808,13 @@
                     android:layout_height="24dp"
                     android:contentDescription="@string/home_settings"
                     android:src="@drawable/ic_settings"
-                    android:tint="#A8ADB5" />
+                    android:tint="@color/aixfy_muted" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Settings"
-                    android:textColor="#A8ADB5"
+                    android:textColor="@color/aixfy_muted"
                     android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
@@ -830,7 +830,7 @@
         android:layout_marginEnd="20dp"
         android:layout_marginBottom="96dp"
         android:padding="16dp"
-        android:textColor="#FFFFFF"
+        android:textColor="@color/aixfy_text"
         android:textSize="14sp"
         android:visibility="gone" />
 </FrameLayout>

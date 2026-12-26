@@ -53,11 +53,6 @@ public class SettingsActivity extends Activity {
     }
 
     // Stitch palette.
-    private static final int CARD_BG = 0xFF1A1D24;
-    private static final int CARD_BORDER = 0xFF262B36;
-    private static final int TEAL = 0xFF48F5E2;
-    private static final int TEXT = 0xFFF2F4F8;
-    private static final int MUTED = 0xFF9AA3B2;
 
     private LinearLayout container;
     /** The grouped card rows are currently being added to. */
@@ -169,7 +164,10 @@ public class SettingsActivity extends Activity {
         // --- About ------------------------------------------------------
         addSection(R.string.settings_group_about);
         addInfoRow(R.string.settings_app_version, AppSettings.APP_VERSION, 0,
-                R.drawable.ic_description);
+                R.drawable.ic_description).setOnClickListener(v ->
+                Dialogs.showAbout(this,
+                        "v" + AppSettings.APP_VERSION + "  ·  arm64",
+                        getString(R.string.settings_about_note)));
         addInfoRow(R.string.settings_cli_version, AppSettings.CLI_VERSION, 0,
                 R.drawable.ic_description);
         addNoteRow(R.string.settings_about_note);
@@ -193,7 +191,7 @@ public class SettingsActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setBackground(rounded(CARD_BG, 20, CARD_BORDER));
+        card.setBackground(rounded(Palette.card, 20, Palette.border));
         card.setPadding(dp(16), dp(16), dp(16), dp(16));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -209,11 +207,11 @@ public class SettingsActivity extends Activity {
                 : "?");
         avatar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         avatar.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        avatar.setTextColor(0xFF003732);
+        avatar.setTextColor(Palette.onPrimary);
         avatar.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(TEAL);
+        circle.setColor(Palette.primary);
         avatar.setBackground(circle);
         avatar.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(52)));
         card.addView(avatar);
@@ -228,7 +226,7 @@ public class SettingsActivity extends Activity {
         name.setText(connected ? GitHubAccount.displayName(this) : "GitHub");
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        name.setTextColor(TEXT);
+        name.setTextColor(Palette.text);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(name);
@@ -236,14 +234,14 @@ public class SettingsActivity extends Activity {
         sub.setText(connected ? "Connected"
                 : "Not connected — tap to connect");
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sub.setTextColor(connected ? 0xFF4ADE80 : MUTED);
+        sub.setTextColor(connected ? Palette.success : Palette.muted);
         sub.setPadding(0, dp(2), 0, 0);
         texts.addView(sub);
         card.addView(texts);
 
         ImageView chevron = new ImageView(this);
         chevron.setImageResource(R.drawable.ic_chevron_right);
-        chevron.setColorFilter(MUTED);
+        chevron.setColorFilter(Palette.muted);
         chevron.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
         card.addView(chevron);
 
@@ -266,7 +264,7 @@ public class SettingsActivity extends Activity {
         header.setText(titleRes);
         header.setTextAppearance(this, R.style.Text_Aixfy_SectionHeader);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        header.setTextColor(MUTED);
+        header.setTextColor(Palette.muted);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(22);
@@ -275,7 +273,7 @@ public class SettingsActivity extends Activity {
         container.addView(header);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(CARD_BG, 20, CARD_BORDER));
+        card.setBackground(rounded(Palette.card, 20, Palette.border));
         card.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -294,7 +292,7 @@ public class SettingsActivity extends Activity {
         params.leftMargin = dp(16);
         params.rightMargin = dp(16);
         divider.setLayoutParams(params);
-        divider.setBackgroundColor(CARD_BORDER);
+        divider.setBackgroundColor(Palette.border);
         currentCard.addView(divider);
     }
 
@@ -365,7 +363,7 @@ public class SettingsActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(titleRes);
         title.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        title.setTextColor(TEXT);
+        title.setTextColor(Palette.text);
         // Wrap at word boundaries over as many lines as the width
         // allows — never one broken fragment per line.
         title.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
@@ -374,7 +372,7 @@ public class SettingsActivity extends Activity {
             TextView subtitle = new TextView(this);
             subtitle.setText(subtitleRes);
             subtitle.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-            subtitle.setTextColor(MUTED);
+            subtitle.setTextColor(Palette.muted);
             subtitle.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
             subtitle.setPadding(0, dp(2), 0, 0);
             texts.addView(subtitle);
@@ -386,7 +384,7 @@ public class SettingsActivity extends Activity {
     private ImageView addChevron(LinearLayout row) {
         ImageView chevron = new ImageView(this);
         chevron.setImageResource(R.drawable.ic_chevron_right);
-        chevron.setColorFilter(MUTED);
+        chevron.setColorFilter(Palette.muted);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(20), dp(20));
         params.leftMargin = dp(8);
         chevron.setLayoutParams(params);
@@ -411,10 +409,10 @@ public class SettingsActivity extends Activity {
         toggle.setChecked(initial);
         toggle.setTrackTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{TEAL, 0xFF333A47}));
+                new int[]{Palette.primary, Palette.border}));
         toggle.setThumbTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{0xFF0B2B27, MUTED}));
+                new int[]{Palette.primaryContainer, Palette.muted}));
         toggle.setOnCheckedChangeListener((button, checked) -> onToggle.onToggle(checked));
         row.addView(toggle);
     }
@@ -432,7 +430,7 @@ public class SettingsActivity extends Activity {
         final TextView valueView = new TextView(this);
         valueView.setText(options[selected]);
         valueView.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        valueView.setTextColor(MUTED);
+        valueView.setTextColor(Palette.muted);
         styleTrailingValue(valueView, 0.38f, 88, 150);
         row.addView(valueView);
         addChevron(row);
@@ -474,7 +472,7 @@ public class SettingsActivity extends Activity {
         TextView badge = new TextView(this);
         badge.setText(granted ? R.string.settings_storage_granted
                 : R.string.settings_storage_not_granted);
-        badge.setBackground(rounded(0xFF22262F, 999, CARD_BORDER));
+        badge.setBackground(rounded(Palette.elevated, 999, Palette.border));
         badge.setTextColor(getColor(granted
                 ? R.color.aixfy_success : R.color.aixfy_error));
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -514,12 +512,12 @@ public class SettingsActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(R.string.settings_diagnostics_title);
         title.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        title.setTextColor(TEXT);
+        title.setTextColor(Palette.text);
         texts.addView(title);
         TextView subtitle = new TextView(this);
         subtitle.setText(getString(R.string.settings_diagnostics_summary, events));
         subtitle.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-            subtitle.setTextColor(MUTED);
+            subtitle.setTextColor(Palette.muted);
         subtitle.setPadding(0, dp(2), 0, 0);
         texts.addView(subtitle);
         row.addView(texts);
@@ -558,8 +556,8 @@ public class SettingsActivity extends Activity {
         valueView.setText(label.label(value));
         valueView.setTextAppearance(this, R.style.Text_Aixfy_Label);
         valueView.setTypeface(android.graphics.Typeface.MONOSPACE);
-        valueView.setTextColor(TEAL);
-        valueView.setBackground(rounded(0xFF22262F, 999, CARD_BORDER));
+        valueView.setTextColor(Palette.primary);
+        valueView.setBackground(rounded(Palette.elevated, 999, Palette.border));
         valueView.setPadding(dp(8), dp(4), dp(8), dp(4));
         styleTrailingValue(valueView, 0.30f, 64, 110);
         top.addView(valueView);
@@ -568,9 +566,9 @@ public class SettingsActivity extends Activity {
         int steps = (max - min) / step;
         seek.setMax(steps);
         seek.setProgress((value - min) / step);
-        seek.setProgressTintList(ColorStateList.valueOf(TEAL));
-        seek.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF2A2F3A));
-        seek.setThumbTintList(ColorStateList.valueOf(TEAL));
+        seek.setProgressTintList(ColorStateList.valueOf(Palette.primary));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(Palette.border));
+        seek.setThumbTintList(ColorStateList.valueOf(Palette.primary));
         seek.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -599,12 +597,12 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         minView.setText(String.valueOf(min));
         minView.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-        minView.setTextColor(MUTED);
+        minView.setTextColor(Palette.muted);
         minMax.addView(minView);
         TextView maxView = new TextView(this);
         maxView.setText(String.valueOf(max));
         maxView.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-        maxView.setTextColor(MUTED);
+        maxView.setTextColor(Palette.muted);
         minMax.addView(maxView);
         row.addView(minMax);
     }
@@ -617,14 +615,14 @@ public class SettingsActivity extends Activity {
     private void showCrashLog() {
         String tail = CrashLog.readTail(this, 32768);
         if (tail.isEmpty()) {
-            Toast.makeText(this, R.string.settings_crash_log_empty,
-                    Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.settings_crash_log_empty,
+                    Toast.LENGTH_SHORT);
             return;
         }
         TextView text = new TextView(this);
         text.setText(tail);
         text.setTypeface(android.graphics.Typeface.MONOSPACE);
-        text.setTextColor(TEXT);
+        text.setTextColor(Palette.text);
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         int pad = dp(16);
         text.setPadding(pad, pad, pad, pad);
@@ -638,8 +636,8 @@ public class SettingsActivity extends Activity {
                 .setNeutralButton(R.string.settings_crash_log_clear,
                         (dialog, which) -> {
                             CrashLog.clear(this);
-                            Toast.makeText(this, R.string.settings_crash_log_cleared,
-                                    Toast.LENGTH_SHORT).show();
+                            Toasts.show(this, R.string.settings_crash_log_cleared,
+                                    Toast.LENGTH_SHORT);
                             recreate();
                         })
                 .setNegativeButton(android.R.string.cancel, null)
@@ -651,7 +649,7 @@ public class SettingsActivity extends Activity {
     private void styleDialogWindow(AlertDialog dialog) {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
-                    rounded(CARD_BG, 20, CARD_BORDER));
+                    rounded(Palette.card, 20, Palette.border));
         }
     }
 
@@ -673,7 +671,7 @@ public class SettingsActivity extends Activity {
      * the value wraps over up to two lines (then ellipsizes) and the
      * label always keeps the whole width.
      */
-    private void addInfoRow(int titleRes, String value, int hintRes, int iconRes) {
+    private LinearLayout addInfoRow(int titleRes, String value, int hintRes, int iconRes) {
         addDividerIfNeeded();
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
@@ -697,7 +695,7 @@ public class SettingsActivity extends Activity {
         TextView valueView = new TextView(this);
         valueView.setText(value);
         valueView.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        valueView.setTextColor(MUTED);
+        valueView.setTextColor(Palette.muted);
         valueView.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
         valueView.setMaxLines(2);
         valueView.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -713,7 +711,7 @@ public class SettingsActivity extends Activity {
             TextView hint = new TextView(this);
             hint.setText(hintRes);
             hint.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-            hint.setTextColor(MUTED);
+            hint.setTextColor(Palette.muted);
             hint.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
             LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -722,13 +720,14 @@ public class SettingsActivity extends Activity {
             hint.setLayoutParams(hintParams);
             row.addView(hint);
         }
+            return row;
     }
 
     private void addNoteRow(int textRes) {
         TextView note = new TextView(this);
         note.setText(textRes);
         note.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        note.setTextColor(MUTED);
+        note.setTextColor(Palette.muted);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(8);

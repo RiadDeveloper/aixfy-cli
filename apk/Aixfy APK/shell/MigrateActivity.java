@@ -49,10 +49,6 @@ public class MigrateActivity extends Activity {
     }
 
     // Stitch palette.
-    private static final int CARD_BG = 0xFF1A1D24;
-    private static final int CARD_BORDER = 0xFF262B36;
-    private static final int TEAL = 0xFF48F5E2;
-    private static final int MUTED = 0xFF9AA3B2;
 
     private File projectsDir;
     private TextView archiveNameView;
@@ -86,7 +82,7 @@ public class MigrateActivity extends Activity {
         super.onCreate(savedInstanceState);
         String dirPath = getIntent().getStringExtra(EXTRA_PROJECTS_DIR);
         if (dirPath == null || dirPath.isEmpty()) {
-            Toast.makeText(this, R.string.migrate_failed, Toast.LENGTH_LONG).show();
+            Toasts.show(this, R.string.migrate_failed, Toast.LENGTH_LONG);
             finish();
             return;
         }
@@ -150,19 +146,19 @@ public class MigrateActivity extends Activity {
     /** Rounded dark cards, amber note, big teal Open button. */
     private void styleCards() {
         findViewById(R.id.card_archive)
-                .setBackground(rounded(CARD_BG, 18, CARD_BORDER));
+                .setBackground(rounded(Palette.card, 18, Palette.border));
         findViewById(R.id.card_steps)
-                .setBackground(rounded(CARD_BG, 18, CARD_BORDER));
-        successCard.setBackground(rounded(CARD_BG, 18, CARD_BORDER));
+                .setBackground(rounded(Palette.card, 18, Palette.border));
+        successCard.setBackground(rounded(Palette.card, 18, Palette.border));
         findViewById(R.id.txt_migrate_note)
-                .setBackground(rounded(0xFF3A2A12, 16, 0xFF5A4318));
+                .setBackground(rounded(Palette.warningContainer, 16, Palette.warning));
         Button change = findViewById(R.id.btn_change_archive);
-        change.setBackground(rounded(0xFF22262F, 999, CARD_BORDER));
-        change.setTextColor(TEAL);
+        change.setBackground(rounded(Palette.elevated, 999, Palette.border));
+        change.setTextColor(Palette.primary);
         change.setAllCaps(false);
         Button open = findViewById(R.id.btn_open_project);
-        open.setBackground(rounded(TEAL, 16, TEAL));
-        open.setTextColor(0xFF003732);
+        open.setBackground(rounded(Palette.primary, 16, Palette.primary));
+        open.setTextColor(Palette.onPrimary);
         open.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         open.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         open.setAllCaps(false);
@@ -185,8 +181,8 @@ public class MigrateActivity extends Activity {
 
     private void openPicker() {
         if (migrating.get()) {
-            Toast.makeText(this, R.string.migrate_running_wait,
-                    Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.migrate_running_wait,
+                    Toast.LENGTH_SHORT);
             return;
         }
         pickerLaunched = true;
@@ -220,8 +216,8 @@ public class MigrateActivity extends Activity {
     /** Runs the import on a background thread, driving the checklist. */
     private void runMigrate(final Uri zipUri) {
         if (!migrating.compareAndSet(false, true)) {
-            Toast.makeText(this, R.string.migrate_running_wait,
-                    Toast.LENGTH_SHORT).show();
+            Toasts.show(this, R.string.migrate_running_wait,
+                    Toast.LENGTH_SHORT);
             return;
         }
         resetUiForRun();
@@ -359,8 +355,8 @@ public class MigrateActivity extends Activity {
                     savedToView.setText(getString(R.string.migrate_saved_to,
                             destProjectDir.getName()));
                     successCard.setVisibility(View.VISIBLE);
-                    Toast.makeText(MigrateActivity.this,
-                            R.string.migrate_done, Toast.LENGTH_SHORT).show();
+                    Toasts.show(MigrateActivity.this,
+                            R.string.migrate_done, Toast.LENGTH_SHORT);
                 } else {
                     showMigrateError(failure != null ? failure
                             : getString(R.string.migrate_failed), doneFormat);
@@ -478,7 +474,7 @@ public class MigrateActivity extends Activity {
         step1View.setText(R.string.migrate_extract);
         step2View.setText(R.string.migrate_import);
         step3View.setText(R.string.migrate_cli);
-        int muted = MUTED;
+        int muted = Palette.muted;
         step1View.setTextColor(muted);
         step2View.setTextColor(muted);
         step3View.setTextColor(muted);
@@ -529,9 +525,9 @@ public class MigrateActivity extends Activity {
 
     private void setFormatButton(Button button, boolean selected) {
         // Detected format: dark teal card with a teal border + badge text.
-        button.setBackground(rounded(selected ? 0xFF0B3532 : CARD_BG, 16,
-                selected ? TEAL : CARD_BORDER));
-        button.setTextColor(selected ? TEAL : MUTED);
+        button.setBackground(rounded(selected ? Palette.primaryContainer : Palette.card, 16,
+                selected ? Palette.primary : Palette.border));
+        button.setTextColor(selected ? Palette.primary : Palette.muted);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     }
 
@@ -563,7 +559,7 @@ public class MigrateActivity extends Activity {
             if (done && !text.startsWith("\u2713")) {
                 step.setText("\u2713 " + text);
             }
-            step.setTextColor(done ? 0xFF4ADE80 : MUTED);
+            step.setTextColor(done ? Palette.success : Palette.muted);
         });
     }
 

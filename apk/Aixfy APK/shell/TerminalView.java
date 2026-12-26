@@ -59,15 +59,6 @@ public class TerminalView extends LinearLayout {
 
     /** Stitch terminal palette — the surface stays dark in both app themes:
      * bg #111317, input card #1A1D24, prompt/command teal, success green. */
-    private static final int COLOR_BACKGROUND = 0xFF111317;
-    private static final int COLOR_INPUT_BACKGROUND = 0xFF1A1D24;
-    private static final int COLOR_TEXT = 0xFFF2F4F8;
-    private static final int COLOR_PROMPT = 0xFF48F5E2;
-    private static final int COLOR_ERROR = 0xFFFFB4AB;
-    private static final int COLOR_WARNING = 0xFFFFD6AA;
-    private static final int COLOR_SUCCESS = 0xFF4ADE80;
-    private static final int COLOR_COMMAND = 0xFF5ADACE;
-    private static final int COLOR_PREVIEW = 0xFFFFD6AA;
 
     /** Keep at most this many lines so a huge build log cannot grow forever. */
     private static final int MAX_LINES = 4000;
@@ -121,7 +112,7 @@ public class TerminalView extends LinearLayout {
     public TerminalView(Context context, AttributeSet attrs) {
         super(context, attrs);
         setOrientation(VERTICAL);
-        setBackgroundColor(COLOR_BACKGROUND);
+        setBackgroundColor(Palette.bg);
 
         scrollView = new ScrollView(context);
         LayoutParams scrollParams = new LayoutParams(
@@ -135,7 +126,7 @@ public class TerminalView extends LinearLayout {
         logView.setPadding(pad, pad, pad, pad);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        logView.setTextColor(COLOR_TEXT);
+        logView.setTextColor(Palette.text);
         logView.setTextIsSelectable(true);
         scrollView.addView(logView);
         addView(scrollView);
@@ -145,7 +136,7 @@ public class TerminalView extends LinearLayout {
         previewBar.setOrientation(HORIZONTAL);
         previewBar.setLayoutParams(new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        previewBar.setBackgroundColor(COLOR_INPUT_BACKGROUND);
+        previewBar.setBackgroundColor(Palette.elevated);
         previewBar.setVisibility(GONE);
         previewText = new TextView(context);
         previewText.setLayoutParams(new LayoutParams(0,
@@ -153,15 +144,15 @@ public class TerminalView extends LinearLayout {
         previewText.setPadding(pad, dp(6), pad, dp(6));
         previewText.setTypeface(Typeface.MONOSPACE);
         previewText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        previewText.setTextColor(COLOR_PREVIEW);
+        previewText.setTextColor(Palette.warning);
         previewBar.addView(previewText);
         Button runButton = new Button(context);
         runButton.setText("Run");
         runButton.setAllCaps(false);
-        runButton.setTextColor(0xFF003732);
+        runButton.setTextColor(Palette.onPrimary);
         android.graphics.drawable.GradientDrawable runBg =
                 new android.graphics.drawable.GradientDrawable();
-        runBg.setColor(COLOR_PROMPT);
+        runBg.setColor(Palette.primary);
         runBg.setCornerRadius(dp(999));
         runButton.setBackground(runBg);
         runButton.setPadding(dp(18), 0, dp(18), 0);
@@ -177,7 +168,7 @@ public class TerminalView extends LinearLayout {
         Button dismissButton = new Button(context);
         dismissButton.setText("✕");
         dismissButton.setAllCaps(false);
-        dismissButton.setTextColor(0xFF9AA3B2);
+        dismissButton.setTextColor(Palette.muted);
         dismissButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         dismissButton.setMinWidth(0);
         dismissButton.setMinimumWidth(0);
@@ -196,14 +187,14 @@ public class TerminalView extends LinearLayout {
         inputRow.setOrientation(HORIZONTAL);
         inputRow.setLayoutParams(new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        inputRow.setBackgroundColor(COLOR_INPUT_BACKGROUND);
+        inputRow.setBackgroundColor(Palette.elevated);
         promptView = new TextView(context);
         promptView.setLayoutParams(new LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         promptView.setPadding(pad, dp(8), 0, dp(8));
         promptView.setTypeface(Typeface.MONOSPACE);
         promptView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        promptView.setTextColor(COLOR_PROMPT);
+        promptView.setTextColor(Palette.primary);
         promptView.setText(prompt);
         inputRow.addView(promptView);
 
@@ -211,12 +202,12 @@ public class TerminalView extends LinearLayout {
         inputField.setLayoutParams(new LayoutParams(0,
                 LayoutParams.WRAP_CONTENT, 1f));
         inputField.setPadding(dp(6), dp(8), pad, dp(8));
-        inputField.setBackgroundColor(COLOR_INPUT_BACKGROUND);
+        inputField.setBackgroundColor(Palette.elevated);
         inputField.setTypeface(Typeface.MONOSPACE);
         inputField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        inputField.setTextColor(COLOR_TEXT);
+        inputField.setTextColor(Palette.text);
         inputField.setHint("type a command…");
-        inputField.setHintTextColor(0xFF9AA3B2);
+        inputField.setHintTextColor(Palette.muted);
         inputField.setSingleLine(true);
         inputField.setCursorVisible(true);
         inputField.setImeOptions(EditorInfo.IME_ACTION_DONE);
@@ -438,7 +429,7 @@ public class TerminalView extends LinearLayout {
                 int start = styled.length();
                 styled.append(line);
                 int color = colorForLine(line);
-                if (color != COLOR_TEXT) {
+                if (color != Palette.text) {
                     styled.setSpan(new ForegroundColorSpan(color), start,
                             styled.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
@@ -482,19 +473,19 @@ public class TerminalView extends LinearLayout {
     private int colorForLine(String line) {
         String lower = line.toLowerCase(java.util.Locale.ROOT);
         if (line.startsWith("$ ") || line.startsWith("~/")) {
-            return COLOR_COMMAND;
+            return Palette.secondary;
         }
         if (lower.contains("error") || lower.contains("failed")
                 || lower.contains("failure")) {
-            return COLOR_ERROR;
+            return Palette.error;
         }
         if (lower.contains("warning") || lower.contains("warn:")) {
-            return COLOR_WARNING;
+            return Palette.warning;
         }
         if (lower.contains("success")) {
-            return COLOR_SUCCESS;
+            return Palette.success;
         }
-        return COLOR_TEXT;
+        return Palette.text;
     }
 
     private boolean isAtBottom() {

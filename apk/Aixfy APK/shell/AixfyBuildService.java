@@ -119,7 +119,7 @@ public class AixfyBuildService extends Service {
                 .setContentTitle(getString(R.string.build_notification_title, projectName))
                 .setContentText(getString(R.string.build_notification_text))
                 .setSmallIcon(R.drawable.ic_launcher)
-                .setColor(0xFF48F5E2)
+                .setColor(Palette.primary)
                 .setProgress(0, 0, true)
                 .setOngoing(true)
                 .build();

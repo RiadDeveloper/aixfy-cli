@@ -1,60 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Aixfy palette — Material 3 style, built from the official logo's
-  lavender (#D6C9FB). Deep violet primary on near-white surfaces,
-  lavender containers, one warm accent for the Build action.
+  Aixfy palette — Stitch light design (2026-12-26): surface #F8FAFC, white
+  cards, deep teal primary #00796B. No violet left.
   Dark theme overrides live in values-night/colors.xml (worker A owns
   that file too — see DESIGN.md).
 -->
 <resources>
     <!-- Brand -->
-    <color name="aixfy_primary">#5B3DF5</color>
-    <color name="aixfy_primary_dark">#4527D6</color>
-    <color name="aixfy_primary_container">#E4DBFF</color>
+    <color name="aixfy_primary">#00796B</color>
+    <color name="aixfy_primary_dark">#005F54</color>
+    <color name="aixfy_primary_container">#B3FFF3</color>
     <color name="aixfy_on_primary">#FFFFFF</color>
-    <color name="aixfy_on_primary_container">#22005D</color>
+    <color name="aixfy_on_primary_container">#00201C</color>
 
     <!-- Secondary / accent -->
-    <color name="aixfy_secondary">#7C6CF0</color>
-    <color name="aixfy_tertiary">#00B8A9</color>
+    <color name="aixfy_secondary">#00897B</color>
+    <color name="aixfy_tertiary">#B45309</color>
     <color name="aixfy_on_tertiary">#FFFFFF</color>
 
     <!-- Surfaces -->
-    <color name="aixfy_surface">#FDFBFF</color>
-    <color name="aixfy_surface_container">#F2EEFB</color>
-    <color name="aixfy_surface_container_high">#EAE4F7</color>
-    <color name="aixfy_surface_container_low">#F7F2FA</color>
+    <color name="aixfy_surface">#F8FAFC</color>
+    <color name="aixfy_surface_container">#F1F5F9</color>
+    <color name="aixfy_surface_container_high">#E2E8F0</color>
+    <color name="aixfy_surface_container_low">#FFFFFF</color>
     <color name="aixfy_surface_container_lowest">#FFFFFF</color>
-    <color name="aixfy_surface_container_highest">#E4DBFF</color>
+    <color name="aixfy_surface_container_highest">#E2E8F0</color>
     <color name="aixfy_surface_bright">#FFFFFF</color>
-    <color name="aixfy_surface_variant">#E7E0F4</color>
-    <color name="aixfy_on_surface">#1D1B20</color>
-    <color name="aixfy_on_surface_variant">#49454F</color>
-    <color name="aixfy_outline">#79747E</color>
-    <color name="aixfy_outline_variant">#CAC4D0</color>
+    <color name="aixfy_surface_variant">#E2E8F0</color>
+    <color name="aixfy_on_surface">#0F172A</color>
+    <color name="aixfy_on_surface_variant">#475569</color>
+    <color name="aixfy_outline">#94A3B8</color>
+    <color name="aixfy_outline_variant">#E2E8F0</color>
 
     <!-- States -->
-    <color name="aixfy_error">#B3261E</color>
-    <color name="aixfy_error_container">#F9DEDC</color>
-    <color name="aixfy_success">#1B7A3D</color>
-    <color name="aixfy_success_container">#D9EDDC</color>
+    <color name="aixfy_error">#BA1A1A</color>
+    <color name="aixfy_error_container">#FDECEA</color>
+    <color name="aixfy_success">#15803D</color>
+    <color name="aixfy_success_container">#DCFCE7</color>
     <color name="aixfy_scrim">#66000000</color>
 
     <!-- Editor -->
     <color name="aixfy_editor_bg">#FFFFFF</color>
-    <color name="aixfy_editor_gutter">#F2EEFB</color>
-    <color name="aixfy_editor_gutter_text">#79747E</color>
-    <color name="aixfy_editor_text">#1D1B20</color>
-    <color name="aixfy_editor_selection">#E4DBFF</color>
-    <color name="aixfy_editor_current_line">#F2EEFB</color>
-    <color name="aixfy_editor_bracket_match">#E4DBFF</color>
-    <color name="aixfy_editor_find_match">#E4DBFF</color>
-    <color name="aixfy_editor_find_current">#FFD54F</color>
+    <color name="aixfy_editor_gutter">#F8FAFC</color>
+    <color name="aixfy_editor_gutter_text">#94A3B8</color>
+    <color name="aixfy_editor_text">#0F172A</color>
+    <color name="aixfy_editor_selection">#B3FFF3</color>
+    <color name="aixfy_editor_current_line">#F1F5F9</color>
+    <color name="aixfy_editor_bracket_match">#B3FFF3</color>
+    <color name="aixfy_editor_find_match">#B3FFF3</color>
+    <color name="aixfy_editor_find_current">#00796B</color>
 
     <!-- Syntax highlighting -->
-    <color name="aixfy_syntax_keyword">#6D28D9</color>
-    <color name="aixfy_syntax_string">#1B7A3D</color>
-    <color name="aixfy_syntax_comment">#79747E</color>
+    <color name="aixfy_syntax_keyword">#7C3AED</color>
+    <color name="aixfy_syntax_string">#15803D</color>
+    <color name="aixfy_syntax_comment">#475569</color>
     <color name="aixfy_syntax_number">#B45309</color>
     <color name="aixfy_syntax_annotation">#B45309</color>
     <color name="aixfy_syntax_type">#B45309</color>
@@ -62,20 +61,35 @@
     <!-- Badges / tinted icon squares (dark values in values-night) -->
     <color name="aixfy_badge_java_bg">#26B45309</color>
     <color name="aixfy_badge_kotlin_bg">#267C3AED</color>
-    <color name="aixfy_badge_xtend_bg">#2600B8A9</color>
-    <color name="aixfy_icon_tint_bg">#1F5B3DF5</color>
-    <color name="aixfy_lang_selected_bg">#1F5B3DF5</color>
+    <color name="aixfy_badge_xtend_bg">#2600796B</color>
+    <color name="aixfy_icon_tint_bg">#1F00796B</color>
+    <color name="aixfy_lang_selected_bg">#1F00796B</color>
 
     <!-- Explorer file-type tints -->
     <color name="aixfy_file_java">#B45309</color>
     <color name="aixfy_file_kotlin">#7C3AED</color>
-    <color name="aixfy_file_xtend">#00897B</color>
+    <color name="aixfy_file_xtend">#00796B</color>
     <color name="aixfy_file_xml">#1565C0</color>
     <color name="aixfy_file_yaml">#AD1457</color>
     <color name="aixfy_file_image">#2E7D32</color>
     <color name="aixfy_file_archive">#6D4C41</color>
-    <color name="aixfy_explorer_active_bg">#E4DBFF</color>
-    <color name="aixfy_explorer_selected_bg">#F2EEFB</color>
+    <color name="aixfy_explorer_active_bg">#B3FFF3</color>
+    <color name="aixfy_explorer_selected_bg">#F1F5F9</color>
     <color name="aixfy_warning">#B45309</color>
     <color name="aixfy_warning_container">#FEF3C7</color>
+    <!-- Programmatic screens (Palette.java) -->
+    <color name="aixfy_bg">#F8FAFC</color>
+    <color name="aixfy_card">#FFFFFF</color>
+    <color name="aixfy_elevated">#F1F5F9</color>
+    <color name="aixfy_border">#E2E8F0</color>
+    <color name="aixfy_text">#0F172A</color>
+    <color name="aixfy_muted">#475569</color>
+    <color name="aixfy_red">#BA1A1A</color>
+    <color name="aixfy_red_container">#FDECEA</color>
+    <color name="aixfy_green">#15803D</color>
+    <color name="aixfy_green_container">#DCFCE7</color>
+    <color name="aixfy_amber">#B45309</color>
+    <color name="aixfy_amber_container">#FEF3C7</color>
+    <color name="aixfy_blue">#0284C7</color>
+    <color name="aixfy_blue_container">#E0F2FE</color>
 </resources>

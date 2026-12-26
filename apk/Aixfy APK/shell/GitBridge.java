@@ -32,12 +32,6 @@ import java.io.File;
 public final class GitBridge {
 
     // Stitch palette, same as the screens and Dialogs.
-    private static final int CARD_INNER = 0xFF22262F;
-    private static final int BORDER = 0xFF2A2F3A;
-    private static final int TEAL = 0xFF48F5E2;
-    private static final int ON_TEAL = 0xFF003732;
-    private static final int TEXT = 0xFFF2F4F8;
-    private static final int MUTED = 0xFF9AA3B2;
 
     private GitBridge() {
     }
@@ -226,7 +220,7 @@ public final class GitBridge {
         view.setText(text);
         view.setTextSize(13);
         view.setTypeface(Typeface.MONOSPACE);
-        view.setTextColor(TEXT);
+        view.setTextColor(Palette.text);
         view.setTextIsSelectable(true);
         int pad = Math.round(16 * activity.getResources()
                 .getDisplayMetrics().density);
@@ -244,8 +238,8 @@ public final class GitBridge {
                     if (clipboard != null) {
                         clipboard.setPrimaryClip(
                                 ClipData.newPlainText("git output", copyText));
-                        Toast.makeText(activity, R.string.git_copied,
-                                Toast.LENGTH_SHORT).show();
+                        Toasts.show(activity, R.string.git_copied,
+                                Toast.LENGTH_SHORT);
                     }
                 })
                 .show();
@@ -273,12 +267,12 @@ public final class GitBridge {
         search.setHint(R.string.git_repos_search_hint);
         search.setSingleLine(true);
         search.setTextSize(15);
-        search.setTextColor(TEXT);
-        search.setHintTextColor(MUTED);
+        search.setTextColor(Palette.text);
+        search.setHintTextColor(Palette.muted);
         GradientDrawable searchBg = new GradientDrawable();
-        searchBg.setColor(CARD_INNER);
+        searchBg.setColor(Palette.elevated);
         searchBg.setCornerRadius(dp(activity, 14));
-        searchBg.setStroke(dp(activity, 1), BORDER);
+        searchBg.setStroke(dp(activity, 1), Palette.border);
         search.setBackground(searchBg);
         search.setPadding(dp(activity, 16), dp(activity, 13),
                 dp(activity, 16), dp(activity, 13));
@@ -292,7 +286,7 @@ public final class GitBridge {
         TextView loading = new TextView(activity);
         loading.setText(R.string.git_repos_loading);
         loading.setTextSize(14);
-        loading.setTextColor(MUTED);
+        loading.setTextColor(Palette.muted);
         loading.setPadding(0, 0, 0, dp(activity, 12));
         body.addView(loading);
 
@@ -315,7 +309,7 @@ public final class GitBridge {
         TextView noMatch = new TextView(activity);
         noMatch.setText(R.string.git_repos_no_match);
         noMatch.setTextSize(14);
-        noMatch.setTextColor(MUTED);
+        noMatch.setTextColor(Palette.muted);
         noMatch.setVisibility(View.GONE);
         body.addView(noMatch);
 
@@ -386,7 +380,7 @@ public final class GitBridge {
                                 TextView empty = new TextView(activity);
                                 empty.setText(R.string.git_no_repos);
                                 empty.setTextSize(14);
-                                empty.setTextColor(MUTED);
+                                empty.setTextColor(Palette.muted);
                                 list.addView(empty);
                                 return;
                             }
@@ -455,12 +449,12 @@ public final class GitBridge {
         avatar.setTextSize(17);
         avatar.setTypeface(null, Typeface.BOLD);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setTextColor(ON_TEAL);
+        avatar.setTextColor(Palette.onPrimary);
         avatar.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(activity, 40), dp(activity, 40)));
         GradientDrawable avatarBg = new GradientDrawable();
         avatarBg.setShape(GradientDrawable.OVAL);
-        avatarBg.setColor(TEAL);
+        avatarBg.setColor(Palette.primary);
         avatar.setBackground(avatarBg);
         card.addView(avatar);
 
@@ -473,13 +467,13 @@ public final class GitBridge {
         nameView.setText(name);
         nameView.setTextSize(15);
         nameView.setTypeface(null, Typeface.BOLD);
-        nameView.setTextColor(TEXT);
+        nameView.setTextColor(Palette.text);
         nameView.setSingleLine(true);
         texts.addView(nameView);
         TextView ownerView = new TextView(activity);
         ownerView.setText(owner);
         ownerView.setTextSize(13);
-        ownerView.setTextColor(MUTED);
+        ownerView.setTextColor(Palette.muted);
         ownerView.setSingleLine(true);
         texts.addView(ownerView);
         card.addView(texts);
@@ -489,12 +483,12 @@ public final class GitBridge {
                 : R.string.git_repo_public_pill);
         pill.setTextSize(11);
         pill.setTypeface(null, Typeface.BOLD);
-        pill.setTextColor(priv ? TEAL : 0xFF4ADE80);
+        pill.setTextColor(priv ? Palette.primary : Palette.success);
         pill.setPadding(dp(activity, 9), dp(activity, 4),
                 dp(activity, 9), dp(activity, 4));
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(dp(activity, 20));
-        pillBg.setColor(priv ? 0xFF0B3D36 : 0xFF0B3D24);
+        pillBg.setColor(priv ? Palette.primaryContainer : Palette.successContainer);
         pill.setBackground(pillBg);
         card.addView(pill);
         return card;
@@ -507,9 +501,9 @@ public final class GitBridge {
         card.setPadding(dp(activity, 14), dp(activity, 12),
                 dp(activity, 14), dp(activity, 12));
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(CARD_INNER);
+        cardBg.setColor(Palette.elevated);
         cardBg.setCornerRadius(dp(activity, 18));
-        cardBg.setStroke(dp(activity, 1), BORDER);
+        cardBg.setStroke(dp(activity, 1), Palette.border);
         card.setBackground(cardBg);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -523,7 +517,7 @@ public final class GitBridge {
                                                   int radiusDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(activity, radiusDp));
-        shape.setColor(0xFF262B36);
+        shape.setColor(Palette.border);
         return shape;
     }
 

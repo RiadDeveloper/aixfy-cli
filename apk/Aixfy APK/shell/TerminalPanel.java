@@ -41,11 +41,7 @@ import java.util.List;
 final class TerminalPanel extends LinearLayout {
 
     private static final int MAX_SESSIONS = 4;
-    private static final int FG = TerminalSurface.FG;
-    private static final int ACCENT = 0xFF48F5E2;
-    private static final int CHIP_BG = 0xFF22262F;
-    private static final int CHIP_ACTIVE_BG = 0xFF0B3D36;
-    private static final int DRAG_PILL = 0xFF3B4A47;
+    
 
     /** Drag on the top pill; dy is measured from the drag start. */
     interface ResizeListener {
@@ -77,7 +73,7 @@ final class TerminalPanel extends LinearLayout {
         super(ctx);
         this.projectDir = projectDir;
         setOrientation(VERTICAL);
-        setBackgroundColor(TerminalSurface.BG);
+        setBackgroundColor(Palette.bg);
         buildDragHandle(ctx);
         buildHeader(ctx);
         outputHost = new LinearLayout(ctx);
@@ -104,7 +100,7 @@ final class TerminalPanel extends LinearLayout {
         View pill = new View(ctx);
         android.graphics.drawable.GradientDrawable pillBg =
                 new android.graphics.drawable.GradientDrawable();
-        pillBg.setColor(DRAG_PILL);
+        pillBg.setColor(Palette.border);
         pillBg.setCornerRadius(dp(3));
         pill.setBackground(pillBg);
         handle.addView(pill, new LayoutParams(dp(48), dp(5)));
@@ -145,7 +141,7 @@ final class TerminalPanel extends LinearLayout {
 
         TextView title = new TextView(ctx);
         title.setText("Terminal");
-        title.setTextColor(FG);
+        title.setTextColor(Palette.text);
         title.setTextSize(13);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title);
@@ -186,7 +182,7 @@ final class TerminalPanel extends LinearLayout {
         addView(header, new LayoutParams(LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT));
         View divider = new View(ctx);
-        divider.setBackgroundColor(CHIP_BG);
+        divider.setBackgroundColor(Palette.elevated);
         addView(divider, new LayoutParams(
                 LayoutParams.MATCH_PARENT, dp(1)));
     }
@@ -195,7 +191,7 @@ final class TerminalPanel extends LinearLayout {
                                 OnClickListener listener) {
         Button b = new Button(ctx);
         b.setText(text);
-        b.setTextColor(ACCENT);
+        b.setTextColor(Palette.primary);
         b.setTextSize(12);
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setMinWidth(0);
@@ -290,7 +286,7 @@ final class TerminalPanel extends LinearLayout {
                             @Override
                             public void run() {
                                 s.exited = true;
-                                s.chip.setTextColor(ACCENT);
+                                s.chip.setTextColor(Palette.primary);
                                 feed(s, "\r\n[session exited: "
                                         + code + " — tap + for a new one, "
                                         + "long-press its tab to close it]\r\n");
@@ -341,7 +337,7 @@ final class TerminalPanel extends LinearLayout {
 
         s.chip = new Button(ctx);
         s.chip.setText(String.valueOf(sessions.size() + 1));
-        s.chip.setTextColor(FG);
+        s.chip.setTextColor(Palette.text);
         s.chip.setTextSize(12);
         s.chip.setMinWidth(0);
         s.chip.setMinimumWidth(0);
@@ -412,11 +408,11 @@ final class TerminalPanel extends LinearLayout {
             other.surface.setVisibility(other == s ? VISIBLE : GONE);
             android.graphics.drawable.GradientDrawable chipBg =
                     new android.graphics.drawable.GradientDrawable();
-            chipBg.setColor(other == s ? CHIP_ACTIVE_BG : CHIP_BG);
+            chipBg.setColor(other == s ? Palette.primaryContainer : Palette.elevated);
             chipBg.setCornerRadius(dp(14));
             other.chip.setBackground(chipBg);
             if (!other.exited) {
-                other.chip.setTextColor(other == s ? ACCENT : FG);
+                other.chip.setTextColor(other == s ? Palette.primary : Palette.text);
             }
         }
     }
