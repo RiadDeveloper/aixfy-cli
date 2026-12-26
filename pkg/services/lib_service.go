@@ -2243,23 +2243,47 @@ var oldToolDirs = map[string]bool{
 	"cache":           true,
 }
 
-// healCrossRootPath tries to interpret path as an old-layout
-// tool-tree path written under a DIFFERENT install root than
-// libRoot (a stale CacheBox index: the repo tree's box read from a
-// temp-dir binary, or a per-user cache written by an old install
-// before a reinstall to a new directory). It scans the path's
-// segments for a "lib/<tool dir>/" pair, takes the remainder
-// starting at the tool dir, translates it with translateToolPath,
-// and joins it under the CURRENT libRoot. The first candidate
-// that exists on disk wins; "" means no healing applies. Callers
-// must only use the result when the stored path itself is missing.
+// newToolDirs are the current layout's top-level tool dirs. A
+// stale box written by an install in another directory carries
+// them without the old "lib/" wrapper (for example
+// /tmp/other-install/compilers/kotlin-runtime/.../annotations.jar),
+// so healing must recognise them too.
+var newToolDirs = map[string]bool{
+	"platform":     true,
+	"runtime":      true,
+	"compilers":    true,
+	"optimizers":   true,
+	"tools":        true,
+	"dependencies": true,
+	"cache":        true,
+}
+
+// healCrossRootPath tries to interpret path as a tool-tree path
+// written under a DIFFERENT install root than libRoot (a stale
+// CacheBox index: the repo tree's box read from a temp-dir binary,
+// or a per-user cache written by an old install before a reinstall
+// to a new directory). It scans the path's segments for a
+// "lib/<tool dir>/" pair (old layout) or a bare new-layout tool
+// dir, takes the remainder starting at the tool dir, translates
+// it with translateToolPath, and joins it under the CURRENT
+// libRoot. The first candidate that exists on disk wins; ""
+// means no healing applies. Callers must only use the result when
+// the stored path itself is missing. A bare tool dir needs at
+// least two segments after it, so a random project folder named
+// "runtime" with one file in it can never be reinterpreted.
 func healCrossRootPath(libRoot, path string) string {
 	segs := strings.Split(filepath.ToSlash(path), "/")
 	for i := 0; i+1 < len(segs); i++ {
-		if segs[i] != "lib" || !oldToolDirs[segs[i+1]] {
+		start := -1
+		switch {
+		case segs[i] == "lib" && oldToolDirs[segs[i+1]]:
+			start = i + 1
+		case newToolDirs[segs[i]] && i+2 < len(segs):
+			start = i
+		default:
 			continue
 		}
-		remainder := strings.Join(segs[i+1:], "/")
+		remainder := strings.Join(segs[start:], "/")
 		candidate := filepath.Join(libRoot, translateToolPath(remainder))
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
