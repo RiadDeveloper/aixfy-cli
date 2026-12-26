@@ -11,7 +11,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AlphaAnimation;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.animation.Animation;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -258,6 +261,17 @@ public final class GitBridge {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(pad, pad, pad, pad);
 
+        EditText search = new EditText(activity);
+        search.setHint(R.string.git_repos_search_hint);
+        search.setSingleLine(true);
+        search.setTextSize(15);
+        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        searchParams.bottomMargin = dp(activity, 12);
+        search.setLayoutParams(searchParams);
+        body.addView(search);
+
         TextView loading = new TextView(activity);
         loading.setText(R.string.git_repos_loading);
         loading.setTextSize(14);
@@ -281,6 +295,38 @@ public final class GitBridge {
         LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         body.addView(list);
+
+        TextView noMatch = new TextView(activity);
+        noMatch.setText(R.string.git_repos_no_match);
+        noMatch.setTextSize(14);
+        noMatch.setTextColor(activity.getColor(
+                R.color.aixfy_on_surface_variant));
+        noMatch.setVisibility(View.GONE);
+        body.addView(noMatch);
+
+        // Cards paired with their full name, for the search box.
+        final java.util.List<View> cards = new java.util.ArrayList<>();
+        final java.util.List<String> cardNames = new java.util.ArrayList<>();
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence t, int a, int b, int c) { }
+            @Override public void afterTextChanged(Editable t) {
+                String query = t.toString().trim()
+                        .toLowerCase(java.util.Locale.ROOT);
+                int shown = 0;
+                for (int i = 0; i < cards.size(); i++) {
+                    boolean match = query.isEmpty()
+                            || cardNames.get(i).contains(query);
+                    cards.get(i).setVisibility(
+                            match ? View.VISIBLE : View.GONE);
+                    if (match) {
+                        shown++;
+                    }
+                }
+                noMatch.setVisibility(!cards.isEmpty() && shown == 0
+                        ? View.VISIBLE : View.GONE);
+            }
+        });
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(body);
@@ -329,12 +375,18 @@ public final class GitBridge {
                                 return;
                             }
                             for (String[] repo : repos) {
-                                list.addView(repoCard(activity, repo,
+                                View card = repoCard(activity, repo,
                                         url -> {
                                             dialog.dismiss();
                                             listener.onPick(url);
-                                        }));
+                                        });
+                                cards.add(card);
+                                cardNames.add(repo[1]
+                                        .toLowerCase(java.util.Locale.ROOT));
+                                list.addView(card);
                             }
+                            // Apply anything typed while loading.
+                            search.setText(search.getText());
                         });
                     }
                 });

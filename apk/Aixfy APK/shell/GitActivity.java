@@ -2,6 +2,8 @@ package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -370,6 +372,13 @@ public class GitActivity extends Activity {
         TextView codeView = text(getString(R.string.git_signin_getting_code), 16, false);
         codeView.setGravity(Gravity.CENTER);
         box.addView(codeView);
+        Button copyCode = new Button(this);
+        copyCode.setText(R.string.git_signin_copy_code);
+        copyCode.setAllCaps(false);
+        copyCode.setBackgroundColor(0);
+        copyCode.setTextColor(getColor(R.color.aixfy_primary));
+        copyCode.setEnabled(false);
+        box.addView(copyCode);
         TextView help = text(getString(R.string.git_signin_code_help), 14, false);
         help.setTextColor(getColor(R.color.aixfy_on_surface_variant));
         help.setGravity(Gravity.CENTER);
@@ -454,6 +463,23 @@ public class GitActivity extends Activity {
                                 verifyUrl[0] = parts[2];
                                 runOnUiThread(() -> {
                                     codeView.setText(userCode);
+                                    // Tap the code, or the button under
+                                    // it, to copy it.
+                                    View.OnClickListener copy = v -> {
+                                        ClipboardManager clipboard =
+                                                (ClipboardManager) getSystemService(
+                                                        Context.CLIPBOARD_SERVICE);
+                                        if (clipboard != null) {
+                                            clipboard.setPrimaryClip(ClipData
+                                                    .newPlainText("GitHub code", userCode));
+                                            Toast.makeText(GitActivity.this,
+                                                    R.string.git_signin_code_copied,
+                                                    Toast.LENGTH_SHORT).show();
+                                        }
+                                    };
+                                    codeView.setOnClickListener(copy);
+                                    copyCode.setOnClickListener(copy);
+                                    copyCode.setEnabled(true);
                                     codeView.setTextSize(36);
                                     codeView.setTypeface(Typeface.MONOSPACE,
                                             Typeface.BOLD);

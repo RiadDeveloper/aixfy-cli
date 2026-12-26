@@ -336,7 +336,7 @@ Binary file — viewable here, not editable as text.</string>
     <string name="git_connect_title">Connect GitHub</string>
     <string name="git_connect_help">Paste a GitHub personal access token with repo access (github.com, Settings, Developer settings, Personal access tokens). It is encrypted with the Android Keystore and never leaves this phone except to GitHub.</string>
     <string name="git_token_hint">ghp_… or github_pat_…</string>
-    <string name="git_connect_failed">Could not connect. Check the token and try again.</string>
+    <string name="git_connect_failed">Could not connect. Try signing in again.</string>
     <string name="git_connected_as">GitHub: %1$s</string>
     <string name="git_reconnect">GitHub sign-in expired — tap to sign in again</string>
     <string name="git_disconnect">Disconnect account</string>
@@ -357,6 +357,10 @@ Binary file — viewable here, not editable as text.</string>
     <string name="git_signin_code_help">Enter this code on GitHub, then approve. This screen finishes by itself.</string>
     <string name="git_signin_open">Open GitHub</string>
     <string name="git_signin_waiting">Waiting for approval…</string>
+    <string name="git_signin_copy_code">Copy code</string>
+    <string name="git_signin_code_copied">Code copied</string>
+    <string name="git_repos_search_hint">Search repositories</string>
+    <string name="git_repos_no_match">No repository matches that name.</string>
     <string name="git_use_token">Use a personal access token instead</string>
     <string name="home_github">GitHub account</string>
     <string name="home_clone">Clone repository</string>

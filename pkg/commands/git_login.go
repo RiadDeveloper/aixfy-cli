@@ -80,16 +80,35 @@ func runDeviceLogin(w io.Writer, clientID string) error {
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
 
+	// GitHub sometimes answers a good request with a transient
+	// failure ("The request failed to be processed"), and a phone
+	// network drops requests too. Neither means sign-in is broken,
+	// so ask a few times before giving up.
 	var code deviceCodeResponse
-	err := oauthPost(client, "/login/device/code", url.Values{
-		"client_id": {clientID},
-		"scope":     {"repo"},
-	}, &code)
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			githubOAuthSleep(time.Duration(attempt*2) * time.Second)
+		}
+		code = deviceCodeResponse{}
+		err = oauthPost(client, "/login/device/code", url.Values{
+			"client_id": {clientID},
+			"scope":     {"repo"},
+		}, &code)
+		if err == nil && code.DeviceCode != "" && code.UserCode != "" {
+			break
+		}
+		if err == nil && !oauthTransient(code.Error, code.ErrorDesc) {
+			break
+		}
+	}
 	if err != nil {
-		return fmt.Errorf("could not reach GitHub to start sign-in: %v", err)
+		return fmt.Errorf("could not reach GitHub to start sign-in. "+
+			"Check the internet connection, then try again. Detail: %v", err)
 	}
 	if code.Error != "" || code.DeviceCode == "" || code.UserCode == "" {
-		return fmt.Errorf("GitHub could not start sign-in%s", oauthErrSuffix(code.Error, code.ErrorDesc))
+		return fmt.Errorf("GitHub could not start sign-in right now. "+
+			"Wait a moment, then try again%s", oauthErrSuffix(code.Error, code.ErrorDesc))
 	}
 	verifyURL := code.VerificationURI
 	if verifyURL == "" {
@@ -107,6 +126,7 @@ func runDeviceLogin(w io.Writer, clientID string) error {
 	fmt.Fprintf(w, "DEVICE %s %s %d %d\n", code.UserCode, verifyURL, expiresIn, interval)
 
 	deadline := time.Now().Add(time.Duration(expiresIn) * time.Second)
+	unknownPolls := 0
 	for {
 		githubOAuthSleep(time.Duration(interval) * time.Second)
 		if time.Now().After(deadline) {
@@ -131,16 +151,39 @@ func runDeviceLogin(w io.Writer, clientID string) error {
 		switch tok.Error {
 		case "authorization_pending":
 			// Not approved yet — keep polling at the interval.
+			unknownPolls = 0
 		case "slow_down":
+			unknownPolls = 0
 			interval += 5
 		case "expired_token":
 			return fmt.Errorf("the sign-in code expired before it was approved — try again")
 		case "access_denied":
 			return fmt.Errorf("sign-in was declined on GitHub")
 		default:
-			return fmt.Errorf("GitHub sign-in failed%s", oauthErrSuffix(tok.Error, tok.ErrorDesc))
+			// A transient GitHub failure while polling must
+			// not kill a sign-in the user may already have
+			// approved. Keep polling; only a long run of
+			// unknown answers is a real failure.
+			if oauthTransient(tok.Error, tok.ErrorDesc) {
+				unknownPolls++
+				if unknownPolls <= 12 {
+					continue
+				}
+			}
+			return fmt.Errorf("GitHub sign-in did not finish. "+
+				"Try signing in again%s", oauthErrSuffix(tok.Error, tok.ErrorDesc))
 		}
 	}
+}
+
+// oauthTransient reports whether a GitHub error answer is the
+// kind that goes away on its own: no error code at all, or the
+// generic processing failure GitHub returns under load.
+func oauthTransient(code, desc string) bool {
+	if code == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(desc), "failed to be processed")
 }
 
 func oauthErrSuffix(code, desc string) string {

@@ -100,3 +100,20 @@ func TestDeviceLoginDeniedAndExpired(t *testing.T) {
 		t.Fatalf("expired: got %v", err)
 	}
 }
+
+// GitHub sometimes answers a poll with a transient failure even
+// after the user approved. That must not kill the sign-in.
+func TestDeviceLoginTransientPollThenToken(t *testing.T) {
+	fakeGitHubOAuth(t, []string{
+		`{"error":"server_error","error_description":"The request failed to be processed."}`,
+		`{"error":"authorization_pending"}`,
+		`{"access_token":"gho_testtoken","token_type":"bearer","scope":"repo"}`,
+	})
+	var out bytes.Buffer
+	if err := runDeviceLogin(&out, "test-client"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(out.String(), "TOKEN gho_testtoken\n") {
+		t.Fatalf("missing TOKEN line in %q", out.String())
+	}
+}
