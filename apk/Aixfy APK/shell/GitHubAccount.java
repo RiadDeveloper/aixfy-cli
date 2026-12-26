@@ -35,6 +35,12 @@ public final class GitHubAccount {
 
     private GitHubAccount() {}
 
+    // Decrypted once per process. The Keystore can answer
+    // slowly or fail once right after an app update; without
+    // this cache one failed read flips the whole app to
+    // "not connected" even though nothing was lost.
+    private static volatile String cachedToken;
+
     public static boolean isConnected(Context ctx) {
         return user(ctx) != null && token(ctx) != null;
     }
@@ -75,7 +81,11 @@ public final class GitHubAccount {
                     .putString(KEY_EMAIL, email)
                     .putString(KEY_TOKEN, android.util.Base64.encodeToString(enc, android.util.Base64.NO_WRAP))
                     .putString(KEY_IV, android.util.Base64.encodeToString(cipher.getIV(), android.util.Base64.NO_WRAP))
-                    .apply();
+                    // commit, not apply: the connection must be
+                    // on disk before anything can kill the app,
+                    // an update install included.
+                    .commit();
+            cachedToken = token;
             return true;
         } catch (Exception e) {
             return false;
@@ -83,7 +93,8 @@ public final class GitHubAccount {
     }
 
     public static void disconnect(Context ctx) {
-        prefs(ctx).edit().clear().apply();
+        cachedToken = null;
+        prefs(ctx).edit().clear().commit();
         // Destroy the Keystore key too: any ciphertext copy left
         // anywhere becomes permanently unreadable, not just
         // forgotten. The key itself never leaves the Keystore
@@ -100,21 +111,44 @@ public final class GitHubAccount {
 
     /** Decrypted token, or null. Callers must never log or persist it. */
     public static String token(Context ctx) {
+        if (cachedToken != null) {
+            return cachedToken;
+        }
         SharedPreferences prefs = prefs(ctx);
         String enc = prefs.getString(KEY_TOKEN, null);
         String iv = prefs.getString(KEY_IV, null);
         if (enc == null || iv == null) {
             return null;
         }
-        try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(),
-                    new GCMParameterSpec(128, android.util.Base64.decode(iv, android.util.Base64.NO_WRAP)));
-            byte[] plain = cipher.doFinal(android.util.Base64.decode(enc, android.util.Base64.NO_WRAP));
-            return new String(plain, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return null;
+        // Reading never creates a key: a fresh key cannot open
+        // the saved ciphertext, and creating one here would
+        // hide whether the real key is still there. One retry
+        // covers a Keystore that is still waking up after an
+        // update or a reboot.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                SecretKey key = existingKey();
+                if (key == null) {
+                    return null;
+                }
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, key,
+                        new GCMParameterSpec(128, android.util.Base64.decode(iv, android.util.Base64.NO_WRAP)));
+                byte[] plain = cipher.doFinal(android.util.Base64.decode(enc, android.util.Base64.NO_WRAP));
+                cachedToken = new String(plain, StandardCharsets.UTF_8);
+                return cachedToken;
+            } catch (Exception e) {
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(150);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                }
+            }
         }
+        return null;
     }
 
     /** Environment for one CLI git run. Empty when not connected. */
@@ -140,11 +174,21 @@ public final class GitHubAccount {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    private static SecretKey secretKey() throws Exception {
+    /** The saved key, or null. Never creates one. */
+    private static SecretKey existingKey() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if (store.containsAlias(KEYSTORE_ALIAS)) {
-            return (SecretKey) store.getKey(KEYSTORE_ALIAS, null);
+        if (!store.containsAlias(KEYSTORE_ALIAS)) {
+            return null;
+        }
+        return (SecretKey) store.getKey(KEYSTORE_ALIAS, null);
+    }
+
+    /** The saved key, created on first connect. */
+    private static SecretKey secretKey() throws Exception {
+        SecretKey existing = existingKey();
+        if (existing != null) {
+            return existing;
         }
         KeyGenerator gen = KeyGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
@@ -152,6 +196,10 @@ public final class GitHubAccount {
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                // The connection must survive app updates and
+                // lock-screen changes; nothing here may
+                // invalidate the key behind the user's back.
+                .setInvalidatedByBiometricEnrollment(false)
                 .build());
         return gen.generateKey();
     }
