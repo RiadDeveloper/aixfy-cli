@@ -71,6 +71,24 @@ func normalizeBlockColorHex(val string) string {
 	return val
 }
 
+// gradientColors splits a gradient default ("#FF0000,#0000FF", or
+// two decimal ARGB values) into its start and end "#RRGGBB"
+// colours. A single colour fades to itself; an empty default is
+// black to white, so the docs image always shows a real gradient.
+func gradientColors(defaultValue string) (string, string) {
+	parts := strings.FieldsFunc(defaultValue, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t'
+	})
+	if len(parts) == 0 {
+		return "#000000", "#FFFFFF"
+	}
+	start := normalizeBlockColorHex(parts[0])
+	if len(parts) == 1 {
+		return start, start
+	}
+	return start, normalizeBlockColorHex(parts[len(parts)-1])
+}
+
 // looksLikeHexColor reports whether a default value is written as a
 // hex colour ("#RRGGBB" or "#AARRGGBB"). A text default that merely
 // starts with "#" (e.g. "#hashtag") is not a colour — the old
@@ -1230,7 +1248,12 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 	var svg string
 	switch platform {
 	case "appinventor":
-		if editorType == "color" {
+		if editorType == "gradient" {
+			start, end := gradientColors(defaultValue)
+			svg = fmt.Sprintf(`<svg fill="none" height="50" stroke="none" width="275" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs><rect fill="#f8f9f3" height="50" width="275" x="0" y="0"/> <text fill="#555555" font-family="Arial" font-size="14" x="5" y="18">%s</text><circle cx="%d" cy="8" fill="#ffffff" r="6" stroke="#bbbbb9" stroke-width="1"/><text fill="#808080" font-family="Arial" font-size="9" x="%f" y="12">?</text><rect x="5" y="26" width="120" height="18" rx="4" fill="url(#g)" stroke="#000000" stroke-width="1"/><text fill="#555555" font-family="Arial" font-size="12" x="132" y="39">%s → %s</text></svg>`,
+				html.EscapeString(start), html.EscapeString(end), escName, nameWidth, float64(nameWidth)-2.5,
+				html.EscapeString(start), html.EscapeString(end))
+		} else if editorType == "color" {
 			colorCode := "#" + html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg fill="none" height="50" stroke="none" width="275" xmlns="http://www.w3.org/2000/svg"><rect fill="#f8f9f3" height="50" width="275" x="0" y="0"/> <text fill="#555555" font-family="Arial" font-size="14" x="5" y="18">%s</text><circle cx="%d" cy="8" fill="#ffffff" r="6" stroke="#bbbbb9" stroke-width="1"/><text fill="#808080" font-family="Arial" font-size="9" x="%f" y="12">?</text><circle cx="15" cy="35" r="9" fill="%s" stroke="#000000" stroke-width="1" /><text fill="#555555" font-family="Arial" font-size="12" x="35" y="39">Default</text></svg>`,
 				escName, nameWidth, float64(nameWidth)-2.5, colorCode)
