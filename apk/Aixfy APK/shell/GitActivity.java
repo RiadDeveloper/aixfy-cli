@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
@@ -65,6 +66,13 @@ public class GitActivity extends Activity {
     private boolean commitsKnown;
     private String themeAtCreate;
     private TextView accountView;
+    // Account screen card (account mode only).
+    private TextView accountAvatar;
+    private TextView accountName;
+    private TextView accountStatus;
+    private TextView accountHelp;
+    private Button accountPrimary;
+    private Button accountDisconnect;
     private TextView branchView;
     private TextView remoteView;
     private LinearLayout publishBox;
@@ -130,6 +138,10 @@ public class GitActivity extends Activity {
                 ? getString(R.string.git_account_title)
                 : getString(R.string.git_title, projectDir.getName()), 20, true);
         root.addView(title);
+
+        if (accountMode) {
+            root.addView(buildAccountCard());
+        }
 
         accountView = text("", 14, false);
         accountView.setTextColor(getColor(R.color.aixfy_primary));
@@ -238,15 +250,29 @@ public class GitActivity extends Activity {
         root.addView(scroll);
         setContentView(root);
         if (accountMode) {
-            // No repository actions on the projects root.
+            // No repository actions on the projects root. The
+            // account card carries the actions; the output area
+            // below it is a message card, not a bare error line.
             publishBox.setVisibility(View.GONE);
             commitInput.setVisibility(View.GONE);
             commitRow.setVisibility(View.GONE);
+            actionsRow.setVisibility(View.GONE);
+            accountView.setVisibility(View.GONE);
             branchView.setVisibility(View.GONE);
             remoteView.setVisibility(View.GONE);
             stagedTitle.setVisibility(View.GONE);
             changesTitle.setVisibility(View.GONE);
             logTitle.setVisibility(View.GONE);
+            outputView.setTypeface(null);
+            outputView.setTextSize(13);
+            outputView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+            outputView.setBackgroundResource(R.drawable.bg_card);
+            outputView.setPadding(dp(14), dp(12), dp(14), dp(12));
+            LinearLayout.LayoutParams outParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            outParams.topMargin = dp(14);
+            outputView.setLayoutParams(outParams);
             outputView.setText(R.string.git_account_help);
         }
         refresh();
@@ -279,6 +305,135 @@ public class GitActivity extends Activity {
         } else {
             accountView.setText(R.string.git_connect);
         }
+        if (accountMode && accountName != null) {
+            updateAccountCard();
+        }
+    }
+
+    /** The account card at the top of the GitHub account screen. */
+    private View buildAccountCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.bg_card);
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardParams.topMargin = dp(14);
+        card.setLayoutParams(cardParams);
+
+        LinearLayout head = row();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        accountAvatar = text("G", 22, true);
+        accountAvatar.setGravity(Gravity.CENTER);
+        accountAvatar.setTextColor(getColor(R.color.aixfy_on_primary));
+        GradientDrawable avatarBg = new GradientDrawable();
+        avatarBg.setShape(GradientDrawable.OVAL);
+        avatarBg.setColor(getColor(R.color.aixfy_primary));
+        accountAvatar.setBackground(avatarBg);
+        accountAvatar.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(56)));
+        head.addView(accountAvatar);
+
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        names.setPadding(dp(14), 0, 0, 0);
+        names.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        accountName = text("", 18, true);
+        names.addView(accountName);
+        accountStatus = text("", 12, true);
+        accountStatus.setPadding(dp(8), dp(3), dp(8), dp(3));
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusParams.topMargin = dp(5);
+        accountStatus.setLayoutParams(statusParams);
+        names.addView(accountStatus);
+        head.addView(names);
+        card.addView(head);
+
+        accountHelp = text("", 14, false);
+        accountHelp.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        accountHelp.setPadding(0, dp(14), 0, 0);
+        accountHelp.setLineSpacing(0, 1.15f);
+        card.addView(accountHelp);
+
+        accountPrimary = new Button(this);
+        accountPrimary.setAllCaps(false);
+        accountPrimary.setTextSize(15);
+        accountPrimary.setBackgroundResource(R.drawable.bg_button_primary);
+        accountPrimary.setTextColor(getColor(R.color.aixfy_on_primary));
+        LinearLayout.LayoutParams primaryParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+        primaryParams.topMargin = dp(16);
+        accountPrimary.setLayoutParams(primaryParams);
+        buttons.add(accountPrimary);
+        card.addView(accountPrimary);
+
+        Button cloneUrl = new Button(this);
+        cloneUrl.setText(R.string.git_clone_url);
+        cloneUrl.setAllCaps(false);
+        cloneUrl.setTextSize(15);
+        cloneUrl.setBackgroundResource(R.drawable.bg_button_tonal);
+        cloneUrl.setTextColor(getColor(R.color.aixfy_on_surface));
+        LinearLayout.LayoutParams cloneParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+        cloneParams.topMargin = dp(10);
+        cloneUrl.setLayoutParams(cloneParams);
+        cloneUrl.setOnClickListener(v -> askCloneUrl());
+        buttons.add(cloneUrl);
+        card.addView(cloneUrl);
+
+        accountDisconnect = new Button(this);
+        accountDisconnect.setText(R.string.git_disconnect);
+        accountDisconnect.setAllCaps(false);
+        accountDisconnect.setBackgroundColor(0);
+        accountDisconnect.setTextColor(getColor(R.color.aixfy_error));
+        accountDisconnect.setOnClickListener(v -> {
+            GitHubAccount.disconnect(this);
+            updateAccountLine();
+            Toast.makeText(this, R.string.git_disconnected,
+                    Toast.LENGTH_SHORT).show();
+        });
+        buttons.add(accountDisconnect);
+        card.addView(accountDisconnect);
+        return card;
+    }
+
+    private void updateAccountCard() {
+        boolean connected = GitHubAccount.isConnected(this);
+        boolean reconnect = !connected && GitHubAccount.needsReconnect(this);
+        String name = connected ? GitHubAccount.displayName(this) : "";
+        accountName.setText(connected ? name
+                : getString(R.string.git_account_title));
+        accountAvatar.setText(connected && !name.isEmpty()
+                ? name.substring(0, 1).toUpperCase(java.util.Locale.ROOT)
+                : "G");
+        accountStatus.setText(connected ? R.string.git_status_connected
+                : reconnect ? R.string.git_status_reconnect
+                : R.string.git_status_not_connected);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setShape(GradientDrawable.RECTANGLE);
+        pill.setCornerRadius(dp(20));
+        pill.setColor(getColor(connected
+                ? R.color.aixfy_success_container
+                : R.color.aixfy_error_container));
+        accountStatus.setBackground(pill);
+        accountStatus.setTextColor(getColor(connected
+                ? R.color.aixfy_success : R.color.aixfy_error));
+        accountHelp.setText(connected
+                ? R.string.git_account_connected_help
+                : R.string.git_account_not_connected_help);
+        accountPrimary.setText(connected
+                ? R.string.git_my_repos : R.string.git_connect);
+        accountPrimary.setOnClickListener(v -> {
+            if (GitHubAccount.isConnected(this)) {
+                showMyRepos();
+            } else {
+                askConnect();
+            }
+        });
+        accountDisconnect.setVisibility(connected ? View.VISIBLE : View.GONE);
     }
 
     private void accountTapped() {

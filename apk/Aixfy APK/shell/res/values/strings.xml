@@ -375,6 +375,11 @@ Binary file — viewable here, not editable as text.</string>
     <string name="git_repo_name_invalid">Use 1-100 letters, digits, dot, dash or underscore (no spaces, no .git at the end).</string>
     <string name="git_url_credentials">That URL contains a password or token. Remove it — connect your GitHub account in the app instead, the token is never saved in a URL.</string>
     <string name="git_account_title">GitHub account</string>
+    <string name="git_status_connected">Connected</string>
+    <string name="git_status_not_connected">Not connected</string>
+    <string name="git_status_reconnect">Sign in again</string>
+    <string name="git_account_not_connected_help">Connect your account to clone your repositories and push your projects. Sign-in uses a short code, no token to copy.</string>
+    <string name="git_account_connected_help">Your repositories are one tap away. Clone one into the projects folder, or clone from a URL.</string>
     <string name="git_account_help">Connect your GitHub account, clone your repositories into the projects folder, or clone from a URL. Open a project for commit, push and publish.</string>
     <string name="home_search_empty">No project matches \u201c%1$s\u201d.</string>
     <string name="create_failed_title">Could not create the project</string>
