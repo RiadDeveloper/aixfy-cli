@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,19 +98,18 @@ func TestCloneRetryWorthwhile(t *testing.T) {
 	}
 }
 
-
 // Phone report 2026-12-25: clone failed behind a bare toast.
 // The URL shapes people paste must all reach go-git as https,
 // and only auth/not-found failures skip the temp-dir retry.
 func TestNormalizeCloneURL(t *testing.T) {
 	cases := map[string]string{
-		"https://github.com/RiadDeveloper/PyRunner":      "https://github.com/RiadDeveloper/PyRunner",
-		"https://github.com/RiadDeveloper/PyRunner.git":  "https://github.com/RiadDeveloper/PyRunner.git",
-		"github.com/RiadDeveloper/PyRunner":              "https://github.com/RiadDeveloper/PyRunner",
-		"RiadDeveloper/PyRunner":                         "https://github.com/RiadDeveloper/PyRunner",
-		"git@github.com:RiadDeveloper/PyRunner.git":      "https://github.com/RiadDeveloper/PyRunner.git",
-		"  RiadDeveloper/PyRunner  ":                     "https://github.com/RiadDeveloper/PyRunner",
-		"/storage/emulated/0/Download/repo":              "/storage/emulated/0/Download/repo",
+		"https://github.com/RiadDeveloper/PyRunner":     "https://github.com/RiadDeveloper/PyRunner",
+		"https://github.com/RiadDeveloper/PyRunner.git": "https://github.com/RiadDeveloper/PyRunner.git",
+		"github.com/RiadDeveloper/PyRunner":             "https://github.com/RiadDeveloper/PyRunner",
+		"RiadDeveloper/PyRunner":                        "https://github.com/RiadDeveloper/PyRunner",
+		"git@github.com:RiadDeveloper/PyRunner.git":     "https://github.com/RiadDeveloper/PyRunner.git",
+		"  RiadDeveloper/PyRunner  ":                    "https://github.com/RiadDeveloper/PyRunner",
+		"/storage/emulated/0/Download/repo":             "/storage/emulated/0/Download/repo",
 	}
 	for in, want := range cases {
 		if got := normalizeCloneURL(in); got != want {
@@ -127,3 +127,18 @@ func TestNormalizeCloneURL(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// A plain project folder must say so in plain words, with the
+// way in, never a raw path error (phone report 2026-12-26).
+func TestGitOpenNotRepoFriendly(t *testing.T) {
+	_, err := gitOpen(t.TempDir())
+	if err == nil {
+		t.Fatal("expected an error outside a repository")
+	}
+	if !strings.Contains(err.Error(), "not a git repository yet") {
+		t.Fatalf("unfriendly error: %v", err)
+	}
+	if strings.Contains(err.Error(), "/") {
+		t.Fatalf("error leaks a raw path: %v", err)
+	}
+}

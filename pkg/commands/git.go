@@ -15,6 +15,7 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,7 +51,10 @@ func gitOpen(dir string) (*git.Repository, error) {
 	}
 	repo, err := git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{DetectDotGit: true})
 	if err != nil {
-		return nil, fmt.Errorf("not a git repository: %s", dir)
+		if errors.Is(err, git.ErrRepositoryNotExists) {
+			return nil, fmt.Errorf("this project is not a git repository yet")
+		}
+		return nil, fmt.Errorf("could not open the git repository here: %v", err)
 	}
 	return repo, nil
 }
@@ -58,6 +62,10 @@ func gitOpen(dir string) (*git.Repository, error) {
 func gitFail(err error) {
 	msg := err.Error()
 	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "not a git repository") {
+		fmt.Fprintln(os.Stderr, "Error: this project is not a git repository yet, so there are no branches, commits or changes to show. Run `aixfy git init` to start git here, or publish it to GitHub from the app's Git page.")
+		os.Exit(1)
+	}
 	if strings.Contains(msg, "authentication required") ||
 		strings.Contains(msg, "authorization required") ||
 		strings.Contains(msg, "401") || strings.Contains(msg, "403") {

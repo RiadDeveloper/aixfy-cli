@@ -184,6 +184,10 @@
     <string name="git_loading">Loading…</string>
     <string name="git_no_git">Git is not installed yet — finish first-run setup and reopen the app.</string>
     <string name="git_not_repo">This project is not a git repository yet. Init starts one here, or Clone brings in a remote one.</string>
+    <string name="git_not_repo_title">Not a git repository yet</string>
+    <string name="git_not_repo_short">Not a git repository yet</string>
+    <string name="git_not_repo_help">This project is not a git repository yet, so there are no branches, commits or changes to show. Publish it to GitHub, or start git here on this phone.</string>
+    <string name="git_init_here">Initialize git here</string>
     <string name="git_clean">Working tree clean — nothing to commit.</string>
     <string name="git_no_commits">No commits yet.</string>
     <string name="git_branch">On branch %1$s</string>

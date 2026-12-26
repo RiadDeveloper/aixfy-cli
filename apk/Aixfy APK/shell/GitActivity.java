@@ -174,6 +174,10 @@ public class GitActivity extends Activity {
     private TextView branchNameView;
     private TextView remoteView;
     private LinearLayout publishCard;
+    private TextView publishTitleView;
+    private TextView publishHelpView;
+    private Button initButton;
+    private LinearLayout repoSection;
     private TextView changedCountView;
     private LinearLayout stageActionsRow;
     private LinearLayout changedBox;
@@ -310,6 +314,12 @@ public class GitActivity extends Activity {
             publishCard = buildPublishCard();
             body.addView(publishCard);
 
+            // Branches, changes and commit only exist inside a
+            // repository. A project without git gets the card
+            // above instead of empty sections and raw errors.
+            repoSection = column();
+            body.addView(repoSection);
+
             LinearLayout changedHead = row();
             changedHead.setGravity(Gravity.CENTER_VERTICAL);
             changedHead.setPadding(0, dp(22), 0, dp(10));
@@ -319,19 +329,19 @@ public class GitActivity extends Activity {
             changedCountView = text("", 13, false);
             changedCountView.setTextColor(Palette.muted);
             changedHead.addView(changedCountView);
-            body.addView(changedHead);
+            repoSection.addView(changedHead);
 
             stageActionsRow = row();
             stageActionsRow.setGravity(Gravity.END);
-            body.addView(stageActionsRow);
+            repoSection.addView(stageActionsRow);
 
             changedBox = column();
-            body.addView(changedBox);
+            repoSection.addView(changedBox);
 
             TextView commitLabel = text("Commit Message", 14, false);
             commitLabel.setTextColor(Palette.muted);
             commitLabel.setPadding(0, dp(20), 0, dp(8));
-            body.addView(commitLabel);
+            repoSection.addView(commitLabel);
 
             commitInput = field("Commit message — what changed?", true);
             commitInput.setMinHeight(dp(68));
@@ -344,7 +354,7 @@ public class GitActivity extends Activity {
                     commitDraft = s.toString();
                 }
             });
-            body.addView(commitInput);
+            repoSection.addView(commitInput);
 
             LinearLayout commitRow = row();
             LinearLayout.LayoutParams commitRowParams = matchWrap();
@@ -360,7 +370,7 @@ public class GitActivity extends Activity {
             pushParams.leftMargin = dp(12);
             push.setLayoutParams(pushParams);
             commitRow.addView(push);
-            body.addView(commitRow);
+            repoSection.addView(commitRow);
         }
 
         outputView = text("", 12, false);
@@ -482,10 +492,13 @@ public class GitActivity extends Activity {
         LinearLayout.LayoutParams params = matchWrap();
         params.topMargin = dp(14);
         card.setLayoutParams(params);
-        TextView help = text(getString(R.string.git_publish_help), 14, false);
-        help.setTextColor(Palette.muted);
-        help.setLineSpacing(0, 1.15f);
-        card.addView(help);
+        publishTitleView = text(getString(R.string.git_not_repo_title), 17, true);
+        publishTitleView.setPadding(0, 0, 0, dp(6));
+        card.addView(publishTitleView);
+        publishHelpView = text(getString(R.string.git_publish_help), 14, false);
+        publishHelpView.setTextColor(Palette.muted);
+        publishHelpView.setLineSpacing(0, 1.15f);
+        card.addView(publishHelpView);
         Button publish = tealButton(getString(R.string.git_publish),
                 IconView.UPLOAD, v -> openPublishScreen());
         LinearLayout.LayoutParams publishParams =
@@ -494,20 +507,29 @@ public class GitActivity extends Activity {
         publishParams.topMargin = dp(12);
         publish.setLayoutParams(publishParams);
         card.addView(publish);
+        initButton = darkButton(getString(R.string.git_init_here),
+                v -> runGit(new String[]{"git", "init"}, true));
+        LinearLayout.LayoutParams initParams =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        initParams.topMargin = dp(10);
+        initButton.setLayoutParams(initParams);
+        card.addView(initButton);
         card.setVisibility(View.GONE);
         return card;
     }
 
     private void showOverflowMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        if (!accountMode) {
+        if (!accountMode && isRepo) {
             menu.getMenu().add(0, 1, 0, R.string.git_pull);
             menu.getMenu().add(0, 2, 0, R.string.git_sync);
             menu.getMenu().add(0, 3, 0, R.string.git_branch_new);
             menu.getMenu().add(0, 4, 0, R.string.git_log_title);
-            if (!isRepo) {
-                menu.getMenu().add(0, 5, 0, R.string.git_init);
-            }
+        }
+        if (!accountMode && !isRepo) {
+            menu.getMenu().add(0, 9, 0, R.string.git_publish);
+            menu.getMenu().add(0, 5, 0, R.string.git_init_here);
         }
         menu.getMenu().add(0, 6, 0, R.string.git_my_repos);
         menu.getMenu().add(0, 7, 0, R.string.git_clone_url);
@@ -530,6 +552,9 @@ public class GitActivity extends Activity {
                     return true;
                 case 5:
                     runGit(new String[]{"git", "init"}, true);
+                    return true;
+                case 9:
+                    openPublishScreen();
                     return true;
                 case 6:
                     if (GitHubAccount.isConnected(this)) {
@@ -556,6 +581,10 @@ public class GitActivity extends Activity {
     }
 
     private void showLog() {
+        if (!accountMode && !GitBridge.isRepo(projectDir)) {
+            showNotRepoDialog();
+            return;
+        }
         Dialogs.showGitLog(this, getString(R.string.git_log_title),
                 logLines, getString(R.string.git_no_commits));
     }
@@ -1049,6 +1078,24 @@ public class GitActivity extends Activity {
             }
             changedFiles.clear();
             if (code != 0) {
+                for (String line : lines) {
+                    if (line.contains("not a git repository")) {
+                        // The .git folder went away under us.
+                        // Show the not-a-repository card, never
+                        // the raw CLI error.
+                        isRepo = false;
+                        statusLoaded = false;
+                        statusFailed = false;
+                        branchName = "";
+                        remoteUrl = "";
+                        setOutput("");
+                        renderStatus();
+                        if (after != null) {
+                            after.run();
+                        }
+                        return;
+                    }
+                }
                 // A failed status is an error state with Retry,
                 // never "Working tree clean".
                 statusLoaded = false;
@@ -1105,12 +1152,34 @@ public class GitActivity extends Activity {
         }
         branchNameView.setText(isRepo
                 ? (branchName.isEmpty() ? "…" : branchName)
-                : getString(R.string.git_not_repo));
+                : getString(R.string.git_not_repo_short));
         remoteView.setText(remoteUrl);
         remoteView.setVisibility(remoteUrl.isEmpty()
                 ? View.GONE : View.VISIBLE);
-        publishCard.setVisibility(remoteUrl.isEmpty()
-                ? View.VISIBLE : View.GONE);
+        boolean showCard = !isRepo || remoteUrl.isEmpty();
+        if (publishCard.getVisibility() != (showCard
+                ? View.VISIBLE : View.GONE)) {
+            publishCard.setVisibility(showCard
+                    ? View.VISIBLE : View.GONE);
+            if (showCard) {
+                Anim.in(publishCard);
+            }
+        }
+        publishTitleView.setVisibility(isRepo
+                ? View.GONE : View.VISIBLE);
+        publishHelpView.setText(isRepo
+                ? getString(R.string.git_publish_help)
+                : getString(R.string.git_not_repo_help));
+        initButton.setVisibility(isRepo ? View.GONE : View.VISIBLE);
+        if (repoSection != null
+                && repoSection.getVisibility() != (isRepo
+                        ? View.VISIBLE : View.GONE)) {
+            repoSection.setVisibility(isRepo
+                    ? View.VISIBLE : View.GONE);
+            if (isRepo) {
+                Anim.in(repoSection);
+            }
+        }
 
         int total = changedFiles.size();
         changedCountView.setText(total == 1 ? "1 file" : total + " files");
@@ -1134,8 +1203,7 @@ public class GitActivity extends Activity {
             changedBox.addView(error);
             changedBox.addView(smallAction(R.string.git_retry, v -> refresh()));
         } else if (total == 0) {
-            TextView clean = text(getString(isRepo
-                    ? R.string.git_clean : R.string.git_not_repo), 14, false);
+            TextView clean = text(getString(R.string.git_clean), 14, false);
             clean.setTextColor(Palette.muted);
             clean.setLineSpacing(0, 1.15f);
             changedBox.addView(clean);
@@ -1578,6 +1646,10 @@ public class GitActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void showDiff(ChangedFile file) {
+        if (!GitBridge.isRepo(projectDir)) {
+            showNotRepoDialog();
+            return;
+        }
         runGitCapture(new String[]{"git", "diff", file.path}, lines -> {
             screen = Screen.DIFF;
             buttons.clear();
@@ -1797,6 +1869,10 @@ public class GitActivity extends Activity {
 
     private void openCommitScreen() {
         if (accountMode) {
+            return;
+        }
+        if (!GitBridge.isRepo(projectDir)) {
+            showNotRepoDialog();
             return;
         }
         if (statusLoaded && stagedCount == 0 && changesCount == 0) {
@@ -2252,7 +2328,11 @@ public class GitActivity extends Activity {
     }
 
     private void showBranches() {
-        if (accountMode || busy || !GitBridge.isRepo(projectDir)) {
+        if (accountMode || busy) {
+            return;
+        }
+        if (!GitBridge.isRepo(projectDir)) {
+            showNotRepoDialog();
             return;
         }
         runGitCapture(new String[]{"git", "branch"}, lines -> {
@@ -2567,6 +2647,10 @@ public class GitActivity extends Activity {
     }
 
     private void askNewBranch() {
+        if (!GitBridge.isRepo(projectDir)) {
+            showNotRepoDialog();
+            return;
+        }
         Dialogs.showTextInput(this, R.string.git_branch_new, R.string.git_branch_hint,
                 null,
                 text -> GitBridge.isValidBranchName(text)
@@ -2932,6 +3016,35 @@ public class GitActivity extends Activity {
         void onResult(List<String> lines, int code);
     }
 
+    /** Commands that only make sense inside a repository. */
+    private static boolean needsRepo(String[] args) {
+        if (args.length < 2) {
+            return false;
+        }
+        switch (args[1]) {
+            case "status": case "log": case "branch":
+            case "checkout": case "branch-create": case "add":
+            case "unstage": case "discard": case "diff":
+            case "commit": case "push": case "pull":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Not a repository: explain, and offer the two ways in. */
+    private void showNotRepoDialog() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        Dialogs.showChoice(this, getString(R.string.git_not_repo_title),
+                getString(R.string.git_not_repo_help),
+                getString(R.string.git_init_here),
+                getString(R.string.git_publish),
+                () -> runGit(new String[]{"git", "init"}, true),
+                this::openPublishScreen);
+    }
+
     private void runGitCapture(String[] args, LinesCallback callback) {
         runGitCapture(args, (lines, code) -> callback.onLines(lines));
     }
@@ -2971,6 +3084,18 @@ public class GitActivity extends Activity {
             Toasts.show(this, R.string.git_running, Toast.LENGTH_SHORT);
             return;
         }
+        if (!accountMode && needsRepo(args)
+                && !GitBridge.isRepo(projectDir)) {
+            // Push, pull, commit, stage and friends have nothing
+            // to act on outside a repository. Offer Publish or
+            // Initialize instead of running into the raw error.
+            isRepo = false;
+            if (screen == Screen.MAIN) {
+                renderStatus();
+            }
+            showNotRepoDialog();
+            return;
+        }
         setBusy(true);
         setOutput(getString(R.string.git_loading));
         CliBridge.runCli(this, args, projectDir, GitHubAccount.env(this),
@@ -2993,7 +3118,12 @@ public class GitActivity extends Activity {
                                 return;
                             }
                             setBusy(false);
-                            if (code != 0) {
+                            if (code != 0 && out.toString()
+                                    .contains("not a git repository")) {
+                                isRepo = false;
+                                setOutput("");
+                                showNotRepoDialog();
+                            } else if (code != 0) {
                                 GitBridge.showGitError(GitActivity.this,
                                         out.toString());
                             } else if (onSuccess != null) {
