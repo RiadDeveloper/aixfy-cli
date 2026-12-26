@@ -49,6 +49,14 @@
     <string name="project_deleting">Deleting %1$s…</string>
     <string name="project_deleted">Deleted %1$s</string>
     <string name="project_delete_failed">Could not delete %1$s completely.</string>
+    <string name="delete_counting">Counting files… %1$d found</string>
+    <string name="delete_progress">%1$d of %2$d items deleted</string>
+    <string name="delete_stopping">Stopping…</string>
+    <string name="project_delete_cancelled">Delete stopped. What is left of %1$s is back in the list.</string>
+    <string name="editor_deleting">Deleting %1$s…</string>
+    <string name="editor_deleted">Deleted %1$s</string>
+    <string name="editor_delete_cancelled">Delete stopped. What is left is back in the tree.</string>
+    <string name="editor_delete_failed">Could not delete %1$s completely.</string>
     <string name="home_migrate">Migrate a project</string>
     <string name="migrate_running">Migrating project…</string>
     <string name="migrate_done">Project migrated</string>

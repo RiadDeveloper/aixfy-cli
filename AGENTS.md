@@ -1,5 +1,31 @@
 # aixfy-cli-go — working notes
 
+## Delete, branch switch, change marks (2026-12-26)
+
+- Big-project delete froze the app and Android killed it: the
+  editor deleted on the UI thread, and Home's recursive delete
+  resolved the canonical path of every file on shared storage.
+  Now `FileIo.deleteTreeFast`: iterative walk (only folders pay
+  the symlink check), parallel file delete, folders deepest
+  first, live done/total progress, cancel between items. Home
+  and editor first rename the target to a hidden
+  `.aixfy-deleting-…` sibling (instant, leaves the list/tree,
+  cancel renames the rest back); Home finishes leftovers from
+  a killed delete quietly on scan.
+- Branch switch died with "function not implemented" on shared
+  storage (go-git chmod/symlink refused by FUSE, HEAD already
+  moved). `switchBranch` (pkg/commands/git_checkout.go)
+  pre-checks dirty conflicts, tries go-git, and on a storage
+  refusal or go-git's blanket unstaged-changes refusal finishes
+  by hand: plain writes/deletes, rebuilt index (staged work
+  that rides along survives), HEAD symbolic. Remote-only
+  branches are created locally.
+- Change visibility: explorer files carry M/A/D/U in colour,
+  folders show a changed count, branch line shows the total;
+  Home cards show uncommitted count or "All changes
+  committed"; Source Control rows show file name over folder.
+  Untracked is U (info), not A.
+
 ## Phone fixes: repacked jars, downloads, typing (2026-12-26)
 
 - Repacked bundled jars (solid XZ payload) have different bytes

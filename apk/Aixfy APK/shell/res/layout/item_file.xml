@@ -66,6 +66,16 @@
         android:visibility="gone" />
 
     <TextView
+        android:id="@+id/txt_file_git"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:textSize="12sp"
+        android:typeface="monospace"
+        android:fontFamily="sans-serif-medium"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/txt_file_badge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

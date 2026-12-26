@@ -46,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Launcher activity: setup (storage permission, notification
@@ -603,6 +604,7 @@ public class MainActivity extends Activity {
         final SharedPreferences prefs =
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         new Thread(() -> {
+            cleanLeftoverDeletes(root);
             List<ProjectInfo> found = new ArrayList<>();
             File[] children = root.listFiles();
             if (children != null) {
@@ -645,8 +647,59 @@ public class MainActivity extends Activity {
                 projects.addAll(found);
                 applyFilter(searchInput == null ? ""
                         : searchInput.getText().toString());
+                countProjectChanges(found, generation);
             });
         }, "aixfy-home-scan").start();
+    }
+
+    /**
+     * Counts uncommitted changes per project card, one project
+     * at a time in the background, so Home shows at a glance
+     * which projects have work not committed yet. Only repos
+     * are asked; the card updates as each answer lands.
+     */
+    private void countProjectChanges(List<ProjectInfo> found, int generation) {
+        List<ProjectInfo> repos = new ArrayList<>();
+        for (ProjectInfo info : found) {
+            if (info.branch != null) {
+                repos.add(info);
+            }
+        }
+        countNextProject(repos, 0, generation);
+    }
+
+    private void countNextProject(List<ProjectInfo> repos, int index,
+                                  int generation) {
+        if (index >= repos.size() || generation != loadGeneration
+                || isFinishing() || isDestroyed()) {
+            return;
+        }
+        ProjectInfo info = repos.get(index);
+        final int[] count = {0};
+        CliBridge.runCli(this, new String[]{"git", "status"}, info.dir,
+                new CliBridge.CliListener() {
+                    @Override public void onOutput(String line) {
+                        if (line.startsWith("FILE ")) {
+                            count[0]++;
+                        }
+                    }
+
+                    @Override public void onExit(int code) {
+                        runOnUiThread(() -> {
+                            if (generation != loadGeneration
+                                    || isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            if (code == 0) {
+                                info.gitChanges = count[0];
+                                if (adapter != null) {
+                                    adapter.notifyDataSetChanged();
+                                }
+                            }
+                            countNextProject(repos, index + 1, generation);
+                        });
+                    }
+                });
     }
 
     /** Current git branch from .git/HEAD, or null (not a repo). */
@@ -1333,6 +1386,18 @@ public class MainActivity extends Activity {
                 () -> deleteProject(info));
     }
 
+    /** Hidden sibling a project is renamed to while it deletes. */
+    static final String DELETING_PREFIX = ".aixfy-deleting-";
+
+    /**
+     * Delete runs in the background and never freezes the app.
+     * The folder is first renamed to a hidden name in the same
+     * folder — one instant step — so it leaves the list at once
+     * and nothing can open it half-deleted. Then the tree is
+     * counted and deleted in parallel with a live progress card
+     * (items done of total, percent). Cancel stops between
+     * items and renames what is left back to the project name.
+     */
     private void deleteProject(ProjectInfo info) {
         String name = info.dir.getName();
         // Safety: only ever delete a direct child of the projects
@@ -1344,26 +1409,66 @@ public class MainActivity extends Activity {
             loadProjects();
             return;
         }
+        AtomicBoolean cancelled = new AtomicBoolean();
+        Dialogs.Progress[] holder = new Dialogs.Progress[1];
         Dialogs.Progress progress = Dialogs.showProgress(this,
-                getString(R.string.project_deleting, name), null);
+                getString(R.string.project_deleting, name), () -> {
+                    cancelled.set(true);
+                    if (holder[0] != null) {
+                        holder[0].setCancelling(
+                                getString(R.string.delete_stopping));
+                    }
+                });
+        holder[0] = progress;
+        progress.update(getString(R.string.delete_counting, 0));
         new Thread(() -> {
-            boolean deleted;
-            try {
-                deleted = deleteRecursively(info.dir, info.dir.getCanonicalPath());
-            } catch (IOException e) {
-                deleted = false;
+            File parent = info.dir.getParentFile();
+            File trash = new File(parent, DELETING_PREFIX + name
+                    + "-" + System.currentTimeMillis());
+            File target = info.dir;
+            boolean renamed = parent != null && info.dir.renameTo(trash);
+            if (renamed) {
+                target = trash;
+                runOnUiThread(this::loadProjects);
             }
-            final boolean success = deleted && !info.dir.exists();
+            final File deleting = target;
+            long[] lastShown = {0};
+            FileIo.DeleteResult result = FileIo.deleteTreeFast(deleting,
+                    cancelled, new FileIo.DeleteProgress() {
+                        @Override public void onCounting(int found) {
+                            showDeleteProgress(progress, lastShown,
+                                    -1, found);
+                        }
+
+                        @Override public void onDeleting(int done, int total) {
+                            showDeleteProgress(progress, lastShown,
+                                    done, total);
+                        }
+                    });
+            if (result.cancelled && renamed && deleting.exists()
+                    && !info.dir.exists()) {
+                deleting.renameTo(info.dir);
+            }
+            final boolean success = result.complete() && !deleting.exists();
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
                 progress.dismiss();
-                if (success) {
+                if (result.cancelled) {
+                    Toasts.show(this, getString(
+                            R.string.project_delete_cancelled, name),
+                            Toast.LENGTH_LONG);
+                } else if (success) {
                     moveBuildStatus(info.dir, null);
                     Toasts.show(this, getString(R.string.project_deleted, name),
                             Toast.LENGTH_SHORT);
                 } else {
+                    // Put a half-deleted project back in the list
+                    // under its own name instead of hiding it.
+                    if (renamed && deleting.exists() && !info.dir.exists()) {
+                        deleting.renameTo(info.dir);
+                    }
                     Toasts.show(this,
                             getString(R.string.project_delete_failed, name),
                             Toast.LENGTH_LONG);
@@ -1371,6 +1476,29 @@ public class MainActivity extends Activity {
                 loadProjects();
             });
         }, "aixfy-delete-project").start();
+    }
+
+    /** Progress card updates, throttled so the UI never floods. */
+    private void showDeleteProgress(Dialogs.Progress progress,
+                                    long[] lastShown, int done, int total) {
+        long now = System.currentTimeMillis();
+        if (now - lastShown[0] < 120 && done != total) {
+            return;
+        }
+        lastShown[0] = now;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (done < 0) {
+                progress.update(getString(R.string.delete_counting, total));
+            } else {
+                int percent = total == 0 ? 100
+                        : (int) (done * 100L / total);
+                progress.update(percent,
+                        getString(R.string.delete_progress, done, total));
+            }
+        });
     }
 
     private boolean isDirectChildOfProjectsDir(File dir) {
@@ -1387,43 +1515,32 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Deletes a folder tree, children first. A symlink inside the
-     * project is deleted as a link, never followed into its target:
-     * anything whose real path leaves the project folder is removed
-     * with a plain delete() (which unlinks the link itself).
-     * Read-only files (git objects) are made writable so the delete
-     * can proceed. Returns false when anything could not be removed.
+     * A delete the app was killed in the middle of leaves a
+     * hidden ".aixfy-deleting-…" folder behind. It was already
+     * confirmed, so finish deleting it quietly in the background
+     * instead of letting it sit there taking space forever.
      */
-    private static boolean deleteRecursively(File file, String rootCanonicalPath) {
-        try {
-            String canonical = file.getCanonicalPath();
-            boolean insideRoot = canonical.equals(rootCanonicalPath)
-                    || canonical.startsWith(rootCanonicalPath + File.separator);
-            if (!insideRoot) {
-                file.setWritable(true);
-                return file.delete() || !file.exists();
-            }
-        } catch (IOException e) {
-            return false;
+    private static final java.util.Set<String> cleaningTrash =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    private void cleanLeftoverDeletes(File root) {
+        File[] children = root.listFiles();
+        if (children == null) {
+            return;
         }
-        boolean ok = true;
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children == null) {
-                ok = false;
-            } else {
-                for (File child : children) {
-                    if (!deleteRecursively(child, rootCanonicalPath)) {
-                        ok = false;
-                    }
+        for (File child : children) {
+            if (!child.getName().startsWith(DELETING_PREFIX)
+                    || !cleaningTrash.add(child.getAbsolutePath())) {
+                continue;
+            }
+            new Thread(() -> {
+                try {
+                    FileIo.deleteTreeFast(child, null, null);
+                } finally {
+                    cleaningTrash.remove(child.getAbsolutePath());
                 }
-            }
+            }, "aixfy-delete-cleanup").start();
         }
-        file.setWritable(true);
-        if (!file.delete() && file.exists()) {
-            ok = false;
-        }
-        return ok;
     }
 
     private void showOverflowMenu(View anchor) {
@@ -1703,6 +1820,8 @@ public class MainActivity extends Activity {
         final BuildStatus.Status buildStatus;
         /** Current git branch, or null when not a repo. */
         final String branch;
+        /** Changed files vs the last commit; -1 until counted. */
+        int gitChanges = -1;
 
         ProjectInfo(File dir, String language, long lastModified,
                     BuildStatus.Status buildStatus, String branch) {
@@ -1800,6 +1919,20 @@ public class MainActivity extends Activity {
             // Last build result, when the project built in-app
             // (recorded by the terminal — see BuildStatus). Green on
             // success, red on failure; hidden when never built.
+            TextView changesView = view.findViewById(R.id.txt_project_changes);
+            if (info.gitChanges > 0) {
+                changesView.setVisibility(View.VISIBLE);
+                changesView.setText("\u25cf " + info.gitChanges
+                        + (info.gitChanges == 1
+                        ? " uncommitted change" : " uncommitted changes"));
+                changesView.setTextColor(Palette.warning);
+            } else if (info.gitChanges == 0 && info.branch != null) {
+                changesView.setVisibility(View.VISIBLE);
+                changesView.setText("\u2713 All changes committed");
+                changesView.setTextColor(Palette.success);
+            } else {
+                changesView.setVisibility(View.GONE);
+            }
             TextView buildView = view.findViewById(R.id.txt_project_build);
             String buildLine = BuildStatus.format(info.buildStatus);
             if (buildLine == null) {

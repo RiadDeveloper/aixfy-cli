@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * VS Code-style project editor: collapsible file tree, multi-file tabs
@@ -118,6 +119,12 @@ public class EditorActivity extends Activity {
     private final List<FileEntry> displayEntries = new ArrayList<>();
     private FileAdapter adapter;
     private ListView fileList;
+    /** Git state per project-relative path: M/A/D/U/R. */
+    private final Map<String, Character> gitFileState = new HashMap<>();
+    /** How many changed files sit under each folder path. */
+    private final Map<String, Integer> gitFolderCount = new HashMap<>();
+    private boolean gitStatusRunning;
+    private boolean gitStatusAgain;
     private TextView branchView;
     private TextView explorerPath;
     private EditText explorerFilter;
@@ -484,6 +491,7 @@ public class EditorActivity extends Activity {
         if (branchView != null) {
             updateBranch();
         }
+        refreshGitStatus();
         applyEditorSettings();
         if (autosave != null) {
             autosave.refreshFromSettings();
@@ -596,8 +604,116 @@ public class EditorActivity extends Activity {
     /** Branch name under the project title, from .git/HEAD. */
     private void updateBranch() {
         String branch = readBranch();
+        if (branch != null && !gitFileState.isEmpty()) {
+            int n = gitFileState.size();
+            branch = branch + "  \u2022  " + n
+                    + (n == 1 ? " change" : " changes");
+        }
         branchView.setText(branch == null ? "" : branch);
         branchView.setVisibility(branch == null ? View.GONE : View.VISIBLE);
+    }
+
+    /**
+     * Reads `aixfy git status` and marks the explorer: changed
+     * files get their M/A/D/U letter in colour, every folder
+     * above a change shows how many changed files it holds,
+     * and the branch line carries the total. Runs in the
+     * background; a second request while one is in flight is
+     * remembered, not stacked.
+     */
+    private void refreshGitStatus() {
+        if (projectDir == null) {
+            return;
+        }
+        if (!new File(projectDir, ".git").exists()) {
+            if (!gitFileState.isEmpty()) {
+                gitFileState.clear();
+                gitFolderCount.clear();
+                if (adapter != null) {
+                    adapter.notifyDataSetChanged();
+                }
+                updateBranch();
+            }
+            return;
+        }
+        if (gitStatusRunning) {
+            gitStatusAgain = true;
+            return;
+        }
+        gitStatusRunning = true;
+        final List<String> lines = new ArrayList<>();
+        CliBridge.runCli(this, new String[]{"git", "status"}, projectDir,
+                new CliBridge.CliListener() {
+                    @Override public void onOutput(String line) {
+                        synchronized (lines) {
+                            lines.add(line);
+                        }
+                    }
+
+                    @Override public void onExit(int code) {
+                        runOnUiThread(() -> {
+                            gitStatusRunning = false;
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            if (code == 0) {
+                                Map<String, Character> states = new HashMap<>();
+                                Map<String, Integer> folders = new HashMap<>();
+                                synchronized (lines) {
+                                    for (String line : lines) {
+                                        if (!line.startsWith("FILE ")
+                                                || line.length() <= 8) {
+                                            continue;
+                                        }
+                                        char staged = line.charAt(5);
+                                        char work = line.charAt(6);
+                                        String path = line.substring(8);
+                                        char state = work != '.' ? work : staged;
+                                        if (state == '?') {
+                                            state = 'U';
+                                        }
+                                        if (state == '.') {
+                                            continue;
+                                        }
+                                        states.put(path, state);
+                                        String parent = path;
+                                        int slash;
+                                        while ((slash = parent.lastIndexOf('/')) > 0) {
+                                            parent = parent.substring(0, slash);
+                                            Integer count = folders.get(parent);
+                                            folders.put(parent,
+                                                    count == null ? 1 : count + 1);
+                                        }
+                                    }
+                                }
+                                gitFileState.clear();
+                                gitFileState.putAll(states);
+                                gitFolderCount.clear();
+                                gitFolderCount.putAll(folders);
+                                if (adapter != null) {
+                                    adapter.notifyDataSetChanged();
+                                }
+                                updateBranch();
+                            }
+                            if (gitStatusAgain) {
+                                gitStatusAgain = false;
+                                refreshGitStatus();
+                            }
+                        });
+                    }
+                });
+    }
+
+    /** Colour of a git state letter, both themes via Palette. */
+    static int gitStateColor(char state) {
+        switch (state) {
+            case 'M': return Palette.warning;
+            case 'A': return Palette.success;
+            case 'D': return Palette.error;
+            case 'U': return Palette.info;
+            case 'R': return Palette.primary;
+            default: return Palette.muted;
+        }
     }
 
     private String readBranch() {
@@ -1241,6 +1357,7 @@ public class EditorActivity extends Activity {
         }
         refreshTabs();
         refreshTree();
+        refreshGitStatus();
     }
 
     /**
@@ -3025,71 +3142,151 @@ public class EditorActivity extends Activity {
                 getString(R.string.editor_delete_body)
                         + "\n\n" + relativePath(target),
                 getString(R.string.editor_delete_confirm), true,
-                () -> {
-                    // Close every tab on the target, or on a file inside it
-                    // (deleting a folder must not leave a dangling tab).
-                    String targetPath = target.getAbsolutePath();
-                    List<OpenTab> doomed = new ArrayList<>();
-                    for (OpenTab t : tabs) {
-                        String p = t.file.getAbsolutePath();
-                        if (p.equals(targetPath)
-                                || p.startsWith(targetPath + File.separator)) {
-                            doomed.add(t);
-                        }
-                    }
-                    boolean wasActive = doomed.contains(activeTab);
-                    tabs.removeAll(doomed);
-                    if (wasActive) {
-                        activeTab = null;
-                    }
-                    deleteRecursively(target);
-                    if (wasActive) {
-                        if (!tabs.isEmpty()) {
-                            switchTab(tabs.get(tabs.size() - 1));
-                        } else {
-                            loading = true;
-                            codeEdit.setText("");
-                            loading = false;
-                            if (autosave != null) {
-                                autosave.markSaved();
-                            }
-                            history.clear();
-                            editorPane.setVisibility(View.GONE);
-                            editorEmpty.setVisibility(View.VISIBLE);
-                            saveButton.setVisibility(View.GONE);
-                            deleteButton.setVisibility(View.GONE);
-                        }
-                    }
-                    // Viewer file deleted: close the viewer too.
-                    if (breadcrumbFile != null
-                            && isAtOrUnder(breadcrumbFile, target)
-                            && (activeTab == null
-                            || !breadcrumbFile.equals(activeTab.file))) {
-                        breadcrumbFile = activeTab != null
-                                ? activeTab.file : null;
-                        viewerPane.setVisibility(View.GONE);
-                        editorPane.setVisibility(activeTab != null
-                                ? View.VISIBLE : View.GONE);
-                        editorEmpty.setVisibility(activeTab != null
-                                ? View.GONE : View.VISIBLE);
-                        updateBreadcrumb();
-                    }
-                    explorerSelection = activeTab != null
-                            ? activeTab.file : null;
-                    selectedDir = projectDir;
-                    deleteButton.setVisibility(activeTab != null
-                            ? View.VISIBLE : View.GONE);
-                    refreshTree();
-                    refreshTabs();
-                    persistTabs();
-                });
+                () -> deleteInBackground(target));
     }
 
-    private void deleteRecursively(File file) {
-        // Never follow symlinks: deleting a linked folder unlinks
-        // the link, it does not empty the folder it points at.
-        // Best effort — a failed delete just leaves the file in the tree.
-        FileIo.deleteTreeNoFollow(file);
+    /**
+     * Delete off the UI thread, however many files the folder
+     * holds. It used to run right here on the tap, so a big
+     * folder froze the app until Android killed it. Now the
+     * target is renamed to a hidden sibling at once, counted
+     * and deleted in parallel behind a progress card with
+     * items done of total; Cancel stops and renames what is
+     * left back. Tabs on the target close first.
+     */
+    private void deleteInBackground(final File target) {
+        String targetPath = target.getAbsolutePath();
+        List<OpenTab> doomed = new ArrayList<>();
+        for (OpenTab t : tabs) {
+            String path = t.file.getAbsolutePath();
+            if (path.equals(targetPath)
+                    || path.startsWith(targetPath + File.separator)) {
+                doomed.add(t);
+            }
+        }
+        boolean wasActive = doomed.contains(activeTab);
+        tabs.removeAll(doomed);
+        if (wasActive) {
+            activeTab = null;
+            if (!tabs.isEmpty()) {
+                switchTab(tabs.get(tabs.size() - 1));
+            } else {
+                loading = true;
+                codeEdit.setText("");
+                loading = false;
+                if (autosave != null) {
+                    autosave.markSaved();
+                }
+                history.clear();
+                editorPane.setVisibility(View.GONE);
+                editorEmpty.setVisibility(View.VISIBLE);
+                saveButton.setVisibility(View.GONE);
+                deleteButton.setVisibility(View.GONE);
+            }
+        }
+        if (breadcrumbFile != null
+                && isAtOrUnder(breadcrumbFile, target)
+                && (activeTab == null
+                || !breadcrumbFile.equals(activeTab.file))) {
+            breadcrumbFile = activeTab != null ? activeTab.file : null;
+            viewerPane.setVisibility(View.GONE);
+            editorPane.setVisibility(activeTab != null
+                    ? View.VISIBLE : View.GONE);
+            editorEmpty.setVisibility(activeTab != null
+                    ? View.GONE : View.VISIBLE);
+            updateBreadcrumb();
+        }
+        explorerSelection = activeTab != null ? activeTab.file : null;
+        selectedDir = projectDir;
+        deleteButton.setVisibility(activeTab != null
+                ? View.VISIBLE : View.GONE);
+        refreshTabs();
+        persistTabs();
+
+        String name = target.getName();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        Dialogs.Progress[] holder = new Dialogs.Progress[1];
+        Dialogs.Progress progress = Dialogs.showProgress(this,
+                getString(R.string.editor_deleting, name), () -> {
+                    cancelled.set(true);
+                    if (holder[0] != null) {
+                        holder[0].setCancelling(
+                                getString(R.string.delete_stopping));
+                    }
+                });
+        holder[0] = progress;
+        progress.update(getString(R.string.delete_counting, 0));
+        new Thread(() -> {
+            File parent = target.getParentFile();
+            File trash = parent == null ? null : new File(parent,
+                    MainActivity.DELETING_PREFIX + name + "-"
+                            + System.currentTimeMillis());
+            boolean renamed = trash != null && target.renameTo(trash);
+            File deleting = renamed ? trash : target;
+            if (renamed) {
+                runOnUiThread(this::refreshTree);
+            }
+            long[] lastShown = {0};
+            FileIo.DeleteResult result = FileIo.deleteTreeFast(deleting,
+                    cancelled, new FileIo.DeleteProgress() {
+                        @Override public void onCounting(int found) {
+                            showDeleteProgress(progress, lastShown, -1, found);
+                        }
+
+                        @Override public void onDeleting(int done, int total) {
+                            showDeleteProgress(progress, lastShown, done, total);
+                        }
+                    });
+            if ((result.cancelled || !result.complete()) && renamed
+                    && deleting.exists() && !target.exists()) {
+                deleting.renameTo(target);
+            }
+            final boolean success = result.complete() && !deleting.exists();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                progress.dismiss();
+                if (result.cancelled) {
+                    Toasts.show(this,
+                            R.string.editor_delete_cancelled,
+                            Toast.LENGTH_LONG);
+                } else if (success) {
+                    Toasts.show(this,
+                            getString(R.string.editor_deleted, name),
+                            Toast.LENGTH_SHORT);
+                } else {
+                    Toasts.show(this,
+                            getString(R.string.editor_delete_failed, name),
+                            Toast.LENGTH_LONG);
+                }
+                refreshTree();
+                refreshGitStatus();
+            });
+        }, "aixfy-delete-file").start();
+    }
+
+    /** Progress card updates, throttled so the UI never floods. */
+    private void showDeleteProgress(Dialogs.Progress progress,
+                                    long[] lastShown, int done, int total) {
+        long now = System.currentTimeMillis();
+        if (now - lastShown[0] < 120 && done != total) {
+            return;
+        }
+        lastShown[0] = now;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (done < 0) {
+                progress.update(getString(R.string.delete_counting, total));
+            } else {
+                int percent = total == 0 ? 100
+                        : (int) (done * 100L / total);
+                progress.update(percent,
+                        getString(R.string.delete_progress, done, total));
+            }
+        });
     }
 
     // ------------------------------------------------------------------
@@ -3508,6 +3705,35 @@ public class EditorActivity extends Activity {
                     : android.graphics.Typeface.NORMAL);
             nameView.setTextColor(context.getColor(active
                     ? R.color.aixfy_primary : R.color.aixfy_on_surface));
+            // Git state: letter on the file, count on its folders.
+            TextView gitView = view.findViewById(R.id.txt_file_git);
+            String rel = relativePath(entry.file).replace(File.separator, "/");
+            if (dir) {
+                Integer count = gitFolderCount.get(rel);
+                if (count != null && count > 0) {
+                    gitView.setText("\u25cf " + count);
+                    gitView.setTextColor(Palette.warning);
+                    gitView.setVisibility(View.VISIBLE);
+                    if (!active) {
+                        nameView.setTextColor(Palette.warning);
+                    }
+                } else {
+                    gitView.setVisibility(View.GONE);
+                }
+            } else {
+                Character state = gitFileState.get(rel);
+                if (state != null) {
+                    gitView.setText(String.valueOf(state.charValue()));
+                    gitView.setTextColor(gitStateColor(state));
+                    gitView.setVisibility(View.VISIBLE);
+                    badgeView.setVisibility(View.GONE);
+                    if (!active) {
+                        nameView.setTextColor(gitStateColor(state));
+                    }
+                } else {
+                    gitView.setVisibility(View.GONE);
+                }
+            }
             // Dirty dot: an open tab with unsaved edits.
             boolean dirty = false;
             for (OpenTab tab : tabs) {

@@ -100,6 +100,15 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/txt_project_changes"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:fontFamily="sans-serif-medium"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/txt_project_build"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

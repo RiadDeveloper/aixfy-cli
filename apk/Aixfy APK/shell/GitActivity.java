@@ -112,7 +112,7 @@ public class GitActivity extends Activity {
 
         char badge() {
             char code = unstaged() ? workCode : stagedCode;
-            return code == '?' ? 'A' : code;
+            return code == '?' ? 'U' : code;
         }
     }
 
@@ -1239,15 +1239,38 @@ public class GitActivity extends Activity {
         int icon = badge == 'A' ? IconView.FILE_PLUS
                 : badge == 'D' ? IconView.TRASH : IconView.FILE;
         row.addView(new IconView(this, icon, color, dp(20)));
-        TextView name = text(file.path, 13, false);
-        name.setTypeface(Typeface.MONOSPACE);
+        // File name big, its folder under it, so it is clear at
+        // a glance which folder and which file changed.
+        LinearLayout names = column();
+        int slash = file.path.lastIndexOf('/');
+        String base = slash >= 0 ? file.path.substring(slash + 1) : file.path;
+        String folder = slash >= 0 ? file.path.substring(0, slash) : "";
+        TextView name = text(base, 14, true);
+        name.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        name.setTextColor(color);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        names.addView(name);
+        TextView where = text(folder.isEmpty()
+                ? "Project root" : folder + "/", 12, false);
+        where.setTypeface(Typeface.MONOSPACE);
+        where.setTextColor(Palette.muted);
+        where.setSingleLine(true);
+        where.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        names.addView(where);
         LinearLayout.LayoutParams nameParams = weight();
         nameParams.leftMargin = dp(12);
-        name.setLayoutParams(nameParams);
-        row.addView(name);
+        names.setLayoutParams(nameParams);
+        row.addView(names);
         if (file.staged()) {
+            TextView stagedLabel = text("staged", 11, true);
+            stagedLabel.setTextColor(Palette.primary);
+            LinearLayout.LayoutParams stagedParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            stagedParams.rightMargin = dp(6);
+            stagedLabel.setLayoutParams(stagedParams);
+            row.addView(stagedLabel);
             View dot = new View(this);
             GradientDrawable dotBg = new GradientDrawable();
             dotBg.setShape(GradientDrawable.OVAL);
@@ -1319,7 +1342,8 @@ public class GitActivity extends Activity {
         switch (badge) {
             case 'M': return Palette.warning;
             case 'A': return Palette.success;
-            case 'D': case 'U': return Palette.error;
+            case 'D': return Palette.error;
+            case 'U': return Palette.info;
             case 'R': return Palette.info;
             default: return Palette.muted;
         }
@@ -1329,7 +1353,8 @@ public class GitActivity extends Activity {
         switch (badge) {
             case 'M': return Palette.warningContainer;
             case 'A': return Palette.successContainer;
-            case 'D': case 'U': return Palette.errorContainer;
+            case 'D': return Palette.errorContainer;
+            case 'U': return Palette.infoContainer;
             case 'R': return Palette.infoContainer;
             default: return Palette.elevated;
         }

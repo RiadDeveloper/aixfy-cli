@@ -223,26 +223,10 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			name := args[0]
-			err = wt.Checkout(&git.CheckoutOptions{Branch: plumbing.NewBranchReferenceName(name)})
-			if err != nil {
-				// Remote branch not checked out locally yet: create
-				// the local branch at the remote branch's commit.
-				hash := plumbing.ZeroHash
-				if ref, rerr := repo.Reference(
-					plumbing.NewRemoteReferenceName("origin", name), true); rerr == nil {
-					hash = ref.Hash()
-				}
-				err = wt.Checkout(&git.CheckoutOptions{
-					Branch: plumbing.NewBranchReferenceName(name),
-					Create: true,
-					Hash:   hash,
-				})
-				if err != nil {
-					gitFail(fmt.Errorf("could not switch to branch %q: %v", name, err))
-				}
+			if err := switchBranch(repo, wt, args[0]); err != nil {
+				gitFail(err)
 			}
-			fmt.Println("OK switched to", name)
+			fmt.Println("OK switched to", args[0])
 		},
 	}
 
@@ -257,12 +241,23 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			err = wt.Checkout(&git.CheckoutOptions{
-				Branch: plumbing.NewBranchReferenceName(args[0]), Create: true})
+			name := args[0]
+			if _, err := repo.Reference(
+				plumbing.NewBranchReferenceName(name), false); err == nil {
+				gitFail(fmt.Errorf("a branch named %q already exists", name))
+			}
+			head, err := repo.Head()
 			if err != nil {
+				gitFail(fmt.Errorf("make a first commit before creating a branch"))
+			}
+			if err := repo.Storer.SetReference(plumbing.NewHashReference(
+				plumbing.NewBranchReferenceName(name), head.Hash())); err != nil {
 				gitFail(err)
 			}
-			fmt.Println("OK created branch", args[0])
+			if err := switchBranch(repo, wt, name); err != nil {
+				gitFail(err)
+			}
+			fmt.Println("OK created branch", name)
 		},
 	}
 

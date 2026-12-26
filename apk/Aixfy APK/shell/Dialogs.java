@@ -360,6 +360,7 @@ public final class Dialogs {
         private final TextView detail;
         private final View bar;
         private final TextView percent;
+        private View cancelRow;
 
         private Progress(Dialog dialog, TextView detail, View bar,
                          TextView percent) {
@@ -374,11 +375,24 @@ public final class Dialogs {
             percent.setText(clamped + "%");
             detail.setText(text);
             bar.setPivotX(0);
-            bar.setScaleX(clamped / 100f);
+            bar.animate().cancel();
+            bar.animate().scaleX(clamped / 100f).setDuration(140).start();
         }
 
         public void update(String text) {
             detail.setText(text);
+        }
+
+        /** Cancel pressed: dim the button until the work really stops. */
+        public void setCancelling(String text) {
+            detail.setText(text);
+            if (cancelRow != null) {
+                cancelRow.setEnabled(false);
+                cancelRow.setAlpha(0.45f);
+                for (int i = 0; i < ((ViewGroup) cancelRow).getChildCount(); i++) {
+                    ((ViewGroup) cancelRow).getChildAt(i).setEnabled(false);
+                }
+            }
         }
 
         public void dismiss() {
@@ -430,18 +444,20 @@ public final class Dialogs {
 
         TextView detail = messageText(activity, "");
         card.addView(detail);
+        Progress progress = new Progress(dialog, detail, bar, percent);
         if (onCancel != null) {
-            card.addView(buttonRow(activity, "Cancel", null, Palette.primary,
-                    Palette.onPrimary, () -> {
-                        dialog.dismiss();
-                        onCancel.run();
-                    }, null));
+            // The caller dismisses once the work has really stopped;
+            // closing here would hide work still running behind it.
+            LinearLayout row = buttonRow(activity, "Cancel", null,
+                    Palette.primary, Palette.onPrimary, onCancel, null);
+            progress.cancelRow = row;
+            card.addView(row);
         }
         dialog.setContentView(card);
         dialog.show();
         bar.setPivotX(0);
-        bar.setScaleX(0.35f);
-        return new Progress(dialog, detail, bar, percent);
+        bar.setScaleX(onCancel == null ? 0.35f : 0f);
+        return progress;
     }
 
     /** Go to line: range in the title row, Jump pill. */
