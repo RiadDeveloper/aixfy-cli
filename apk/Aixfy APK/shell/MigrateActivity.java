@@ -1,11 +1,13 @@
 package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ProgressBar;
@@ -45,6 +47,12 @@ public class MigrateActivity extends Activity {
         intent.putExtra(EXTRA_PROJECTS_DIR, projectsDir.getAbsolutePath());
         context.startActivity(intent);
     }
+
+    // Stitch palette.
+    private static final int CARD_BG = 0xFF1A1D24;
+    private static final int CARD_BORDER = 0xFF262B36;
+    private static final int TEAL = 0xFF48F5E2;
+    private static final int MUTED = 0xFF9AA3B2;
 
     private File projectsDir;
     private TextView archiveNameView;
@@ -105,6 +113,7 @@ public class MigrateActivity extends Activity {
                 finish();
             }
         });
+        styleCards();
         setConvertProgress(0);
         // Recreation guard: a process death while the picker (or
         // the migration) is in flight recreates this activity;
@@ -136,6 +145,42 @@ public class MigrateActivity extends Activity {
             outState.putString("destProjectDir",
                     destProjectDir.getAbsolutePath());
         }
+    }
+
+    /** Rounded dark cards, amber note, big teal Open button. */
+    private void styleCards() {
+        findViewById(R.id.card_archive)
+                .setBackground(rounded(CARD_BG, 18, CARD_BORDER));
+        findViewById(R.id.card_steps)
+                .setBackground(rounded(CARD_BG, 18, CARD_BORDER));
+        successCard.setBackground(rounded(CARD_BG, 18, CARD_BORDER));
+        findViewById(R.id.txt_migrate_note)
+                .setBackground(rounded(0xFF3A2A12, 16, 0xFF5A4318));
+        Button change = findViewById(R.id.btn_change_archive);
+        change.setBackground(rounded(0xFF22262F, 999, CARD_BORDER));
+        change.setTextColor(TEAL);
+        change.setAllCaps(false);
+        Button open = findViewById(R.id.btn_open_project);
+        open.setBackground(rounded(TEAL, 16, TEAL));
+        open.setTextColor(0xFF003732);
+        open.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        open.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        open.setAllCaps(false);
+        open.setMinHeight(dp(56));
+    }
+
+    private GradientDrawable rounded(int color, int radiusDp, int strokeColor) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radiusDp));
+        bg.setStroke(dp(1), strokeColor);
+        return bg;
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value,
+                getResources().getDisplayMetrics()));
     }
 
     private void openPicker() {
@@ -416,12 +461,8 @@ public class MigrateActivity extends Activity {
         if (format == ProjectImport.Format.UNKNOWN) {
             body = reason + "\n\n" + getString(R.string.migrate_formats);
         }
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(body)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> finish())
-                .setOnCancelListener(dialog -> finish())
-                .show();
+        Dialogs.showConfirm(this, title, body,
+                getString(android.R.string.ok), false, this::finish);
     }
 
     /** Fresh screen for a new run: no stale success, steps or format. */
@@ -437,10 +478,11 @@ public class MigrateActivity extends Activity {
         step1View.setText(R.string.migrate_extract);
         step2View.setText(R.string.migrate_import);
         step3View.setText(R.string.migrate_cli);
-        int muted = getColor(R.color.aixfy_on_surface_variant);
+        int muted = MUTED;
         step1View.setTextColor(muted);
         step2View.setTextColor(muted);
         step3View.setTextColor(muted);
+        styleCards();
         setConvertProgress(0);
     }
 
@@ -486,10 +528,11 @@ public class MigrateActivity extends Activity {
     }
 
     private void setFormatButton(Button button, boolean selected) {
-        button.setBackgroundResource(selected
-                ? R.drawable.bg_lang_selected : R.drawable.bg_lang_unselected);
-        button.setTextColor(getColor(selected
-                ? R.color.aixfy_primary : R.color.aixfy_on_surface));
+        // Detected format: dark teal card with a teal border + badge text.
+        button.setBackground(rounded(selected ? 0xFF0B3532 : CARD_BG, 16,
+                selected ? TEAL : CARD_BORDER));
+        button.setTextColor(selected ? TEAL : MUTED);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     }
 
     private void setConvertProgress(final int percent) {
@@ -520,8 +563,7 @@ public class MigrateActivity extends Activity {
             if (done && !text.startsWith("\u2713")) {
                 step.setText("\u2713 " + text);
             }
-            step.setTextColor(getColor(done
-                    ? R.color.aixfy_success : R.color.aixfy_on_surface_variant));
+            step.setTextColor(done ? 0xFF4ADE80 : MUTED);
         });
     }
 

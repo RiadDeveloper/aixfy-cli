@@ -58,10 +58,10 @@ import java.util.List;
 public class TerminalView extends LinearLayout {
 
     /** Stitch terminal palette — the surface stays dark in both app themes:
-     * lowest #0C0E12, input #1A1C20, prompt/command teal, success green. */
-    private static final int COLOR_BACKGROUND = 0xFF0C0E12;
-    private static final int COLOR_INPUT_BACKGROUND = 0xFF1A1C20;
-    private static final int COLOR_TEXT = 0xFFE2E2E8;
+     * bg #111317, input card #1A1D24, prompt/command teal, success green. */
+    private static final int COLOR_BACKGROUND = 0xFF111317;
+    private static final int COLOR_INPUT_BACKGROUND = 0xFF1A1D24;
+    private static final int COLOR_TEXT = 0xFFF2F4F8;
     private static final int COLOR_PROMPT = 0xFF48F5E2;
     private static final int COLOR_ERROR = 0xFFFFB4AB;
     private static final int COLOR_WARNING = 0xFFFFD6AA;
@@ -158,6 +158,13 @@ public class TerminalView extends LinearLayout {
         Button runButton = new Button(context);
         runButton.setText("Run");
         runButton.setAllCaps(false);
+        runButton.setTextColor(0xFF003732);
+        android.graphics.drawable.GradientDrawable runBg =
+                new android.graphics.drawable.GradientDrawable();
+        runBg.setColor(COLOR_PROMPT);
+        runBg.setCornerRadius(dp(999));
+        runButton.setBackground(runBg);
+        runButton.setPadding(dp(18), 0, dp(18), 0);
         runButton.setMinWidth(0);
         runButton.setMinimumWidth(0);
         runButton.setOnClickListener(new OnClickListener() {
@@ -170,6 +177,8 @@ public class TerminalView extends LinearLayout {
         Button dismissButton = new Button(context);
         dismissButton.setText("✕");
         dismissButton.setAllCaps(false);
+        dismissButton.setTextColor(0xFF9AA3B2);
+        dismissButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         dismissButton.setMinWidth(0);
         dismissButton.setMinimumWidth(0);
         dismissButton.setOnClickListener(new OnClickListener() {
@@ -207,7 +216,7 @@ public class TerminalView extends LinearLayout {
         inputField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         inputField.setTextColor(COLOR_TEXT);
         inputField.setHint("type a command…");
-        inputField.setHintTextColor(0xFF777777);
+        inputField.setHintTextColor(0xFF9AA3B2);
         inputField.setSingleLine(true);
         inputField.setCursorVisible(true);
         inputField.setImeOptions(EditorInfo.IME_ACTION_DONE);

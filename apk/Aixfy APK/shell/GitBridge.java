@@ -31,6 +31,14 @@ import java.io.File;
  */
 public final class GitBridge {
 
+    // Stitch palette, same as the screens and Dialogs.
+    private static final int CARD_INNER = 0xFF22262F;
+    private static final int BORDER = 0xFF2A2F3A;
+    private static final int TEAL = 0xFF48F5E2;
+    private static final int ON_TEAL = 0xFF003732;
+    private static final int TEXT = 0xFFF2F4F8;
+    private static final int MUTED = 0xFF9AA3B2;
+
     private GitBridge() {
     }
 
@@ -218,7 +226,7 @@ public final class GitBridge {
         view.setText(text);
         view.setTextSize(13);
         view.setTypeface(Typeface.MONOSPACE);
-        view.setTextColor(activity.getColor(R.color.aixfy_on_surface));
+        view.setTextColor(TEXT);
         view.setTextIsSelectable(true);
         int pad = Math.round(16 * activity.getResources()
                 .getDisplayMetrics().density);
@@ -265,6 +273,15 @@ public final class GitBridge {
         search.setHint(R.string.git_repos_search_hint);
         search.setSingleLine(true);
         search.setTextSize(15);
+        search.setTextColor(TEXT);
+        search.setHintTextColor(MUTED);
+        GradientDrawable searchBg = new GradientDrawable();
+        searchBg.setColor(CARD_INNER);
+        searchBg.setCornerRadius(dp(activity, 14));
+        searchBg.setStroke(dp(activity, 1), BORDER);
+        search.setBackground(searchBg);
+        search.setPadding(dp(activity, 16), dp(activity, 13),
+                dp(activity, 16), dp(activity, 13));
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -275,8 +292,7 @@ public final class GitBridge {
         TextView loading = new TextView(activity);
         loading.setText(R.string.git_repos_loading);
         loading.setTextSize(14);
-        loading.setTextColor(activity.getColor(
-                R.color.aixfy_on_surface_variant));
+        loading.setTextColor(MUTED);
         loading.setPadding(0, 0, 0, dp(activity, 12));
         body.addView(loading);
 
@@ -299,8 +315,7 @@ public final class GitBridge {
         TextView noMatch = new TextView(activity);
         noMatch.setText(R.string.git_repos_no_match);
         noMatch.setTextSize(14);
-        noMatch.setTextColor(activity.getColor(
-                R.color.aixfy_on_surface_variant));
+        noMatch.setTextColor(MUTED);
         noMatch.setVisibility(View.GONE);
         body.addView(noMatch);
 
@@ -371,6 +386,7 @@ public final class GitBridge {
                                 TextView empty = new TextView(activity);
                                 empty.setText(R.string.git_no_repos);
                                 empty.setTextSize(14);
+                                empty.setTextColor(MUTED);
                                 list.addView(empty);
                                 return;
                             }
@@ -439,12 +455,12 @@ public final class GitBridge {
         avatar.setTextSize(17);
         avatar.setTypeface(null, Typeface.BOLD);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setTextColor(activity.getColor(R.color.aixfy_on_primary));
+        avatar.setTextColor(ON_TEAL);
         avatar.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(activity, 40), dp(activity, 40)));
         GradientDrawable avatarBg = new GradientDrawable();
         avatarBg.setShape(GradientDrawable.OVAL);
-        avatarBg.setColor(activity.getColor(R.color.aixfy_primary));
+        avatarBg.setColor(TEAL);
         avatar.setBackground(avatarBg);
         card.addView(avatar);
 
@@ -457,14 +473,13 @@ public final class GitBridge {
         nameView.setText(name);
         nameView.setTextSize(15);
         nameView.setTypeface(null, Typeface.BOLD);
-        nameView.setTextColor(activity.getColor(R.color.aixfy_on_surface));
+        nameView.setTextColor(TEXT);
         nameView.setSingleLine(true);
         texts.addView(nameView);
         TextView ownerView = new TextView(activity);
         ownerView.setText(owner);
         ownerView.setTextSize(13);
-        ownerView.setTextColor(activity.getColor(
-                R.color.aixfy_on_surface_variant));
+        ownerView.setTextColor(MUTED);
         ownerView.setSingleLine(true);
         texts.addView(ownerView);
         card.addView(texts);
@@ -474,16 +489,12 @@ public final class GitBridge {
                 : R.string.git_repo_public_pill);
         pill.setTextSize(11);
         pill.setTypeface(null, Typeface.BOLD);
-        pill.setTextColor(activity.getColor(priv
-                ? R.color.aixfy_on_primary_container
-                : R.color.aixfy_success));
+        pill.setTextColor(priv ? TEAL : 0xFF4ADE80);
         pill.setPadding(dp(activity, 9), dp(activity, 4),
                 dp(activity, 9), dp(activity, 4));
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(dp(activity, 20));
-        pillBg.setColor(activity.getColor(priv
-                ? R.color.aixfy_primary_container
-                : R.color.aixfy_success_container));
+        pillBg.setColor(priv ? 0xFF0B3D36 : 0xFF0B3D24);
         pill.setBackground(pillBg);
         card.addView(pill);
         return card;
@@ -493,9 +504,13 @@ public final class GitBridge {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(activity, 12), dp(activity, 10),
-                dp(activity, 12), dp(activity, 10));
-        card.setBackgroundResource(R.drawable.bg_card);
+        card.setPadding(dp(activity, 14), dp(activity, 12),
+                dp(activity, 14), dp(activity, 12));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(CARD_INNER);
+        cardBg.setCornerRadius(dp(activity, 18));
+        cardBg.setStroke(dp(activity, 1), BORDER);
+        card.setBackground(cardBg);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -508,7 +523,7 @@ public final class GitBridge {
                                                   int radiusDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(activity, radiusDp));
-        shape.setColor(activity.getColor(R.color.aixfy_surface_container_high));
+        shape.setColor(0xFF262B36);
         return shape;
     }
 

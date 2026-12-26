@@ -9,6 +9,8 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
@@ -47,6 +49,14 @@ public class CommandsActivity extends Activity {
     public static final String EXTRA_RETURN_RESULT = "com.riaddeveloper.aixfy.RETURN_RESULT";
     public static final String EXTRA_COMMAND = "com.riaddeveloper.aixfy.COMMAND";
 
+    // Stitch palette.
+    private static final int BG = 0xFF111317;
+    private static final int CARD_BG = 0xFF1A1D24;
+    private static final int CARD_BORDER = 0xFF262B36;
+    private static final int TEAL = 0xFF48F5E2;
+    private static final int TEXT = 0xFFF2F4F8;
+    private static final int MUTED = 0xFF9AA3B2;
+
     private File workDir;
     private boolean returnResult;
     private String themeAtCreate;
@@ -73,7 +83,7 @@ public class CommandsActivity extends Activity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        root.setBackgroundColor(getColor(R.color.aixfy_surface));
+        root.setBackgroundColor(BG);
 
         // Toolbar: back + Commands.
         LinearLayout toolbar = new LinearLayout(this);
@@ -82,22 +92,26 @@ public class CommandsActivity extends Activity {
         toolbar.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        toolbar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        toolbar.setPadding(dp(16), dp(12), dp(16), dp(8));
         ImageButton backButton = new ImageButton(this);
         backButton.setImageResource(R.drawable.ic_arrow_back);
         backButton.setContentDescription(getString(R.string.back));
-        backButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        backButton.setColorFilter(getColor(R.color.aixfy_on_surface));
+        backButton.setBackground(rounded(CARD_BG, 12, CARD_BORDER));
+        backButton.setColorFilter(TEXT);
+        LinearLayout.LayoutParams backParams =
+                new LinearLayout.LayoutParams(dp(42), dp(42));
+        backParams.rightMargin = dp(14);
+        backButton.setLayoutParams(backParams);
         backButton.setOnClickListener(v -> finish());
         toolbar.addView(backButton);
         TextView title = new TextView(this);
         title.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         title.setText(R.string.commands_title);
-        title.setTextSize(20);
+        title.setTextSize(21);
         title.setTypeface(android.graphics.Typeface.create(
                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
-        title.setTextColor(getColor(R.color.aixfy_on_surface));
+        title.setTextColor(TEXT);
         toolbar.addView(title);
         root.addView(toolbar);
 
@@ -108,15 +122,15 @@ public class CommandsActivity extends Activity {
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        searchParams.leftMargin = dp(16);
-        searchParams.rightMargin = dp(16);
+        searchParams.leftMargin = dp(20);
+        searchParams.rightMargin = dp(20);
+        searchParams.topMargin = dp(6);
         searchRow.setLayoutParams(searchParams);
-        searchRow.setBackgroundResource(R.drawable.bg_text_field);
+        searchRow.setBackground(rounded(CARD_BG, 14, TEAL));
         searchRow.setPadding(dp(12), 0, dp(12), 0);
         ImageView searchIcon = new ImageView(this);
         searchIcon.setImageResource(R.drawable.ic_search);
-        searchIcon.setColorFilter(
-                getColor(R.color.aixfy_on_surface_variant));
+searchIcon.setColorFilter(TEAL);
         searchRow.addView(searchIcon);
         final EditText filter = new EditText(this);
         LinearLayout.LayoutParams filterParams = new LinearLayout.LayoutParams(0,
@@ -126,8 +140,8 @@ public class CommandsActivity extends Activity {
         filter.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         filter.setHint(R.string.commands_filter_hint);
         filter.setSingleLine(true);
-        filter.setTextColor(getColor(R.color.aixfy_on_surface));
-        filter.setHintTextColor(getColor(R.color.aixfy_outline));
+        filter.setTextColor(TEXT);
+        filter.setHintTextColor(MUTED);
         filter.setTextSize(15);
         searchRow.addView(filter);
         root.addView(searchRow);
@@ -139,14 +153,16 @@ public class CommandsActivity extends Activity {
         LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        labelParams.leftMargin = dp(16);
-        labelParams.rightMargin = dp(16);
+        labelParams.leftMargin = dp(20);
+        labelParams.rightMargin = dp(20);
         labelParams.topMargin = dp(16);
         labelParams.bottomMargin = dp(8);
         labelRow.setLayoutParams(labelParams);
         TextView label = new TextView(this);
         label.setText(R.string.commands_reference);
         label.setTextAppearance(this, R.style.Text_Aixfy_SectionHeader);
+        label.setTextSize(14);
+        label.setTextColor(MUTED);
         labelRow.addView(label);
         countView = new TextView(this);
         LinearLayout.LayoutParams countParams = new LinearLayout.LayoutParams(
@@ -156,8 +172,7 @@ public class CommandsActivity extends Activity {
         countView.setLayoutParams(countParams);
         countView.setTypeface(android.graphics.Typeface.MONOSPACE);
         countView.setTextSize(12);
-        countView.setTextColor(
-                getColor(R.color.aixfy_on_surface_variant));
+countView.setTextColor(TEAL);
         labelRow.addView(countView);
         root.addView(labelRow);
 
@@ -168,8 +183,7 @@ public class CommandsActivity extends Activity {
         emptyView.setPadding(dp(16), dp(16), dp(16), dp(16));
         emptyView.setText(R.string.commands_empty);
         emptyView.setTextSize(14);
-        emptyView.setTextColor(
-                getColor(R.color.aixfy_on_surface_variant));
+emptyView.setTextColor(MUTED);
         emptyView.setVisibility(View.GONE);
         root.addView(emptyView);
 
@@ -179,7 +193,7 @@ public class CommandsActivity extends Activity {
         list.setLayoutParams(listParams);
         list.setDivider(null);
         list.setDividerHeight(0);
-        list.setPadding(dp(16), 0, dp(16), dp(16));
+        list.setPadding(dp(20), 0, dp(20), dp(20));
         list.setClipToPadding(false);
         adapter = new CommandsAdapter(this, CommandCatalog.all());
         list.setAdapter(adapter);
@@ -250,6 +264,14 @@ public class CommandsActivity extends Activity {
         return Math.round(value * density);
     }
 
+    private GradientDrawable rounded(int color, int radiusDp, int strokeColor) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radiusDp));
+        bg.setStroke(dp(1), strokeColor);
+        return bg;
+    }
+
     /** Two row types: a group header, or one command card. */
     private static final class CommandsAdapter extends BaseAdapter {
 
@@ -261,6 +283,9 @@ public class CommandsActivity extends Activity {
         /** Flattened rows (headers as String, commands as Entry). */
         private final List<Object> rows = new ArrayList<>();
         private String filter = "";
+        /** Rows that start / end a group card (rounded corners). */
+        private final java.util.Set<Integer> groupFirst = new java.util.HashSet<>();
+        private final java.util.Set<Integer> groupLast = new java.util.HashSet<>();
         /** Position whose copy button currently shows the green check. */
         private int copiedPosition = -1;
         private final Handler handler = new Handler(Looper.getMainLooper());
@@ -289,16 +314,25 @@ public class CommandsActivity extends Activity {
 
         private void rebuild() {
             rows.clear();
+            groupFirst.clear();
+            groupLast.clear();
             String lastGroup = null;
             for (CommandCatalog.Entry entry : entries) {
                 if (!matches(entry)) {
                     continue;
                 }
                 if (!entry.group.equals(lastGroup)) {
+                    if (!rows.isEmpty()) {
+                        groupLast.add(rows.size() - 1);
+                    }
                     rows.add(entry.group);
+                    groupFirst.add(rows.size());
                     lastGroup = entry.group;
                 }
                 rows.add(entry);
+            }
+            if (!rows.isEmpty()) {
+                groupLast.add(rows.size() - 1);
             }
         }
 
@@ -350,10 +384,11 @@ public class CommandsActivity extends Activity {
                     header = (TextView) convertView;
                 } else {
                     header = new TextView(context);
-                    header.setPadding(dp(0), dp(16), dp(0), dp(4));
-                    header.setTextSize(12);
+                    header.setPadding(dp(2), dp(18), dp(0), dp(8));
+                    header.setTextSize(14);
                 }
                 header.setTextAppearance(context, R.style.Text_Aixfy_SectionHeader);
+                header.setTextColor(MUTED);
                 header.setText((String) row);
                 return header;
             }
@@ -362,12 +397,21 @@ public class CommandsActivity extends Activity {
             // carries per-row state and the list is small.
             LinearLayout layout = new LinearLayout(context);
             layout.setOrientation(LinearLayout.VERTICAL);
-            layout.setBackgroundResource(R.drawable.bg_card);
-            layout.setPadding(dp(16), dp(12), dp(16), dp(12));
+            // One card per group: only the end rows get round corners.
+            GradientDrawable cardBg = new GradientDrawable();
+            cardBg.setColor(CARD_BG);
+            float r = dp(18);
+            boolean first = groupFirst.contains(position);
+            boolean last = groupLast.contains(position);
+            cardBg.setCornerRadii(new float[]{
+                    first ? r : 0, first ? r : 0, first ? r : 0, first ? r : 0,
+                    last ? r : 0, last ? r : 0, last ? r : 0, last ? r : 0});
+            cardBg.setStroke(dp(1), CARD_BORDER);
+            layout.setBackground(cardBg);
+            layout.setPadding(dp(16), dp(13), dp(12), dp(13));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            params.bottomMargin = dp(8);
             layout.setLayoutParams(params);
 
             LinearLayout top = new LinearLayout(context);
@@ -377,23 +421,29 @@ public class CommandsActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
             layout.addView(top);
+            ImageView icon = new ImageView(context);
+            icon.setImageResource(groupIcon(entry.group));
+            icon.setColorFilter(entry.disabledInApp ? MUTED : TEAL);
+            LinearLayout.LayoutParams iconParams =
+                    new LinearLayout.LayoutParams(dp(21), dp(21));
+            iconParams.rightMargin = dp(13);
+            icon.setLayoutParams(iconParams);
+            top.addView(icon);
             TextView nameView = new TextView(context);
             nameView.setLayoutParams(new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            nameView.setTypeface(android.graphics.Typeface.MONOSPACE);
+            nameView.setTypeface(Typeface.create(
+                    "sans-serif-medium", Typeface.NORMAL));
             nameView.setTextSize(15);
             nameView.setText("aixfy " + entry.name);
-            nameView.setTextColor(context.getColor(
-                    entry.disabledInApp ? R.color.aixfy_on_surface_variant
-                            : R.color.aixfy_primary));
+            nameView.setTextColor(entry.disabledInApp ? MUTED : TEXT);
             top.addView(nameView);
             ImageButton copyButton = new ImageButton(context);
             boolean copied = position == copiedPosition;
             copyButton.setImageResource(copied
                     ? R.drawable.ic_check_circle : R.drawable.ic_copy);
             copyButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-            copyButton.setColorFilter(context.getColor(copied
-                    ? R.color.aixfy_success : R.color.aixfy_on_surface_variant));
+            copyButton.setColorFilter(copied ? 0xFF4ADE80 : MUTED);
             copyButton.setContentDescription(context.getString(copied
                     ? R.string.commands_copied : R.string.commands_copy));
             copyButton.setOnClickListener(new View.OnClickListener() {
@@ -425,12 +475,12 @@ public class CommandsActivity extends Activity {
             TextView descView = new TextView(context);
             descView.setTextSize(13);
             descView.setText(entry.description);
-            descView.setTextColor(context.getColor(
-                    R.color.aixfy_on_surface_variant));
+            descView.setTextColor(MUTED);
             LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            descParams.topMargin = dp(4);
+            descParams.leftMargin = dp(34);
+            descParams.topMargin = dp(3);
             descView.setLayoutParams(descParams);
             layout.addView(descView);
             String detail = entry.disabledInApp
@@ -441,17 +491,41 @@ public class CommandsActivity extends Activity {
             flagsView.setTypeface(android.graphics.Typeface.MONOSPACE);
             flagsView.setTextSize(12);
             flagsView.setText(detail);
-            flagsView.setTextColor(context.getColor(
-                    R.color.aixfy_on_surface_variant));
-            flagsView.setAlpha(entry.disabledInApp ? 0.5f : 0.8f);
+            flagsView.setTextColor(TEAL);
+            flagsView.setAlpha(entry.disabledInApp ? 0.5f : 0.75f);
             LinearLayout.LayoutParams flagsParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
+            flagsParams.leftMargin = dp(34);
             flagsParams.topMargin = dp(4);
             flagsView.setLayoutParams(flagsParams);
             layout.addView(flagsView);
             layout.setAlpha(entry.disabledInApp ? 0.6f : 1f);
+            if (!last) {
+                View divider = new View(context);
+                LinearLayout.LayoutParams dividerParams =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+                dividerParams.leftMargin = dp(34);
+                dividerParams.topMargin = dp(13);
+                divider.setLayoutParams(dividerParams);
+                divider.setBackgroundColor(CARD_BORDER);
+                layout.addView(divider);
+            }
             return layout;
+        }
+
+        private int groupIcon(String group) {
+            if (CommandCatalog.GROUP_BUILD.equals(group)) {
+                return R.drawable.ic_play;
+            }
+            if (CommandCatalog.GROUP_PROJECT.equals(group)) {
+                return R.drawable.ic_folder;
+            }
+            if (CommandCatalog.GROUP_TOOLING.equals(group)) {
+                return R.drawable.ic_tune;
+            }
+            return R.drawable.ic_terminal;
         }
 
         private int dp(int value) {

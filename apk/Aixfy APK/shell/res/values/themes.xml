@@ -31,14 +31,55 @@
         <item name="android:windowExitTransition">@transition/fade_slide</item>
         <item name="android:alertDialogTheme">@style/Theme.Aixfy.Dialog</item>
         <item name="android:dialogTheme">@style/Theme.Aixfy.Dialog</item>
+        <item name="android:popupMenuStyle">@style/Theme.Aixfy.Popup</item>
+        <item name="android:listPopupWindowStyle">@style/Theme.Aixfy.ListPopup</item>
+        <item name="android:colorControlHighlight">#2648F5E2</item>
     </style>
 
-    <!-- Rounded dialog on a tonal surface, brand-coloured buttons. -->
+    <!-- Every system dialog in the Stitch card look, both themes:
+         #1A1D24 window, light text, teal buttons. The screens are
+         hardcoded dark too, so a light dialog would clash. -->
     <style name="Theme.Aixfy.Dialog" parent="android:Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/bg_dialog</item>
-        <item name="android:textColorPrimary">@color/aixfy_on_surface</item>
-        <item name="android:textColorSecondary">@color/aixfy_on_surface_variant</item>
-        <item name="android:colorAccent">@color/aixfy_secondary</item>
+        <item name="android:textColorPrimary">#F2F4F8</item>
+        <item name="android:textColorSecondary">#9AA3B2</item>
+        <item name="android:colorPrimary">#48F5E2</item>
+        <item name="android:colorAccent">#48F5E2</item>
+        <item name="android:colorControlHighlight">#2648F5E2</item>
+        <item name="android:buttonBarButtonStyle">@style/Widget.Aixfy.DialogButton</item>
+        <item name="android:borderlessButtonStyle">@style/Widget.Aixfy.DialogButton</item>
+        <item name="android:textAppearanceListItem">@style/Text.Aixfy.DialogItem</item>
+        <item name="android:textAppearanceListItemSmall">@style/Text.Aixfy.DialogItem</item>
+    </style>
+
+    <!-- Dialog button: teal text, no caps, like the card dialogs. -->
+    <style name="Widget.Aixfy.DialogButton" parent="android:Widget.Material.Button.Borderless">
+        <item name="android:textColor">#48F5E2</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <!-- One row in a dialog list. -->
+    <style name="Text.Aixfy.DialogItem" parent="android:TextAppearance.Material">
+        <item name="android:textColor">#F2F4F8</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+
+    <!-- Popup menu (overflow, long-press): same dark card. -->
+    <style name="Theme.Aixfy.Popup" parent="android:Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/bg_popup</item>
+        <item name="android:textColorPrimary">#F2F4F8</item>
+        <item name="android:textColorSecondary">#9AA3B2</item>
+        <item name="android:colorControlHighlight">#2648F5E2</item>
+        <item name="android:textAppearanceListItem">@style/Text.Aixfy.DialogItem</item>
+        <item name="android:textAppearanceListItemSmall">@style/Text.Aixfy.DialogItem</item>
+    </style>
+
+    <style name="Theme.Aixfy.ListPopup" parent="android:Widget.Material.ListPopupWindow">
+        <item name="android:popupBackground">@drawable/bg_popup</item>
+        <item name="android:textColorPrimary">#F2F4F8</item>
+        <item name="android:colorControlHighlight">#2648F5E2</item>
     </style>
 
     <!-- Headline / title / body type scale (sp). -->

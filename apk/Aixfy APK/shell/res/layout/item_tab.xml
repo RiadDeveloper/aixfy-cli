@@ -1,41 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One open-file tab: 2dp primary top border when active (set in
-     code via view_tab_top), dirty dot, mono name, muted parent
-     folder (so two same-named files stay tellable apart), close. -->
+<!-- One open-file tab: coloured dot (file type, amber when dirty),
+     mono name, muted parent folder, close. The active tab gets a
+     teal underline (view_tab_top, set in code) and teal text. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:orientation="vertical">
-
-    <View
-        android:id="@+id/view_tab_top"
-        android:layout_width="match_parent"
-        android:layout_height="2dp"
-        android:background="@android:color/transparent" />
 
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="44dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="@dimen/space_3"
-        android:paddingEnd="@dimen/space_1">
+        android:paddingStart="12dp"
+        android:paddingEnd="4dp">
 
         <TextView
             android:id="@+id/txt_tab_dot"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="●"
-            android:textColor="@color/aixfy_warning"
-            android:textSize="10sp"
-            android:visibility="gone" />
+            android:textColor="@color/aixfy_primary"
+            android:textSize="9sp" />
 
         <TextView
             android:id="@+id/txt_tab_name"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="@dimen/space_1"
-            android:textColor="@color/aixfy_on_surface"
+            android:layout_marginStart="7dp"
+            android:textColor="@color/aixfy_on_surface_variant"
             android:textSize="13sp"
             android:typeface="monospace" />
 
@@ -43,20 +36,26 @@
             android:id="@+id/txt_tab_parent"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="@dimen/space_1"
+            android:layout_marginStart="6dp"
             android:textColor="@color/aixfy_outline"
             android:textSize="10sp"
             android:typeface="monospace" />
 
         <TextView
             android:id="@+id/btn_tab_close"
-            android:layout_width="36dp"
+            android:layout_width="30dp"
             android:layout_height="44dp"
-            android:layout_marginStart="@dimen/space_1"
+            android:layout_marginStart="2dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:gravity="center"
             android:text="×"
-            android:textColor="@color/aixfy_on_surface_variant"
-            android:textSize="18sp" />
+            android:textColor="@color/aixfy_outline"
+            android:textSize="16sp" />
     </LinearLayout>
+
+    <View
+        android:id="@+id/view_tab_top"
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:background="@android:color/transparent" />
 </LinearLayout>

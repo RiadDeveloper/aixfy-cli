@@ -1,7 +1,6 @@
 package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
@@ -13,7 +12,14 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
@@ -54,6 +60,13 @@ import java.util.Locale;
 public class CacheActivity extends Activity {
 
     public static final String EXTRA_PROJECT_DIR = "project_dir";
+
+    // Stitch palette.
+    private static final int CARD_BG = 0xFF1A1D24;
+    private static final int CARD_BORDER = 0xFF262B36;
+    private static final int TEAL = 0xFF48F5E2;
+    private static final int TEXT = 0xFFF2F4F8;
+    private static final int MUTED = 0xFF9AA3B2;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, CacheActivity.class));
@@ -365,33 +378,122 @@ public class CacheActivity extends Activity {
         depsShown = DEP_PAGE;
         renderSummary();
         addSectionHeader(R.string.cache_categories);
+        LinearLayout group = card();
+        group.setPadding(0, dp(4), 0, dp(4));
+        boolean first = true;
         for (Category cat : categories) {
-            container.addView(categoryCard(cat));
+            if (!first) {
+                group.addView(divider());
+            }
+            group.addView(categoryRow(cat));
+            first = false;
         }
+        container.addView(group);
         renderDepsSection();
         scrollView.post(() -> scrollView.scrollTo(0, scrollY));
     }
 
+    /** Usage card: ring with the used share, totals on the right. */
     private void renderSummary() {
         LinearLayout card = card();
-        card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        TextView label = text(R.string.cache_total,
-                R.style.Text_Aixfy_SectionHeader);
-        card.addView(label);
-        TextView total = new TextView(this);
-        total.setText(formatBytes(totalBytes));
-        total.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
-        total.setTypeface(android.graphics.Typeface.create(
-                "sans-serif-medium", android.graphics.Typeface.NORMAL));
-        total.setTextColor(getColor(R.color.aixfy_on_surface));
-        card.addView(total);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(20), dp(20), dp(20), dp(20));
+
+        long free = freeBytes();
+        long volume = totalBytes + free;
+        float usedShare = volume > 0 ? (float) totalBytes / volume : 0f;
+
+        FrameLayout ringBox = new FrameLayout(this);
+        ringBox.setLayoutParams(new LinearLayout.LayoutParams(dp(116), dp(116)));
+        ringBox.addView(new UsageRing(usedShare));
+        LinearLayout ringText = new LinearLayout(this);
+        ringText.setOrientation(LinearLayout.VERTICAL);
+        ringText.setGravity(Gravity.CENTER);
+        ringText.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView ringValue = new TextView(this);
+        ringValue.setText(formatBytes(totalBytes));
+        ringValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        ringValue.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        ringValue.setTextColor(TEXT);
+        ringValue.setGravity(Gravity.CENTER);
+        ringText.addView(ringValue);
+        TextView ringLabel = new TextView(this);
+        ringLabel.setText("used");
+        ringLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ringLabel.setTextColor(MUTED);
+        ringLabel.setGravity(Gravity.CENTER);
+        ringText.addView(ringLabel);
+        ringBox.addView(ringText);
+        card.addView(ringBox);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textsParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsParams.leftMargin = dp(20);
+        texts.setLayoutParams(textsParams);
+        TextView title = new TextView(this);
+        title.setText(R.string.cache_total);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setTextColor(TEXT);
+        texts.addView(title);
         TextView detail = new TextView(this);
-        detail.setText(getString(R.string.cache_files_count, totalFiles)
-                + "  ·  " + getString(R.string.cache_free_space,
-                        formatBytes(freeBytes())));
-        detail.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-        card.addView(detail);
+        detail.setText(formatBytes(totalBytes) + " of " + formatBytes(volume));
+        detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        detail.setTextColor(MUTED);
+        detail.setPadding(0, dp(4), 0, 0);
+        texts.addView(detail);
+        TextView available = new TextView(this);
+        available.setText(getString(R.string.cache_free_space, formatBytes(free)));
+        available.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        available.setTextColor(TEAL);
+        available.setPadding(0, dp(2), 0, 0);
+        texts.addView(available);
+        TextView files = new TextView(this);
+        files.setText(getString(R.string.cache_files_count, totalFiles));
+        files.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        files.setTextColor(MUTED);
+        files.setPadding(0, dp(2), 0, 0);
+        texts.addView(files);
+        card.addView(texts);
         container.addView(card);
+    }
+
+    /** The usage ring: dark track, teal arc for the used share. */
+    private final class UsageRing extends View {
+        private final float share;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        UsageRing(float share) {
+            super(CacheActivity.this);
+            this.share = Math.max(0f, Math.min(1f, share));
+            setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float stroke = dp(11);
+            float inset = stroke / 2f + dp(2);
+            RectF oval = new RectF(inset, inset,
+                    getWidth() - inset, getHeight() - inset);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(stroke);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(0xFF262B36);
+            canvas.drawArc(oval, 0, 360, false, paint);
+            if (share > 0f) {
+                paint.setColor(TEAL);
+                // A tiny cache still shows a visible arc tip.
+                canvas.drawArc(oval, -90, Math.max(6f, 360f * share),
+                        false, paint);
+            }
+        }
     }
 
     private long freeBytes() {
@@ -404,11 +506,20 @@ public class CacheActivity extends Activity {
         }
     }
 
-    private View categoryCard(final Category cat) {
-        LinearLayout card = card();
+    private View categoryRow(final Category cat) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         LinearLayout top = row();
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(categoryIcon(cat.name));
+        icon.setColorFilter(categoryTint(cat.name));
+        LinearLayout.LayoutParams iconParams =
+                new LinearLayout.LayoutParams(dp(24), dp(24));
+        iconParams.rightMargin = dp(14);
+        icon.setLayoutParams(iconParams);
+        top.addView(icon);
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setLayoutParams(new LinearLayout.LayoutParams(
@@ -416,13 +527,14 @@ public class CacheActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(categoryLabel(cat.name));
         title.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        title.setTextColor(getColor(R.color.aixfy_on_surface));
+        title.setTextColor(TEXT);
         title.setTypeface(android.graphics.Typeface.create(
                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
         texts.addView(title);
         TextView desc = new TextView(this);
         desc.setText(categoryDescription(cat.name));
         desc.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+        desc.setTextColor(MUTED);
         desc.setPadding(0, dp(2), dp(8), 0);
         texts.addView(desc);
         top.addView(texts);
@@ -433,12 +545,13 @@ public class CacheActivity extends Activity {
         TextView size = new TextView(this);
         size.setText(formatBytes(cat.bytes));
         size.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        size.setTextColor(getColor(R.color.aixfy_primary));
+        size.setTextColor(TEAL);
         size.setTypeface(android.graphics.Typeface.MONOSPACE);
         sizeSide.addView(size);
         TextView files = new TextView(this);
         files.setText(getString(R.string.cache_files_count, cat.files));
         files.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+        files.setTextColor(MUTED);
         sizeSide.addView(files);
         top.addView(sizeSide);
         card.addView(top);
@@ -449,6 +562,7 @@ public class CacheActivity extends Activity {
             TextView path = new TextView(this);
             path.setText(shortPath(cat.path));
             path.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+            path.setTextColor(MUTED);
             path.setTypeface(android.graphics.Typeface.MONOSPACE);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.START);
@@ -460,7 +574,7 @@ public class CacheActivity extends Activity {
             copy.setImageResource(R.drawable.ic_copy);
             copy.setBackgroundResource(
                     android.R.drawable.list_selector_background);
-            copy.setColorFilter(getColor(R.color.aixfy_on_surface_variant));
+            copy.setColorFilter(MUTED);
             copy.setContentDescription(getString(R.string.cache_copy_path));
             copy.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
             copy.setOnClickListener(v -> {
@@ -477,21 +591,26 @@ public class CacheActivity extends Activity {
             TextView warning = new TextView(this);
             warning.setText(cat.warning);
             warning.setTextAppearance(this, R.style.Text_Aixfy_Caption);
-            warning.setTextColor(getColor(R.color.aixfy_warning));
+            warning.setTextColor(0xFFFFB74D);
             warning.setPadding(0, dp(8), 0, 0);
             card.addView(warning);
         }
 
+        boolean canClear = cat.clearable && cat.bytes > 0;
         Button clear = new Button(this);
         clear.setText(R.string.cache_clear);
         clear.setAllCaps(false);
-        clear.setEnabled(cat.clearable && cat.bytes > 0);
-        clear.setTextColor(getColor(cat.clearable && cat.bytes > 0
-                ? R.color.aixfy_primary : R.color.aixfy_outline));
-        clear.setBackgroundResource(R.drawable.bg_button_tonal);
+        clear.setEnabled(canClear);
+        clear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        clear.setTextColor(canClear ? TEAL : MUTED);
+        clear.setBackground(rounded(0xFF22262F, 999,
+                canClear ? TEAL : CARD_BORDER));
+        clear.setMinWidth(0);
+        clear.setMinimumWidth(0);
         LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
         clearParams.topMargin = dp(10);
+        clearParams.gravity = Gravity.END;
         clear.setLayoutParams(clearParams);
         clear.setPadding(dp(20), 0, dp(20), 0);
         clear.setOnClickListener(v -> confirmClearCategory(cat));
@@ -503,25 +622,26 @@ public class CacheActivity extends Activity {
         addSectionHeader(R.string.cache_deps_title);
         depsSummary = new TextView(this);
         depsSummary.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+        depsSummary.setTextColor(MUTED);
         depsSummary.setPadding(0, 0, 0, dp(8));
         container.addView(depsSummary);
 
         LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
-        searchRow.setBackgroundResource(R.drawable.bg_text_field);
+        searchRow.setBackground(rounded(0xFF1A1D24, 14, TEAL));
         searchRow.setPadding(dp(12), 0, dp(12), 0);
         ImageView searchIcon = new ImageView(this);
         searchIcon.setImageResource(R.drawable.ic_search);
-        searchIcon.setColorFilter(getColor(R.color.aixfy_on_surface_variant));
+        searchIcon.setColorFilter(MUTED);
         searchIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
         searchRow.addView(searchIcon);
         EditText search = new EditText(this);
         search.setHint(R.string.cache_deps_search_hint);
         search.setSingleLine(true);
         search.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        search.setTextColor(getColor(R.color.aixfy_on_surface));
-        search.setHintTextColor(getColor(R.color.aixfy_outline));
+        search.setTextColor(TEXT);
+        search.setHintTextColor(MUTED);
         search.setText(searchQuery);
         search.setSelection(searchQuery.length());
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(
@@ -581,21 +701,29 @@ public class CacheActivity extends Activity {
             empty.setText(deps.isEmpty()
                     ? R.string.cache_deps_empty : R.string.cache_deps_no_match);
             empty.setTextAppearance(this, R.style.Text_Aixfy_Body);
+            empty.setTextColor(MUTED);
             empty.setPadding(0, dp(12), 0, dp(12));
             depsRows.addView(empty);
             return;
         }
         int shown = Math.min(depsShown, matching.size());
+        LinearLayout group = card();
+        ((LinearLayout.LayoutParams) group.getLayoutParams()).topMargin = 0;
+        group.setPadding(0, dp(4), 0, dp(4));
         for (int i = 0; i < shown; i++) {
-            depsRows.addView(depRow(matching.get(i), i == 0));
+            if (i > 0) {
+                group.addView(divider());
+            }
+            group.addView(depRow(matching.get(i)));
         }
+        depsRows.addView(group);
         if (matching.size() > shown) {
             Button more = new Button(this);
             more.setText(getString(R.string.cache_deps_show_more,
                     matching.size() - shown));
             more.setAllCaps(false);
-            more.setTextColor(getColor(R.color.aixfy_primary));
-            more.setBackgroundResource(R.drawable.bg_button_tonal);
+            more.setTextColor(TEAL);
+            more.setBackground(rounded(CARD_BG, 14, CARD_BORDER));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
             params.topMargin = dp(8);
@@ -608,12 +736,10 @@ public class CacheActivity extends Activity {
         }
     }
 
-    private View depRow(final Dep dep, boolean first) {
-        LinearLayout card = card();
-        card.setPadding(dp(14), dp(10), dp(8), dp(10));
-        if (first) {
-            ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = 0;
-        }
+    private View depRow(final Dep dep) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(12), dp(8), dp(12));
         LinearLayout top = row();
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -622,7 +748,7 @@ public class CacheActivity extends Activity {
         TextView name = new TextView(this);
         name.setText(dep.group + ":" + dep.artifact);
         name.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        name.setTextColor(getColor(R.color.aixfy_on_surface));
+        name.setTextColor(TEXT);
         name.setTypeface(android.graphics.Typeface.MONOSPACE);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -642,6 +768,7 @@ public class CacheActivity extends Activity {
         }
         detail.setText(detailText.toString());
         detail.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+        detail.setTextColor(MUTED);
         detail.setPadding(0, dp(2), dp(8), 0);
         texts.addView(detail);
         top.addView(texts);
@@ -649,7 +776,7 @@ public class CacheActivity extends Activity {
         TextView size = new TextView(this);
         size.setText(formatBytes(dep.bytes));
         size.setTextAppearance(this, R.style.Text_Aixfy_Body);
-        size.setTextColor(getColor(R.color.aixfy_primary));
+        size.setTextColor(TEAL);
         size.setTypeface(android.graphics.Typeface.MONOSPACE);
         top.addView(size);
 
@@ -657,7 +784,7 @@ public class CacheActivity extends Activity {
         delete.setImageResource(R.drawable.ic_delete);
         delete.setBackgroundResource(
                 android.R.drawable.list_selector_background);
-        delete.setColorFilter(getColor(R.color.aixfy_error));
+        delete.setColorFilter(0xFFFF8A80);
         delete.setContentDescription(getString(R.string.cache_dep_delete));
         delete.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         delete.setOnClickListener(v -> confirmDeleteDep(dep));
@@ -676,20 +803,15 @@ public class CacheActivity extends Activity {
                         + " · " + formatBytes(cat.bytes)
                 : cat.warning + "\n\n" + formatBytes(cat.bytes)
                         + " · " + getString(R.string.cache_files_count, cat.files);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.cache_clear_title,
-                        categoryLabel(cat.name)))
-                .setMessage(body)
-                .setPositiveButton(R.string.cache_clear_confirm, (d, which) ->
-                        runMutation(new String[]{
-                                "cache", "clear", cat.name, "--format=json"},
-                                json -> freedToast(json, getString(
-                                        R.string.cache_cleared,
-                                        categoryLabel(cat.name),
-                                        formatBytes(json.optLong("freedBytes", 0))))))
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-        tintDestructive(dialog);
+        Dialogs.showConfirm(this,
+                getString(R.string.cache_clear_title, categoryLabel(cat.name)),
+                body, getString(R.string.cache_clear_confirm), true,
+                () -> runMutation(new String[]{
+                        "cache", "clear", cat.name, "--format=json"},
+                        json -> freedToast(json, getString(
+                                R.string.cache_cleared,
+                                categoryLabel(cat.name),
+                                formatBytes(json.optLong("freedBytes", 0))))));
     }
 
     private void confirmDeleteDep(final Dep dep) {
@@ -697,23 +819,19 @@ public class CacheActivity extends Activity {
         for (String location : dep.locations) {
             places.add(locationLabel(location));
         }
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.cache_dep_delete_title,
-                        dep.artifact))
-                .setMessage(getString(R.string.cache_dep_delete_body,
+        Dialogs.showConfirm(this,
+                getString(R.string.cache_dep_delete_title, dep.artifact),
+                getString(R.string.cache_dep_delete_body,
                         dep.coordinate(), formatBytes(dep.bytes),
-                        TextUtils.join(" + ", places)))
-                .setPositiveButton(R.string.editor_delete_confirm, (d, which) ->
-                        runMutation(new String[]{
-                                "cache", "deps", "remove", dep.coordinate(),
-                                "--format=json"},
-                                json -> freedToast(json, getString(
-                                        R.string.cache_dep_deleted,
-                                        dep.artifact,
-                                        formatBytes(json.optLong("freedBytes", 0))))))
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-        tintDestructive(dialog);
+                        TextUtils.join(" + ", places)),
+                getString(R.string.editor_delete_confirm), true,
+                () -> runMutation(new String[]{
+                        "cache", "deps", "remove", dep.coordinate(),
+                        "--format=json"},
+                        json -> freedToast(json, getString(
+                                R.string.cache_dep_deleted,
+                                dep.artifact,
+                                formatBytes(json.optLong("freedBytes", 0))))));
     }
 
     /** Prune: dry-run first, show the numbers, confirm, then really prune. */
@@ -739,51 +857,39 @@ public class CacheActivity extends Activity {
                         Toast.LENGTH_SHORT).show();
                 return;
             }
-            AlertDialog dialog = new AlertDialog.Builder(this)
-                    .setTitle(R.string.cache_prune_title)
-                    .setMessage(getString(R.string.cache_prune_body,
-                            files, formatBytes(bytes)))
-                    .setPositiveButton(R.string.cache_prune, (d, which) ->
-                            runMutation(new String[]{
-                                    "cache", "deps", "prune", "--format=json"},
-                                    result -> freedToast(result, getString(
-                                            R.string.cache_prune_done,
-                                            result.optInt("removedFiles", 0),
-                                            formatBytes(result.optLong(
-                                                    "freedBytes", 0))))))
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show();
-            tintDestructive(dialog);
+            Dialogs.showConfirm(this, getString(R.string.cache_prune_title),
+                    getString(R.string.cache_prune_body,
+                            files, formatBytes(bytes)),
+                    getString(R.string.cache_prune), true,
+                    () -> runMutation(new String[]{
+                            "cache", "deps", "prune", "--format=json"},
+                            result -> freedToast(result, getString(
+                                    R.string.cache_prune_done,
+                                    result.optInt("removedFiles", 0),
+                                    formatBytes(result.optLong(
+                                            "freedBytes", 0))))));
         });
     }
 
     /** Delete-all-libraries: red warning, two confirmations. */
     private void confirmClearAllDeps() {
-        AlertDialog first = new AlertDialog.Builder(this)
-                .setTitle(R.string.cache_clear_all_title)
-                .setMessage(getString(R.string.cache_clear_all_body,
-                        formatBytes(depsTotalBytes)))
-                .setPositiveButton(R.string.cache_clear_all_confirm, (d, which) -> {
-                    AlertDialog second = new AlertDialog.Builder(this)
-                            .setTitle(R.string.cache_clear_all_step2_title)
-                            .setMessage(R.string.cache_clear_all_step2_body)
-                            .setPositiveButton(R.string.cache_clear_all_confirm,
-                                    (d2, which2) -> runMutation(new String[]{
-                                            "cache", "clear", "dependencies",
-                                            "--format=json"},
-                                            json -> freedToast(json, getString(
-                                                    R.string.cache_cleared,
-                                                    getString(R.string
-                                                            .cache_cat_dependencies),
-                                                    formatBytes(json.optLong(
-                                                            "freedBytes", 0))))))
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .show();
-                    tintDestructive(second);
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-        tintDestructive(first);
+        Dialogs.showConfirm(this, getString(R.string.cache_clear_all_title),
+                getString(R.string.cache_clear_all_body,
+                        formatBytes(depsTotalBytes)),
+                getString(R.string.cache_clear_all_confirm), true,
+                () -> Dialogs.showConfirm(this,
+                        getString(R.string.cache_clear_all_step2_title),
+                        getString(R.string.cache_clear_all_step2_body),
+                        getString(R.string.cache_clear_all_confirm), true,
+                        () -> runMutation(new String[]{
+                                "cache", "clear", "dependencies",
+                                "--format=json"},
+                                json -> freedToast(json, getString(
+                                        R.string.cache_cleared,
+                                        getString(R.string
+                                                .cache_cat_dependencies),
+                                        formatBytes(json.optLong(
+                                                "freedBytes", 0)))))));
     }
 
     private interface MutationDone {
@@ -815,13 +921,6 @@ public class CacheActivity extends Activity {
         Toast.makeText(this, freed > 0 ? message
                         : getString(R.string.cache_nothing_freed),
                 Toast.LENGTH_LONG).show();
-    }
-
-    private void tintDestructive(AlertDialog dialog) {
-        Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (positive != null) {
-            positive.setTextColor(getColor(R.color.aixfy_error));
-        }
     }
 
     // ------------------------------------------------------------------
@@ -903,14 +1002,55 @@ public class CacheActivity extends Activity {
                 value, getResources().getDisplayMetrics()));
     }
 
+    private GradientDrawable rounded(int color, int radiusDp, int strokeColor) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radiusDp));
+        bg.setStroke(dp(1), strokeColor);
+        return bg;
+    }
+
+    private View divider() {
+        View divider = new View(this);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        params.leftMargin = dp(16);
+        params.rightMargin = dp(16);
+        divider.setLayoutParams(params);
+        divider.setBackgroundColor(CARD_BORDER);
+        return divider;
+    }
+
+    private int categoryIcon(String name) {
+        switch (name) {
+            case "dependencies": return R.drawable.ic_inventory;
+            case "build": return R.drawable.ic_code;
+            case "index": return R.drawable.ic_search;
+            case "gradle": return R.drawable.ic_refresh;
+            case "project": return R.drawable.ic_folder;
+            default: return R.drawable.ic_delete;
+        }
+    }
+
+    private int categoryTint(String name) {
+        switch (name) {
+            case "dependencies": return TEAL;
+            case "build": return 0xFF64B5F6;
+            case "index": return 0xFFFFB74D;
+            case "gradle": return 0xFF81C784;
+            case "project": return 0xFFBA68C8;
+            default: return MUTED;
+        }
+    }
+
     private LinearLayout card() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(R.drawable.bg_card);
+        card.setBackground(rounded(CARD_BG, 20, CARD_BORDER));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(8);
+        params.topMargin = dp(12);
         card.setLayoutParams(params);
         return card;
     }
@@ -934,11 +1074,14 @@ public class CacheActivity extends Activity {
 
     private void addSectionHeader(int titleRes) {
         TextView header = text(titleRes, R.style.Text_Aixfy_SectionHeader);
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        header.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        header.setTextColor(TEXT);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(24);
-        params.bottomMargin = dp(4);
+        params.bottomMargin = dp(2);
         header.setLayoutParams(params);
         container.addView(header);
     }

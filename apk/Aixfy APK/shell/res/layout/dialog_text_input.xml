@@ -1,16 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Dialog input field: dark rounded box, teal border added in Dialogs. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:padding="@dimen/space_4">
+    android:orientation="vertical">
 
     <EditText
         android:id="@+id/input_text"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="52dp"
+        android:background="@drawable/bg_text_field"
+        android:fontFamily="monospace"
+        android:hint=""
         android:imeOptions="actionDone"
         android:inputType="textUri"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
         android:singleLine="true"
-        style="@style/Widget.Aixfy.EditText" />
+        android:textColor="#F2F4F8"
+        android:textColorHint="#9AA3B2"
+        android:textSize="15sp" />
 </LinearLayout>

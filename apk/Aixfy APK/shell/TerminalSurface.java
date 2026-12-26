@@ -51,9 +51,10 @@ final class TerminalSurface extends View {
         void onSizeChanged(int cols, int rows);
     }
 
-    static final int BG = 0xFF141218;
-    static final int FG = 0xFFE6E0E9;
-    private static final int CURSOR = 0xFFB39DDB;
+    // Stitch palette: bg #111317, text #F2F4F8, teal cursor.
+    static final int BG = 0xFF111317;
+    static final int FG = 0xFFF2F4F8;
+    private static final int CURSOR = 0xFF48F5E2;
 
     private final TerminalEmulator emulator;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

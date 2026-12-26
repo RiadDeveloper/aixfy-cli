@@ -16,5 +16,8 @@
         <item name="android:windowExitTransition">@transition/fade_slide</item>
         <item name="android:alertDialogTheme">@style/Theme.Aixfy.Dialog</item>
         <item name="android:dialogTheme">@style/Theme.Aixfy.Dialog</item>
+        <item name="android:popupMenuStyle">@style/Theme.Aixfy.Popup</item>
+        <item name="android:listPopupWindowStyle">@style/Theme.Aixfy.ListPopup</item>
+        <item name="android:colorControlHighlight">#2648F5E2</item>
     </style>
 </resources>

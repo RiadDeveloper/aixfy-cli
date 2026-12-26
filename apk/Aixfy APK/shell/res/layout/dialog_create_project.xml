@@ -1,15 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Create project dialog (Stitch): headline + subtitle + close,
-     three fields, language as a 3-column selectable grid, Cancel/Create. -->
+<!-- New Project (Stitch): back + title, fields card, language
+     cards, teal Create button. Backgrounds are set in code. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:padding="@dimen/space_4">
+    android:background="#111317">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical">
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingTop="18dp"
+        android:paddingBottom="22dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -17,139 +21,292 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/create_title_short"
-                    android:textColor="@color/aixfy_on_surface"
-                    android:textSize="20sp"
-                    android:fontFamily="sans-serif-medium" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_1"
-                    android:text="@string/create_subtitle"
-                    style="@style/Text.Aixfy.Body" />
-            </LinearLayout>
-
             <ImageButton
                 android:id="@+id/btn_create_close"
-                android:layout_width="@dimen/icon_button_size"
-                android:layout_height="@dimen/icon_button_size"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
                 android:contentDescription="@string/close"
-                android:src="@drawable/ic_close"
-                android:tint="@color/aixfy_on_surface" />
+                android:padding="11dp"
+                android:src="@drawable/ic_arrow_back"
+                android:tint="#FFFFFF" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="14dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="New Project"
+                android:textColor="#FFFFFF"
+                android:textSize="22sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/create_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/create_name"
+                android:textColor="#A8ADB5"
+                android:textSize="14sp" />
+            <EditText
+                android:id="@+id/input_name"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:layout_marginTop="8dp"
+                android:hint="@string/create_name_hint"
+                android:imeOptions="actionNext"
+                android:inputType="textCapWords"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:singleLine="true"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#6E747D"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="@string/create_package"
+                android:textColor="#A8ADB5"
+                android:textSize="14sp" />
+            <EditText
+                android:id="@+id/input_package"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:layout_marginTop="8dp"
+                android:hint="@string/create_package_hint"
+                android:imeOptions="actionNext"
+                android:inputType="textUri"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:singleLine="true"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#6E747D"
+                android:textSize="15sp"
+                android:typeface="monospace" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="@string/create_author"
+                android:textColor="#A8ADB5"
+                android:textSize="14sp" />
+            <EditText
+                android:id="@+id/input_author"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:layout_marginTop="8dp"
+                android:hint="@string/create_author_hint"
+                android:imeOptions="actionDone"
+                android:inputType="textPersonName"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:singleLine="true"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#6E747D"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="Location"
+                android:textColor="#A8ADB5"
+                android:textSize="14sp" />
+            <LinearLayout
+                android:id="@+id/create_location_box"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:contentDescription="Location"
+                    android:src="@drawable/ic_folder"
+                    android:tint="#A8ADB5" />
+                <TextView
+                    android:id="@+id/txt_create_location"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:ellipsize="middle"
+                    android:singleLine="true"
+                    android:textColor="#D7DADE"
+                    android:textSize="14sp"
+                    android:typeface="monospace" />
+            </LinearLayout>
         </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_4"
-            android:text="@string/create_name"
-            style="@style/Text.Aixfy.Label" />
-        <EditText
-            android:id="@+id/input_name"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_1"
-            android:hint="@string/create_name_hint"
-            android:imeOptions="actionNext"
-            android:inputType="textCapWords"
-            android:singleLine="true"
-            style="@style/Widget.Aixfy.EditText" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_3"
-            android:text="@string/create_package"
-            style="@style/Text.Aixfy.Label" />
-        <EditText
-            android:id="@+id/input_package"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_1"
-            android:hint="@string/create_package_hint"
-            android:imeOptions="actionNext"
-            android:inputType="textUri"
-            android:singleLine="true"
-            android:typeface="monospace"
-            style="@style/Widget.Aixfy.EditText" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_3"
-            android:text="@string/create_author"
-            style="@style/Text.Aixfy.Label" />
-        <EditText
-            android:id="@+id/input_author"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_1"
-            android:hint="@string/create_author_hint"
-            android:imeOptions="actionDone"
-            android:inputType="textPersonName"
-            android:singleLine="true"
-            style="@style/Widget.Aixfy.EditText" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_3"
+            android:layout_marginTop="22dp"
             android:text="@string/create_language"
-            style="@style/Text.Aixfy.Label" />
+            android:textColor="#A8ADB5"
+            android:textSize="15sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_1"
+            android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
-            <Button
+            <LinearLayout
                 android:id="@+id/btn_lang_java"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="104dp"
                 android:layout_weight="1"
-                android:background="@drawable/bg_lang_selected"
-                android:text="Java"
-                android:textColor="@color/aixfy_primary"
-                android:textSize="14sp"
-                android:typeface="monospace"
-                android:textAllCaps="false" />
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+                <ImageView
+                    android:id="@+id/img_lang_java"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:contentDescription="Java"
+                    android:src="@drawable/ic_code"
+                    android:tint="#FFB454" />
+                <TextView
+                    android:id="@+id/txt_lang_java"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Java"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+                <TextView
+                    android:id="@+id/txt_lang_java_sub"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="JDK 17"
+                    android:textColor="#A8ADB5"
+                    android:textSize="13sp" />
+            </LinearLayout>
 
-            <Button
+            <LinearLayout
                 android:id="@+id/btn_lang_kotlin"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="104dp"
+                android:layout_marginStart="12dp"
                 android:layout_weight="1"
-                android:layout_marginStart="@dimen/space_2"
-                android:background="@drawable/bg_lang_unselected"
-                android:text="Kotlin"
-                android:textColor="@color/aixfy_on_surface"
-                android:textSize="14sp"
-                android:typeface="monospace"
-                android:textAllCaps="false" />
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+                <ImageView
+                    android:id="@+id/img_lang_kotlin"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:contentDescription="Kotlin"
+                    android:src="@drawable/ic_play"
+                    android:tint="#48F5E2" />
+                <TextView
+                    android:id="@+id/txt_lang_kotlin"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Kotlin"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+                <TextView
+                    android:id="@+id/txt_lang_kotlin_sub"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="2.4.21"
+                    android:textColor="#A8ADB5"
+                    android:textSize="13sp" />
+            </LinearLayout>
 
-            <Button
+            <LinearLayout
                 android:id="@+id/btn_lang_xtend"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="104dp"
+                android:layout_marginStart="12dp"
                 android:layout_weight="1"
-                android:layout_marginStart="@dimen/space_2"
-                android:background="@drawable/bg_lang_unselected"
-                android:text="Xtend"
-                android:textColor="@color/aixfy_on_surface"
-                android:textSize="14sp"
-                android:typeface="monospace"
-                android:textAllCaps="false" />
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+                <ImageView
+                    android:id="@+id/img_lang_xtend"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:contentDescription="Xtend"
+                    android:src="@drawable/ic_inventory"
+                    android:tint="#7CC7FF" />
+                <TextView
+                    android:id="@+id/txt_lang_xtend"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Xtend"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+                <TextView
+                    android:id="@+id/txt_lang_xtend_sub"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="DSL"
+                    android:textColor="#A8ADB5"
+                    android:textSize="13sp" />
+            </LinearLayout>
         </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btn_create_project"
+            android:layout_width="match_parent"
+            android:layout_height="60dp"
+            android:layout_marginTop="22dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="@string/create_button"
+                android:src="@drawable/ic_folder_open"
+                android:tint="#06231F" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="9dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="Create Project"
+                android:textColor="#06231F"
+                android:textSize="17sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btn_create_cancel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="14dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="8dp"
+            android:text="@string/create_cancel"
+            android:textColor="#A8ADB5"
+            android:textSize="15sp" />
     </LinearLayout>
 </ScrollView>

@@ -9,7 +9,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/aixfy_surface"
+    android:background="#111317"
     android:orientation="vertical">
 
     <LinearLayout
@@ -27,14 +27,16 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/back"
             android:src="@drawable/ic_arrow_back"
-            android:tint="@color/aixfy_on_surface" />
+            android:tint="#E2E2E8" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="@string/cache_title"
-            style="@style/Text.Aixfy.Title" />
+            android:textColor="#F2F4F8"
+            android:textSize="20sp"
+            android:fontFamily="sans-serif-medium" />
 
         <ImageButton
             android:id="@+id/btn_refresh"
@@ -43,7 +45,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/cache_refresh"
             android:src="@drawable/ic_refresh"
-            android:tint="@color/aixfy_on_surface" />
+            android:tint="#E2E2E8" />
     </LinearLayout>
 
     <FrameLayout
@@ -61,8 +63,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingStart="@dimen/space_4"
-                android:paddingEnd="@dimen/space_4"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
                 android:paddingBottom="@dimen/space_8" />
         </ScrollView>
 
@@ -71,7 +73,7 @@
             android:id="@+id/cache_loading"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/aixfy_scrim"
+            android:background="#CC111317"
             android:gravity="center"
             android:orientation="vertical"
             android:visibility="gone">
@@ -79,7 +81,7 @@
             <ProgressBar
                 android:layout_width="40dp"
                 android:layout_height="40dp"
-                android:indeterminateTint="@color/aixfy_primary" />
+                android:indeterminateTint="#48F5E2" />
 
             <TextView
                 android:id="@+id/txt_cache_loading"
@@ -87,8 +89,8 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/space_3"
                 android:text="@string/cache_loading"
-                android:textColor="@color/aixfy_on_surface"
-                style="@style/Text.Aixfy.Body" />
+                android:textColor="#E2E2E8"
+                android:textSize="15sp" />
         </LinearLayout>
 
         <!-- Error: the real reason from the CLI + Retry. -->
@@ -106,7 +108,9 @@
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:text="@string/cache_error_title"
-                style="@style/Text.Aixfy.Title" />
+                android:textColor="#F2F4F8"
+                android:textSize="20sp"
+                android:fontFamily="sans-serif-medium" />
 
             <TextView
                 android:id="@+id/txt_cache_error"
@@ -115,7 +119,8 @@
                 android:layout_marginTop="@dimen/space_2"
                 android:gravity="center"
                 android:textIsSelectable="true"
-                style="@style/Text.Aixfy.Body" />
+                android:textColor="#9AA3B2"
+                android:textSize="14sp" />
 
             <Button
                 android:id="@+id/btn_cache_retry"

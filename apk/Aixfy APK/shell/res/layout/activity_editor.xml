@@ -1,14 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  EditorActivity (Stitch Code Editor, 2026-12-09): top toolbar (back,
-  project name, Save, Build/play teal icon, Terminal toggle, overflow
-  menu), left resizable EXPLORER sidebar with the file tree, tabs row,
-  code area (surface-container-lowest), collapsible terminal panel
-  hidden by default, Problems panel. NO bottom key row, NO bottom
-  BUILD/SHARE bar, NO action row — Find/Check/Problems/Goto/Quick
-  Open/Search/Undo/Redo/Export live in the toolbar overflow menu.
-  The tree is a plain ListView (no androidx / RecyclerView — see
-  DESIGN.md); rows are indented by depth in code.
+  Editor (Stitch design): back, project name + branch, problems icon
+  with red count (always shown), teal Run pill. Tabs with a coloured
+  dot and a teal underline on the active one, breadcrumb, code area
+  with gutter, Terminal / Output / Debug panel at the bottom.
+  Explorer drawer, Search panel, Problems panel (Errors / Warnings
+  tabs) and the file preview follow their Stitch screens. Dark
+  palette: bg #111317, card #1A1D24, teal #48F5E2 (values-night).
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -16,196 +14,313 @@
     android:background="@color/aixfy_surface"
     android:orientation="vertical">
 
-    <!-- Toolbar -->
+    <!-- Top bar -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="@dimen/toolbar_height"
+        android:layout_height="wrap_content"
         android:background="@color/aixfy_surface_container_low"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="@dimen/space_1"
-        android:paddingEnd="@dimen/space_1">
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp">
 
         <ImageButton
             android:id="@+id/btn_back"
-            android:layout_width="@dimen/icon_button_size"
-            android:layout_height="@dimen/icon_button_size"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_card"
             android:contentDescription="@string/back"
+            android:padding="10dp"
             android:src="@drawable/ic_arrow_back"
             android:tint="@color/aixfy_on_surface" />
 
-        <ImageButton
-            android:id="@+id/btn_explorer_toggle"
-            android:layout_width="@dimen/icon_button_size"
-            android:layout_height="@dimen/icon_button_size"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/editor_sidebar_show"
-            android:src="@drawable/ic_folder_open"
-            android:tint="@color/aixfy_on_surface" />
-
-        <TextView
-            android:id="@+id/txt_project_title"
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:singleLine="true"
-            style="@style/Text.Aixfy.Title" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/txt_project_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="@color/aixfy_on_surface"
+                android:textSize="17sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/txt_project_branch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="@color/aixfy_on_surface_variant"
+                android:textSize="12sp"
+                android:typeface="monospace"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <!-- Auto-save indicator (AutosaveHelper drives this). -->
         <TextView
             android:id="@+id/txt_save_status"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="@dimen/space_2"
+            android:layout_marginEnd="8dp"
             android:background="@drawable/bg_saved_pill"
-            android:paddingStart="@dimen/space_2"
-            android:paddingEnd="@dimen/space_2"
-            android:paddingTop="@dimen/space_1"
-            android:paddingBottom="@dimen/space_1"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
             android:text="@string/editor_saved"
             android:textColor="@color/aixfy_success"
             android:textSize="12sp"
             android:fontFamily="sans-serif-medium"
             android:visibility="gone" />
 
-        <!-- Problems badge: red icon + count in the title bar
-             whenever problems exist; tap to open/close the panel,
-             so a closed panel is always one tap away. -->
-        <LinearLayout
-            android:id="@+id/btn_problems_badge"
-            android:layout_width="wrap_content"
-            android:layout_height="@dimen/icon_button_size"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/editor_problems"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="@dimen/space_1"
-            android:paddingEnd="@dimen/space_2">
+        <ImageButton
+            android:id="@+id/btn_explorer_toggle"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_card"
+            android:contentDescription="@string/editor_sidebar_show"
+            android:padding="10dp"
+            android:src="@drawable/ic_folder_open"
+            android:tint="@color/aixfy_on_surface_variant" />
 
-            <ImageView
-                android:id="@+id/img_problems_badge"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:src="@drawable/ic_problem"
-                android:tint="@color/aixfy_error" />
+        <!-- Problems: icon in a card, red count badge on its corner.
+             Always visible; tap opens / closes the panel. -->
+        <FrameLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp">
+
+            <LinearLayout
+                android:id="@+id/btn_problems_badge"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginTop="6dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_card"
+                android:contentDescription="@string/editor_problems"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/img_problems_badge"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:src="@drawable/ic_problem"
+                    android:tint="@color/aixfy_on_surface" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/txt_problems_badge_count"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="2dp"
-                android:textColor="@color/aixfy_error"
-                android:textSize="14sp"
+                android:layout_gravity="top|end"
+                android:gravity="center"
+                android:minWidth="18dp"
+                android:minHeight="18dp"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:text="0"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
                 android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
+        </FrameLayout>
 
         <ImageButton
             android:id="@+id/btn_save"
-            android:layout_width="@dimen/icon_button_size"
-            android:layout_height="@dimen/icon_button_size"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_card"
             android:contentDescription="@string/editor_save"
+            android:padding="10dp"
             android:src="@drawable/ic_save"
             android:tint="@color/aixfy_on_surface"
             android:visibility="gone" />
 
-        <ImageButton
+        <!-- Run: the teal pill from the design. Builds the project. -->
+        <LinearLayout
             android:id="@+id/btn_build"
-            android:layout_width="@dimen/icon_button_size"
-            android:layout_height="@dimen/icon_button_size"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_button_primary"
             android:contentDescription="@string/editor_build"
-            android:src="@drawable/ic_play"
-            android:tint="@color/aixfy_primary" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingEnd="18dp">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/ic_play"
+                android:tint="@color/aixfy_on_primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="Run"
+                android:textColor="@color/aixfy_on_primary"
+                android:textSize="15sp"
+                android:fontFamily="sans-serif-medium" />
+        </LinearLayout>
 
         <ImageButton
             android:id="@+id/btn_terminal_toggle"
-            android:layout_width="@dimen/icon_button_size"
-            android:layout_height="@dimen/icon_button_size"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_card"
             android:contentDescription="@string/editor_terminal"
+            android:padding="10dp"
             android:src="@drawable/ic_terminal"
-            android:tint="@color/aixfy_on_surface" />
+            android:tint="@color/aixfy_on_surface_variant" />
 
         <ImageButton
             android:id="@+id/btn_editor_menu"
-            android:layout_width="@dimen/icon_button_size"
-            android:layout_height="@dimen/icon_button_size"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_card"
             android:contentDescription="@string/editor_menu"
+            android:padding="10dp"
             android:src="@drawable/ic_more_vert"
-            android:tint="@color/aixfy_on_surface" />
+            android:tint="@color/aixfy_on_surface_variant" />
     </LinearLayout>
 
-    <!-- Body: sidebar + editor column. -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:alpha="0.5"
+        android:background="@color/aixfy_outline_variant" />
+
+    <!-- Body: explorer drawer + editor column. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:orientation="horizontal">
 
-        <!-- Left sidebar: EXPLORER + file tree. -->
+        <!-- File Explorer drawer -->
         <LinearLayout
             android:id="@+id/sidebar"
             android:layout_width="@dimen/sidebar_width"
             android:layout_height="match_parent"
-            android:background="@color/aixfy_surface_container_low"
+            android:background="@color/aixfy_surface"
             android:orientation="vertical">
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingStart="@dimen/space_3"
-                android:paddingEnd="@dimen/space_1">
+                android:paddingStart="12dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="6dp">
 
                 <TextView
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="@string/editor_explorer"
-                    style="@style/Text.Aixfy.SectionHeader" />
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:text="File Explorer"
+                    android:textColor="@color/aixfy_on_surface"
+                    android:textSize="16sp"
+                    android:fontFamily="sans-serif-medium" />
 
                 <ImageButton
                     android:id="@+id/btn_add_file"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_card"
                     android:contentDescription="@string/editor_add_file"
+                    android:padding="9dp"
                     android:src="@drawable/ic_add"
-                    android:tint="@color/aixfy_on_surface_variant" />
+                    android:tint="@color/aixfy_primary" />
 
                 <ImageButton
                     android:id="@+id/btn_add_folder"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_card"
                     android:contentDescription="@string/editor_add_folder"
+                    android:padding="9dp"
                     android:src="@drawable/ic_folder"
-                    android:tint="@color/aixfy_on_surface_variant" />
+                    android:tint="@color/aixfy_on_surface" />
 
                 <ImageButton
                     android:id="@+id/btn_delete"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_card"
                     android:contentDescription="@string/editor_delete"
+                    android:padding="9dp"
                     android:src="@drawable/ic_delete"
-                    android:tint="@color/aixfy_on_surface_variant"
+                    android:tint="@color/aixfy_error"
                     android:visibility="gone" />
 
                 <ImageButton
                     android:id="@+id/btn_sidebar_toggle"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="6dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/editor_sidebar_hide"
+                    android:padding="8dp"
                     android:src="@drawable/ic_chevron_left"
                     android:tint="@color/aixfy_on_surface_variant" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/txt_explorer_path"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="start"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="8dp"
+                android:singleLine="true"
+                android:textColor="@color/aixfy_on_surface_variant"
+                android:textSize="12sp"
+                android:typeface="monospace" />
+
+            <EditText
+                android:id="@+id/edt_explorer_filter"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_text_field"
+                android:hint="Filter workspace tree…"
+                android:imeOptions="flagNoExtractUi|flagNoFullscreen"
+                android:inputType="text|textNoSuggestions"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:singleLine="true"
+                android:textColor="@color/aixfy_on_surface"
+                android:textColorHint="@color/aixfy_outline"
+                android:textSize="13sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:alpha="0.5"
+                android:background="@color/aixfy_outline_variant" />
 
             <ListView
                 android:id="@+id/list_files"
@@ -214,18 +329,91 @@
                 android:layout_weight="1"
                 android:divider="@null"
                 android:dividerHeight="0dp"
-                android:paddingStart="@dimen/space_2"
-                android:paddingEnd="@dimen/space_2" />
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:alpha="0.5"
+                android:background="@color/aixfy_outline_variant" />
+
+            <!-- Explorer bottom bar: Tree / Collapse / Sync / More -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@color/aixfy_surface_container_low"
+                android:orientation="horizontal"
+                android:paddingTop="6dp"
+                android:paddingBottom="8dp">
+
+                <TextView
+                    android:id="@+id/btn_explorer_tree"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:gravity="center"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
+                    android:text="Tree"
+                    android:textColor="@color/aixfy_primary"
+                    android:textSize="12sp"
+                    android:fontFamily="sans-serif-medium" />
+
+                <TextView
+                    android:id="@+id/btn_explorer_collapse"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:gravity="center"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
+                    android:text="Collapse"
+                    android:textColor="@color/aixfy_on_surface_variant"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btn_explorer_sync"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:gravity="center"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
+                    android:text="Sync"
+                    android:textColor="@color/aixfy_on_surface_variant"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btn_explorer_more"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:gravity="center"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
+                    android:text="More"
+                    android:textColor="@color/aixfy_on_surface_variant"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- Drag handle: resize the explorer sidebar (width remembered). -->
+        <!-- Drag handle: resize the explorer drawer (width remembered). -->
         <View
             android:id="@+id/sidebar_drag"
-            android:layout_width="14dp"
+            android:layout_width="10dp"
             android:layout_height="match_parent"
+            android:alpha="0.6"
             android:background="@color/aixfy_outline_variant" />
 
-        <!-- Right column: tabs, find bar, editor / viewer, terminal, problems. -->
+        <!-- Right column: tabs, search, breadcrumb, editor / preview,
+             terminal-output panel, problems panel. -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
@@ -237,7 +425,7 @@
                 android:id="@+id/scroll_tabs"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@color/aixfy_surface_container"
+                android:background="@color/aixfy_surface_container_low"
                 android:scrollbars="none"
                 android:visibility="gone">
 
@@ -245,8 +433,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
-                    android:paddingStart="@dimen/space_2"
-                    android:paddingEnd="@dimen/space_2">
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp">
 
                     <ImageButton
                         android:id="@+id/btn_sidebar_show"
@@ -255,6 +443,7 @@
                         android:layout_gravity="center_vertical"
                         android:background="?android:attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/editor_sidebar_show"
+                        android:padding="10dp"
                         android:src="@drawable/ic_folder_open"
                         android:tint="@color/aixfy_on_surface_variant"
                         android:visibility="gone" />
@@ -267,122 +456,252 @@
                 </LinearLayout>
             </HorizontalScrollView>
 
-            <!-- Find in file (+ replace) -->
+            <!-- Search & Quick Open panel (find / replace in file) -->
             <LinearLayout
                 android:id="@+id/find_bar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@color/aixfy_surface_container"
+                android:background="@color/aixfy_surface"
                 android:orientation="vertical"
-                android:paddingStart="@dimen/space_4"
-                android:paddingEnd="@dimen/space_4"
-                android:paddingBottom="@dimen/space_2"
                 android:visibility="gone">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
                     android:orientation="horizontal">
 
-                    <EditText
-                        android:id="@+id/edt_find"
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:hint="@string/editor_find_hint"
-                        android:inputType="text"
-                        android:singleLine="true" />
+                        android:orientation="vertical">
 
-                    <Button
-                        android:id="@+id/btn_find_case"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:minHeight="44dp"
-                        android:text="@string/editor_case_sensitive"
-                        style="@style/Widget.Aixfy.Button.Outlined" />
+                        <TextView
+                            android:id="@+id/btn_search_tab_find"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:gravity="center"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="@string/editor_find"
+                            android:textColor="@color/aixfy_primary"
+                            android:textSize="14sp"
+                            android:fontFamily="sans-serif-medium" />
 
-                    <Button
-                        android:id="@+id/btn_find_prev"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:minHeight="44dp"
-                        android:text="@string/editor_find_prev"
-                        style="@style/Widget.Aixfy.Button.Outlined" />
+                        <View
+                            android:id="@+id/view_search_tab_find_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@color/aixfy_primary" />
+                    </LinearLayout>
 
-                    <Button
-                        android:id="@+id/btn_find_next"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="@dimen/space_1"
-                        android:minHeight="44dp"
-                        android:text="@string/editor_find_next"
-                        style="@style/Widget.Aixfy.Button.Outlined" />
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
 
-                    <Button
-                        android:id="@+id/btn_find_close"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="@dimen/space_1"
-                        android:minHeight="44dp"
-                        android:text="@string/editor_find_close"
-                        style="@style/Widget.Aixfy.Button.Outlined" />
+                        <TextView
+                            android:id="@+id/btn_search_tab_replace"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:gravity="center"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="@string/editor_replace"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="14sp" />
+
+                        <View
+                            android:id="@+id/view_search_tab_replace_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@android:color/transparent" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/btn_search_tab_quick"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:gravity="center"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="Quick Open"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="14sp" />
+
+                        <View
+                            android:id="@+id/view_search_tab_quick_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@android:color/transparent" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:layout_margin="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="12dp">
 
-                    <EditText
-                        android:id="@+id/edt_replace"
-                        android:layout_width="0dp"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:hint="@string/editor_replace_hint"
-                        android:inputType="text"
-                        android:singleLine="true" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-                    <Button
-                        android:id="@+id/btn_replace"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:minHeight="44dp"
-                        android:text="@string/editor_replace"
-                        style="@style/Widget.Aixfy.Button.Outlined" />
+                        <EditText
+                            android:id="@+id/edt_find"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_text_field"
+                            android:hint="@string/editor_find_hint"
+                            android:imeOptions="flagNoExtractUi|flagNoFullscreen"
+                            android:inputType="text|textNoSuggestions"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:singleLine="true"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textColorHint="@color/aixfy_outline"
+                            android:textSize="14sp"
+                            android:typeface="monospace" />
 
-                    <Button
-                        android:id="@+id/btn_replace_all"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="@dimen/space_1"
-                        android:minHeight="44dp"
-                        android:text="@string/editor_replace_all"
-                        style="@style/Widget.Aixfy.Button.Outlined" />
+                        <Button
+                            android:id="@+id/btn_find_case"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="8dp"
+                            android:minHeight="40dp"
+                            android:minWidth="44dp"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:text="@string/editor_case_sensitive"
+                            style="@style/Widget.Aixfy.Button.Tonal" />
+
+                        <Button
+                            android:id="@+id/btn_find_prev"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="6dp"
+                            android:contentDescription="@string/editor_find_prev"
+                            android:minHeight="40dp"
+                            android:minWidth="40dp"
+                            android:paddingStart="8dp"
+                            android:paddingEnd="8dp"
+                            android:text="↑"
+                            style="@style/Widget.Aixfy.Button.Outlined" />
+
+                        <Button
+                            android:id="@+id/btn_find_next"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="6dp"
+                            android:contentDescription="@string/editor_find_next"
+                            android:minHeight="40dp"
+                            android:minWidth="40dp"
+                            android:paddingStart="8dp"
+                            android:paddingEnd="8dp"
+                            android:text="↓"
+                            style="@style/Widget.Aixfy.Button.Outlined" />
+
+                        <Button
+                            android:id="@+id/btn_find_close"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="6dp"
+                            android:minHeight="40dp"
+                            android:minWidth="40dp"
+                            android:paddingStart="8dp"
+                            android:paddingEnd="8dp"
+                            android:text="@string/editor_find_close"
+                            style="@style/Widget.Aixfy.Button.Outlined" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/edt_replace"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_text_field"
+                            android:hint="@string/editor_replace_hint"
+                            android:imeOptions="flagNoExtractUi|flagNoFullscreen"
+                            android:inputType="text|textNoSuggestions"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:singleLine="true"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textColorHint="@color/aixfy_outline"
+                            android:textSize="14sp"
+                            android:typeface="monospace" />
+
+                        <Button
+                            android:id="@+id/btn_replace"
+                            android:layout_width="wrap_content"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="8dp"
+                            android:minHeight="44dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="@string/editor_replace"
+                            style="@style/Widget.Aixfy.Button.Outlined" />
+
+                        <Button
+                            android:id="@+id/btn_replace_all"
+                            android:layout_width="wrap_content"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="8dp"
+                            android:minHeight="44dp"
+                            android:paddingStart="16dp"
+                            android:paddingEnd="16dp"
+                            android:text="Replace All"
+                            style="@style/Widget.Aixfy.Button.Primary" />
+                    </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
 
-
-            <!-- Breadcrumb: active file path relative to the project
-                 (src › com › Foo.java), set in code. -->
+            <!-- Breadcrumb: active file path, last part bright. -->
             <TextView
                 android:id="@+id/txt_breadcrumb"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@color/aixfy_editor_bg"
+                android:background="@color/aixfy_surface"
                 android:ellipsize="start"
-                android:paddingStart="@dimen/space_4"
-                android:paddingEnd="@dimen/space_4"
-                android:paddingTop="@dimen/space_1"
-                android:paddingBottom="@dimen/space_1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
                 android:singleLine="true"
-                android:textColor="@color/aixfy_outline"
-                android:textSize="11sp"
+                android:textColor="@color/aixfy_on_surface_variant"
+                android:textSize="12sp"
                 android:typeface="monospace"
                 android:visibility="gone" />
 
-            <!-- Editor pane -->
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:alpha="0.5"
+                android:background="@color/aixfy_outline_variant" />
+
+            <!-- Code area: gutter + editor -->
             <LinearLayout
                 android:id="@+id/editor_pane"
                 android:layout_width="match_parent"
@@ -397,7 +716,7 @@
                     android:layout_height="match_parent"
                     android:background="@color/aixfy_editor_gutter"
                     android:gravity="end"
-                    android:paddingEnd="@dimen/space_2"
+                    android:paddingEnd="10dp"
                     android:paddingTop="12dp"
                     android:textColor="@color/aixfy_editor_gutter_text"
                     android:lineSpacingMultiplier="1.3"
@@ -429,64 +748,514 @@
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
+                android:background="@color/aixfy_editor_bg"
                 android:gravity="center"
                 android:text="@string/editor_empty_file"
                 android:visibility="gone"
                 style="@style/Text.Aixfy.Body" />
 
-            <!-- Image / binary viewer (any file type is viewable). -->
+            <!-- File preview: image card, zoom bar, info card,
+                 Share / Open in Editor. Binary files show the same
+                 frame with their real size and format. -->
             <LinearLayout
                 android:id="@+id/viewer_pane"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
-                android:background="@color/aixfy_editor_bg"
-                android:gravity="center"
+                android:background="@color/aixfy_surface"
                 android:orientation="vertical"
+                android:padding="16dp"
                 android:visibility="gone">
 
-                <ImageView
-                    android:id="@+id/img_viewer"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:adjustViewBounds="true"
-                    android:scaleType="fitCenter"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/txt_viewer_info"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center"
-                    android:padding="@dimen/space_4"
-                    style="@style/Text.Aixfy.Mono" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/txt_viewer_name"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textSize="15sp"
+                            android:typeface="monospace" />
+
+                        <TextView
+                            android:id="@+id/txt_viewer_path"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="start"
+                            android:singleLine="true"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="12sp"
+                            android:typeface="monospace" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_saved_pill"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp"
+                        android:text="PREVIEW"
+                        android:textColor="@color/aixfy_primary"
+                        android:textSize="11sp"
+                        android:fontFamily="sans-serif-medium" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_marginTop="14dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="12dp">
+
+                    <ImageView
+                        android:id="@+id/img_viewer"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:adjustViewBounds="true"
+                        android:background="@color/aixfy_editor_bg"
+                        android:scaleType="fitCenter"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/txt_viewer_info"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:padding="16dp"
+                        android:textColor="@color/aixfy_on_surface_variant"
+                        android:textSize="14sp"
+                        android:typeface="monospace" />
+
+                    <!-- Zoom bar -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_text_field"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp">
+
+                        <TextView
+                            android:id="@+id/btn_viewer_zoom_out"
+                            android:layout_width="44dp"
+                            android:layout_height="40dp"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="Zoom out"
+                            android:gravity="center"
+                            android:text="−"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="20sp" />
+
+                        <TextView
+                            android:id="@+id/txt_viewer_zoom"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:text="100%"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textSize="13sp"
+                            android:typeface="monospace" />
+
+                        <TextView
+                            android:id="@+id/btn_viewer_zoom_in"
+                            android:layout_width="44dp"
+                            android:layout_height="40dp"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="Zoom in"
+                            android:gravity="center"
+                            android:text="+"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="20sp" />
+
+                        <TextView
+                            android:id="@+id/btn_viewer_fit"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_chip"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:paddingTop="6dp"
+                            android:paddingBottom="6dp"
+                            android:text="Fit"
+                            android:textColor="@color/aixfy_primary"
+                            android:textSize="13sp"
+                            android:fontFamily="sans-serif-medium" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Size / Dimensions / Format -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="horizontal"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Size"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/txt_viewer_size"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textSize="14sp"
+                            android:typeface="monospace" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Dimensions"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/txt_viewer_dims"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textSize="14sp"
+                            android:typeface="monospace" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Format"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/txt_viewer_format"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="@color/aixfy_primary"
+                            android:textSize="14sp"
+                            android:typeface="monospace" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btn_viewer_share"
+                        android:layout_width="0dp"
+                        android:layout_height="50dp"
+                        android:layout_weight="1"
+                        android:minHeight="50dp"
+                        android:text="Share"
+                        style="@style/Widget.Aixfy.Button.Tonal" />
+
+                    <Button
+                        android:id="@+id/btn_viewer_open"
+                        android:layout_width="0dp"
+                        android:layout_height="50dp"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:minHeight="50dp"
+                        android:text="Open in Editor"
+                        style="@style/Widget.Aixfy.Button.Primary" />
+                </LinearLayout>
             </LinearLayout>
 
-            <!-- Collapsible terminal panel (hidden by default):
-                 a real bash on a PTY, built by TerminalPanel. -->
+            <!-- Bottom panel: Terminal / Output / Debug tabs.
+                 Terminal is the real bash (TerminalPanel, added in
+                 code into layout_terminal_host); Output shows the
+                 check log + last build result; Debug lists the
+                 current diagnostics. -->
             <LinearLayout
                 android:id="@+id/panel_terminal"
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/terminal_panel_height"
+                android:background="@color/aixfy_surface_container_low"
                 android:orientation="vertical"
-                android:visibility="gone" />
+                android:visibility="gone">
 
-            <!-- Problems panel: drag the pill to resize (height
-                 remembered), long-press a problem to copy it and
-                 start selecting, tap a problem to jump to its line. -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="4dp">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/btn_panel_tab_terminal"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="@string/editor_terminal"
+                            android:textColor="@color/aixfy_primary"
+                            android:textSize="14sp"
+                            android:fontFamily="sans-serif-medium" />
+
+                        <View
+                            android:id="@+id/view_panel_tab_terminal_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@color/aixfy_primary" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/btn_panel_tab_output"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="Output"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="14sp" />
+
+                        <View
+                            android:id="@+id/view_panel_tab_output_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@android:color/transparent" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/btn_panel_tab_debug"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="Debug"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="14sp" />
+
+                        <View
+                            android:id="@+id/view_panel_tab_debug_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@android:color/transparent" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/btn_panel_collapse"
+                        android:layout_width="44dp"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Hide panel"
+                        android:gravity="center"
+                        android:text="⌄"
+                        android:textColor="@color/aixfy_on_surface_variant"
+                        android:textSize="18sp" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:alpha="0.5"
+                    android:background="@color/aixfy_outline_variant" />
+
+                <LinearLayout
+                    android:id="@+id/layout_terminal_host"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical" />
+
+                <!-- Build output / debug log -->
+                <LinearLayout
+                    android:id="@+id/panel_output"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical"
+                    android:padding="12dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/txt_output_title"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Build Output"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textSize="15sp"
+                            android:fontFamily="sans-serif-medium" />
+
+                        <TextView
+                            android:id="@+id/txt_output_status"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_saved_pill"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:textColor="@color/aixfy_primary"
+                            android:textSize="12sp"
+                            android:typeface="monospace"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <ScrollView
+                        android:id="@+id/scroll_output"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_marginTop="10dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_card"
+                        android:padding="12dp">
+
+                        <TextView
+                            android:id="@+id/txt_output_log"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:lineSpacingMultiplier="1.35"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textSize="12sp"
+                            android:typeface="monospace" />
+                    </ScrollView>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btn_output_clear"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_weight="1"
+                            android:minHeight="46dp"
+                            android:text="Clear"
+                            style="@style/Widget.Aixfy.Button.Tonal" />
+
+                        <Button
+                            android:id="@+id/btn_output_copy"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
+                            android:minHeight="46dp"
+                            android:text="Copy"
+                            style="@style/Widget.Aixfy.Button.Tonal" />
+
+                        <Button
+                            android:id="@+id/btn_output_rebuild"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
+                            android:minHeight="46dp"
+                            android:text="Rebuild"
+                            style="@style/Widget.Aixfy.Button.Primary" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Problems panel: Errors / Warnings tabs, drag the pill
+                 to resize, long-press copies + selects, tap jumps to
+                 the exact line. -->
             <LinearLayout
                 android:id="@+id/panel_problems"
                 android:layout_width="match_parent"
                 android:layout_height="200dp"
-                android:background="@color/aixfy_surface_container"
+                android:background="@color/aixfy_surface"
                 android:orientation="vertical"
                 android:visibility="gone">
 
                 <LinearLayout
                     android:id="@+id/problems_drag"
                     android:layout_width="match_parent"
-                    android:layout_height="28dp"
+                    android:layout_height="24dp"
                     android:contentDescription="@string/editor_problems_drag"
                     android:gravity="center"
                     android:orientation="horizontal">
@@ -502,45 +1271,123 @@
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingStart="@dimen/space_4"
-                    android:paddingEnd="@dimen/space_2">
+                    android:paddingStart="16dp"
+                    android:paddingEnd="8dp">
 
                     <TextView
                         android:id="@+id/txt_problems_title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/editor_problems"
+                        android:textColor="@color/aixfy_on_surface"
+                        android:textSize="17sp"
+                        android:fontFamily="sans-serif-medium" />
+
+                    <TextView
+                        android:id="@+id/txt_problems_count"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
                         android:layout_weight="1"
-                        android:text="@string/editor_problems_none"
-                        style="@style/Text.Aixfy.Label" />
+                        android:gravity="end"
+                        android:textColor="@color/aixfy_on_surface_variant"
+                        android:textSize="12sp"
+                        android:typeface="monospace" />
 
                     <Button
                         android:id="@+id/btn_problems_select_all"
                         android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:minHeight="44dp"
+                        android:layout_height="40dp"
+                        android:minHeight="40dp"
                         android:text="@string/editor_problems_select_all"
                         android:visibility="gone"
                         style="@style/Widget.Aixfy.Button.Outlined" />
 
                     <ImageButton
                         android:id="@+id/btn_problems_copy"
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
                         android:background="?android:attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/editor_problems_copy_all"
+                        android:padding="9dp"
                         android:src="@drawable/ic_copy"
                         android:tint="@color/aixfy_on_surface_variant"
                         android:visibility="gone" />
 
                     <ImageButton
                         android:id="@+id/btn_problems_close"
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
                         android:background="?android:attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/editor_problems_close"
+                        android:padding="9dp"
                         android:src="@drawable/ic_close"
                         android:tint="@color/aixfy_on_surface_variant" />
                 </LinearLayout>
+
+                <!-- Errors / Warnings tabs -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/btn_problems_tab_errors"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:gravity="center"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="⊗  Errors 0"
+                            android:textColor="@color/aixfy_on_surface"
+                            android:textSize="14sp"
+                            android:fontFamily="sans-serif-medium" />
+
+                        <View
+                            android:id="@+id/view_problems_tab_errors_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@color/aixfy_primary" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/btn_problems_tab_warnings"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="?android:attr/selectableItemBackgroundBorderless"
+                            android:gravity="center"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp"
+                            android:text="⚠  Warnings 0"
+                            android:textColor="@color/aixfy_on_surface_variant"
+                            android:textSize="14sp" />
+
+                        <View
+                            android:id="@+id/view_problems_tab_warnings_line"
+                            android:layout_width="match_parent"
+                            android:layout_height="2dp"
+                            android:background="@android:color/transparent" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:alpha="0.5"
+                    android:background="@color/aixfy_outline_variant" />
 
                 <TextView
                     android:id="@+id/txt_problems_empty"
@@ -548,6 +1395,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:gravity="center"
+                    android:padding="16dp"
                     android:text="@string/editor_problems_empty"
                     android:textColor="@color/aixfy_on_surface_variant"
                     android:textSize="14sp"
@@ -558,10 +1406,12 @@
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
                     android:layout_weight="1"
-                    android:divider="@null"
-                    android:dividerHeight="0dp"
-                    android:paddingStart="@dimen/space_4"
-                    android:paddingEnd="@dimen/space_4" />
+                    android:divider="@android:color/transparent"
+                    android:dividerHeight="8dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

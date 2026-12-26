@@ -1,88 +1,111 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One project row (Stitch Home): 40dp icon square, name + mono
-     timestamp (+ last-build line), language badge, chevron. -->
+<!-- Recent project card (Stitch Home): icon square, name + time,
+     language dot + branch below. Card background is set in code. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="@dimen/space_2"
-    android:background="@drawable/bg_card"
+    android:layout_marginBottom="12dp"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:padding="@dimen/space_3">
+    android:padding="16dp">
 
     <FrameLayout
-        android:layout_width="@dimen/avatar_size"
-        android:layout_height="@dimen/avatar_size">
+        android:id="@+id/project_icon_box"
+        android:layout_width="54dp"
+        android:layout_height="54dp">
 
         <TextView
             android:id="@+id/txt_project_avatar"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@drawable/bg_avatar"
+            android:fontFamily="sans-serif-medium"
             android:gravity="center"
-            android:textColor="@color/aixfy_on_primary_container"
-            android:textSize="18sp"
-            android:fontFamily="sans-serif-medium" />
+            android:textColor="#48F5E2"
+            android:textSize="20sp" />
 
         <ImageView
             android:id="@+id/img_project_icon"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:contentDescription="@string/project_icon_desc"
+            android:padding="6dp"
             android:visibility="gone" />
     </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
         android:layout_weight="1"
-        android:layout_marginStart="@dimen/space_3"
         android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/txt_project_name"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:singleLine="true"
-            android:textColor="@color/aixfy_on_surface"
-            android:textSize="16sp"
-            android:fontFamily="sans-serif-medium" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/txt_project_modified"
-            android:layout_width="wrap_content"
+            <TextView
+                android:id="@+id/txt_project_name"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:singleLine="true"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/txt_project_modified"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:textColor="#A8ADB5"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_1"
-            style="@style/Text.Aixfy.Mono" />
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <View
+                android:id="@+id/lang_dot"
+                android:layout_width="9dp"
+                android:layout_height="9dp" />
+
+            <TextView
+                android:id="@+id/txt_project_lang"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="7dp"
+                android:textColor="#A8ADB5"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/txt_project_branch"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="#A8ADB5"
+                android:textSize="13sp"
+                android:typeface="monospace"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/txt_project_build"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:visibility="gone"
-            style="@style/Text.Aixfy.Mono" />
+            android:layout_marginTop="4dp"
+            android:textSize="12sp"
+            android:typeface="monospace"
+            android:visibility="gone" />
     </LinearLayout>
-
-    <TextView
-        android:id="@+id/txt_project_lang"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="@dimen/space_2"
-        android:background="@drawable/bg_badge_unknown"
-        android:paddingStart="@dimen/space_2"
-        android:paddingEnd="@dimen/space_2"
-        android:paddingTop="@dimen/space_1"
-        android:paddingBottom="@dimen/space_1"
-        android:textColor="@color/aixfy_on_surface_variant"
-        android:textSize="11sp"
-        android:typeface="monospace" />
-
-    <ImageView
-        android:layout_width="@dimen/icon_size"
-        android:layout_height="@dimen/icon_size"
-        android:layout_marginStart="@dimen/space_2"
-        android:src="@drawable/ic_chevron_right"
-        android:tint="@color/aixfy_outline"
-        android:contentDescription="@string/open_project" />
 </LinearLayout>

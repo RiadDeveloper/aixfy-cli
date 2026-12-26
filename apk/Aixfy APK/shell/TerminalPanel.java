@@ -42,10 +42,10 @@ final class TerminalPanel extends LinearLayout {
 
     private static final int MAX_SESSIONS = 4;
     private static final int FG = TerminalSurface.FG;
-    private static final int ACCENT = 0xFFB39DDB;
-    private static final int CHIP_BG = 0xFF2A2733;
-    private static final int CHIP_ACTIVE_BG = 0xFF4527A0;
-    private static final int DRAG_PILL = 0xFF79747E;
+    private static final int ACCENT = 0xFF48F5E2;
+    private static final int CHIP_BG = 0xFF22262F;
+    private static final int CHIP_ACTIVE_BG = 0xFF0B3D36;
+    private static final int DRAG_PILL = 0xFF3B4A47;
 
     /** Drag on the top pill; dy is measured from the drag start. */
     interface ResizeListener {
@@ -415,6 +415,9 @@ final class TerminalPanel extends LinearLayout {
             chipBg.setColor(other == s ? CHIP_ACTIVE_BG : CHIP_BG);
             chipBg.setCornerRadius(dp(14));
             other.chip.setBackground(chipBg);
+            if (!other.exited) {
+                other.chip.setTextColor(other == s ? ACCENT : FG);
+            }
         }
     }
 

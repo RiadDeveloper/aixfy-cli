@@ -1,19 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One Problems-panel row: selection checkbox (selection mode
-     only), severity dot, file:line, message. -->
+<!-- One Problems row, as a card: selection checkbox (selection
+     mode only), severity mark, message, then Ln / Col + path in
+     muted mono underneath. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="?android:attr/selectableItemBackground"
+    android:background="@drawable/bg_card"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingTop="@dimen/space_1"
-    android:paddingBottom="@dimen/space_1">
+    android:paddingStart="14dp"
+    android:paddingEnd="14dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="12dp">
 
     <CheckBox
         android:id="@+id/chk_problem_selected"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:buttonTint="#48F5E2"
         android:clickable="false"
         android:focusable="false"
         android:visibility="gone" />
@@ -22,29 +26,31 @@
         android:id="@+id/txt_problem_severity"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="●"
-        android:textSize="10sp" />
+        android:text="⊗"
+        android:textSize="17sp" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:layout_marginStart="@dimen/space_2"
+        android:layout_marginStart="12dp"
         android:orientation="vertical">
-
-        <TextView
-            android:id="@+id/txt_problem_location"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:textColor="@color/aixfy_primary"
-            android:textSize="13sp"
-            android:fontFamily="sans-serif-medium" />
 
         <TextView
             android:id="@+id/txt_problem_message"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:lineSpacingMultiplier="1.25"
             android:textColor="@color/aixfy_on_surface"
             android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/txt_problem_location"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/aixfy_on_surface_variant"
+            android:textSize="11sp"
+            android:typeface="monospace" />
     </LinearLayout>
 </LinearLayout>
