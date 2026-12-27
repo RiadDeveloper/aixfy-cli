@@ -139,6 +139,14 @@ func TestPushSafeNormalAndRepeat(t *testing.T) {
 	if bareHead(t, bare) != head || trackingHash(t, dir) != head.String() {
 		t.Fatal("first push must land with tracking ref")
 	}
+	configData, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(configData), `[branch "main"]`) ||
+		!strings.Contains(string(configData), "merge = refs/heads/main") {
+		t.Fatalf("first push must set branch upstream:\n%s", configData)
+	}
 	_ = os.Remove(filepath.Join(dir,
 		".git", "refs", "remotes", "origin", "main"))
 	if err := pushSafe(repo); err != git.NoErrAlreadyUpToDate {
@@ -146,6 +154,115 @@ func TestPushSafeNormalAndRepeat(t *testing.T) {
 	}
 	if trackingHash(t, dir) != head.String() {
 		t.Fatal("repeat push must heal the tracking ref")
+	}
+}
+
+func commitFile(t *testing.T, dir string, repo *git.Repository,
+	name, content, message string) plumbing.Hash {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name),
+		[]byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := wt.Commit(message, &git.CommitOptions{
+		Author: &object.Signature{Name: "Test", Email: "t@t.com", When: time.Now()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
+// Local behind the remote: the push must stop with the Sync
+// path in plain words, never a raw non-fast-forward error,
+// and tracking must reflect where the remote really is.
+func TestPushSafeBehindShowsSyncPath(t *testing.T) {
+	dir, bare, repo, _ := pushFixture(t)
+	if err := pushSafe(repo); err != nil {
+		t.Fatal(err)
+	}
+	otherDir := filepath.Join(t.TempDir(), "other")
+	other, err := git.PlainClone(otherDir, false,
+		&git.CloneOptions{URL: bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := commitFile(t, otherDir, other, "b.txt", "newer\n", "second")
+	if err := pushSafe(other); err != nil {
+		t.Fatal(err)
+	}
+	err = pushSafe(repo)
+	if err == nil {
+		t.Fatal("behind push must stop")
+	}
+	if strings.Contains(err.Error(), "non-fast-forward") {
+		t.Fatalf("raw error shown: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Sync (Pull + Push)") {
+		t.Fatalf("error must show the Sync path: %v", err)
+	}
+	if trackingHash(t, dir) != newer.String() {
+		t.Fatalf("tracking = %q, want remote %s", trackingHash(t, dir), newer)
+	}
+}
+
+// Both sides moved: same plain-words stop, remote untouched.
+func TestPushSafeDivergedShowsSyncPath(t *testing.T) {
+	dir, bare, repo, _ := pushFixture(t)
+	if err := pushSafe(repo); err != nil {
+		t.Fatal(err)
+	}
+	otherDir := filepath.Join(t.TempDir(), "other")
+	other, err := git.PlainClone(otherDir, false,
+		&git.CloneOptions{URL: bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteHead := commitFile(t, otherDir, other, "b.txt", "remote\n", "remote work")
+	if err := pushSafe(other); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, repo, "c.txt", "local\n", "local work")
+	err = pushSafe(repo)
+	if err == nil {
+		t.Fatal("diverged push must stop")
+	}
+	if strings.Contains(err.Error(), "non-fast-forward") {
+		t.Fatalf("raw error shown: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Sync (Pull + Push)") {
+		t.Fatalf("error must show the Sync path: %v", err)
+	}
+	if bareHead(t, bare) != remoteHead {
+		t.Fatal("remote must be untouched by a diverged push")
+	}
+	if trackingHash(t, dir) != remoteHead.String() {
+		t.Fatalf("tracking = %q, want remote %s", trackingHash(t, dir), remoteHead)
+	}
+}
+
+// Even if the remote moves between the check and the push,
+// the raw non-fast-forward text never reaches the user.
+func TestPushSafeRawNonFastForwardTranslated(t *testing.T) {
+	_, _, repo, _ := pushFixture(t)
+	old := gitPushOnce
+	t.Cleanup(func() { gitPushOnce = old })
+	gitPushOnce = func(r *git.Repository, opts *git.PushOptions) error {
+		return errString("non-fast-forward update: refs/heads/main")
+	}
+	err := pushSafe(repo)
+	if err == nil || strings.Contains(err.Error(), "non-fast-forward") {
+		t.Fatalf("want translated error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "Sync (Pull + Push)") {
+		t.Fatalf("error must show the Sync path: %v", err)
 	}
 }
 

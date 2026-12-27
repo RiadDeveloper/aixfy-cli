@@ -36,6 +36,14 @@ var gitFetchOnce = func(repo *git.Repository, opts *git.FetchOptions) error {
 
 // pushSafe pushes the current branch to origin. It returns
 // git.NoErrAlreadyUpToDate when there was nothing to send.
+//
+// Before pushing it looks at where the remote branch actually
+// is. An earlier landed push whose tracking ref was refused
+// left local state guessing, and the next push died with a
+// raw "non-fast-forward update" (phone report 2026-12-27).
+// Now: already there means heal the tracking ref and say up
+// to date; behind or diverged means stop with the Sync path
+// in plain words, never the raw error.
 func pushSafe(repo *git.Repository) error {
 	wt, err := repo.Worktree()
 	if err != nil {
@@ -47,7 +55,9 @@ func pushSafe(repo *git.Repository) error {
 		return fmt.Errorf("make a first commit before pushing")
 	}
 	branch := head.Name().Short()
-	tracking := plumbing.NewRemoteReferenceName("origin", branch)
+	if done, err := checkRemoteBeforePush(repo, root, branch, head.Hash()); done {
+		return err
+	}
 	opts := &git.PushOptions{
 		RemoteName: "origin", Auth: gitAuth(), Progress: os.Stdout,
 		RefSpecs: []config.RefSpec{config.RefSpec(
@@ -55,14 +65,15 @@ func pushSafe(repo *git.Repository) error {
 	}
 	err = gitPushOnce(repo, opts)
 	if err == git.NoErrAlreadyUpToDate {
-		// An earlier push may have landed while its tracking
-		// ref update was refused; heal the missing ref so the
-		// app does not keep showing the branch as unpublished.
-		_ = writeRefPlain(root, tracking, head.Hash())
+		ensureTracking(root, branch, head.Hash())
 		return err
 	}
 	if err == nil {
+		ensureTracking(root, branch, head.Hash())
 		return nil
+	}
+	if isNonFastForward(err) {
+		return nonFastForwardError(branch)
 	}
 	if !storageRefused(err) {
 		return err
@@ -71,7 +82,7 @@ func pushSafe(repo *git.Repository) error {
 	if remoteBranchAt(repo, branch, head.Hash()) {
 		// The pack landed; only the local tracking ref was
 		// refused. Finish it by hand and report success.
-		_ = writeRefPlain(root, tracking, head.Hash())
+		ensureTracking(root, branch, head.Hash())
 		return nil
 	}
 	// It really did not land: push from a temp copy of .git,
@@ -79,15 +90,100 @@ func pushSafe(repo *git.Repository) error {
 	// back here with a plain write.
 	if terr := pushViaTemp(root, branch); terr != nil &&
 		terr != git.NoErrAlreadyUpToDate {
+		if isNonFastForward(terr) {
+			return nonFastForwardError(branch)
+		}
 		if storageRefused(terr) &&
 			remoteBranchAt(repo, branch, head.Hash()) {
-			_ = writeRefPlain(root, tracking, head.Hash())
+			ensureTracking(root, branch, head.Hash())
 			return nil
 		}
 		return terr
 	}
-	_ = writeRefPlain(root, tracking, head.Hash())
+	ensureTracking(root, branch, head.Hash())
 	return nil
+}
+
+// checkRemoteBeforePush compares HEAD with the remote branch.
+// done=true means pushSafe must return err as-is: already up
+// to date, behind, or diverged. A remote it cannot read does
+// not block the push; the push itself surfaces that error.
+func checkRemoteBeforePush(repo *git.Repository, root, branch string,
+	headHash plumbing.Hash) (bool, error) {
+	remote, err := repo.Remote("origin")
+	if err != nil {
+		return false, nil
+	}
+	refs, err := remote.List(&git.ListOptions{Auth: gitAuth()})
+	if err != nil {
+		return false, nil
+	}
+	want := plumbing.NewBranchReferenceName(branch)
+	var remoteHash plumbing.Hash
+	for _, ref := range refs {
+		if ref.Name() == want {
+			remoteHash = ref.Hash()
+			break
+		}
+	}
+	if remoteHash.IsZero() {
+		return false, nil // first push: nothing there yet
+	}
+	if remoteHash == headHash {
+		ensureTracking(root, branch, headHash)
+		return true, git.NoErrAlreadyUpToDate
+	}
+	// The remote moved since our last tracking write. Fetch
+	// its objects (healing tracking on the way) so ancestry
+	// can be judged honestly instead of guessed.
+	if _, err := repo.CommitObject(remoteHash); err != nil {
+		if ferr := fetchSafe(repo, root); ferr != nil &&
+			ferr != git.NoErrAlreadyUpToDate {
+			return true, ferr
+		}
+	}
+	remoteCommit, err := repo.CommitObject(remoteHash)
+	if err != nil {
+		return true, nonFastForwardError(branch)
+	}
+	headCommit, err := repo.CommitObject(headHash)
+	if err != nil {
+		return false, nil
+	}
+	if ahead, err := remoteCommit.IsAncestor(headCommit); err == nil && ahead {
+		// Fast-forward: tracking first reflects where the
+		// remote is now, then the push moves both together.
+		_ = writeRefPlain(root,
+			plumbing.NewRemoteReferenceName("origin", branch), remoteHash)
+		return false, nil
+	}
+	_ = writeRefPlain(root,
+		plumbing.NewRemoteReferenceName("origin", branch), remoteHash)
+	if behind, err := headCommit.IsAncestor(remoteCommit); err == nil && behind {
+		return true, fmt.Errorf("GitHub has newer commits on %s that are not on this phone yet, so the push was stopped to protect them. Tap Sync (Pull + Push) to bring them in first, then your commits will push", branch)
+	}
+	return true, fmt.Errorf("%s on GitHub and %s here have both moved in different directions, so the push was stopped to protect both. Tap Sync (Pull + Push) first; if it says they cannot be combined automatically, the two histories need merging before pushing", branch, branch)
+}
+
+func isNonFastForward(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "non-fast-forward")
+}
+
+// nonFastForwardError is the plain-words path out, for the
+// race where the remote moved between the check and the push.
+func nonFastForwardError(branch string) error {
+	return fmt.Errorf("GitHub's %s has commits that are not on this phone yet, so the push was stopped to protect them. Tap Sync (Pull + Push) to bring them in first, then push again", branch)
+}
+
+// ensureTracking writes the tracking ref and the branch
+// upstream with plain writes, so a first publish leaves the
+// branch properly connected even when flock is refused.
+// Best effort: the push already landed either way.
+func ensureTracking(root, branch string, hash plumbing.Hash) {
+	_ = writeRefPlain(root,
+		plumbing.NewRemoteReferenceName("origin", branch), hash)
+	_ = writeConfigSection(root, `[branch "`+branch+`"]`,
+		"\tremote = origin\n\tmerge = refs/heads/"+branch+"\n")
 }
 
 // remoteBranchAt reports whether origin's branch already points
@@ -204,6 +300,13 @@ func setOriginRemote(repo *git.Repository, root, url string) error {
 // setRemotePlain rewrites the [remote "origin"] section of
 // .git/config with a plain write, keeping every other section.
 func setRemotePlain(root, url string) error {
+	return writeConfigSection(root, `[remote "origin"]`,
+		"\turl = "+url+"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
+}
+
+// writeConfigSection replaces one section of .git/config with
+// a plain write, keeping every other section untouched.
+func writeConfigSection(root, header, body string) error {
 	gitDir := findGitDir(root)
 	if gitDir == "" {
 		return fmt.Errorf("could not find the .git folder here")
@@ -211,13 +314,13 @@ func setRemotePlain(root, url string) error {
 	configPath := filepath.Join(gitDir, "config")
 	var kept []string
 	if data, err := os.ReadFile(configPath); err == nil {
-		inOrigin := false
+		inSection := false
 		for _, line := range strings.Split(string(data), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "[") {
-				inOrigin = trimmed == `[remote "origin"]`
+				inSection = trimmed == header
 			}
-			if !inOrigin {
+			if !inSection {
 				kept = append(kept, line)
 			}
 		}
@@ -226,8 +329,7 @@ func setRemotePlain(root, url string) error {
 	if text != "" {
 		text += "\n"
 	}
-	text += "[remote \"origin\"]\n\turl = " + url +
-		"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+	text += header + "\n" + body
 	return writeFilePlain(configPath, []byte(text))
 }
 

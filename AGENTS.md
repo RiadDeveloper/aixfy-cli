@@ -25,11 +25,23 @@
   repo. setOriginRemote/setRemotePlain finish config writes
   by hand. finishSwitchByHand writes HEAD/branch refs plain
   instead of SetReference (same flock).
+- Follow-up same day: next push died with raw
+  "non-fast-forward update refs/heads/main". pushSafe now
+  checks the remote branch before pushing
+  (checkRemoteBeforePush): equal heals tracking and says up
+  to date; remote ahead/diverged fetches its objects, writes
+  tracking plain to the real remote hash, and stops with the
+  Sync (Pull + Push) path in plain words; a raw
+  non-fast-forward from the push itself is translated the
+  same way. Every successful push also writes tracking +
+  branch upstream plain (ensureTracking), so a first publish
+  leaves the branch properly connected.
 - Tests fake the refusal via gitPushOnce/gitFetchOnce seams
   against a local bare remote: refusal after landing,
   refusal before landing (temp-copy retry), repeat push
-  healing, fetch refusal, 422 reuse, origin reuse. Sandbox
-  proof only; phone verdict pending.
+  healing, behind, diverged, raw-NFF translation, fetch
+  refusal, 422 reuse, origin reuse. Sandbox proof only;
+  phone verdict pending.
 
 ## GitHub token expiry: refresh token kept (2026-12-27)
 
