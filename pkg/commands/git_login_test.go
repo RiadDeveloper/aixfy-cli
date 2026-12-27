@@ -25,8 +25,8 @@ func fakeGitHubOAuth(t *testing.T, tokenReplies []string) *httptest.Server {
 		}
 		switch r.URL.Path {
 		case "/login/device/code":
-			if r.Form.Get("scope") != "repo" {
-				t.Errorf("scope = %q, want repo", r.Form.Get("scope"))
+			if r.Form.Get("scope") != "repo offline_access" {
+				t.Errorf("scope = %q, want repo offline_access", r.Form.Get("scope"))
 			}
 			fmt.Fprint(w, `{"device_code":"dev123","user_code":"ABCD-1234",`+
 				`"verification_uri":"https://github.com/login/device",`+
@@ -56,7 +56,7 @@ func TestDeviceLoginPendingThenToken(t *testing.T) {
 	fakeGitHubOAuth(t, []string{
 		`{"error":"authorization_pending"}`,
 		`{"error":"slow_down"}`,
-		`{"access_token":"gho_testtoken","token_type":"bearer","scope":"repo"}`,
+		`{"access_token":"gho_testtoken","refresh_token":"ghr_testrefresh","expires_in":28800,"token_type":"bearer","scope":"repo"}`,
 	})
 	var out bytes.Buffer
 	if err := runDeviceLogin(&out, "test-client"); err != nil {
@@ -66,8 +66,8 @@ func TestDeviceLoginPendingThenToken(t *testing.T) {
 	if !strings.Contains(got, "DEVICE ABCD-1234 https://github.com/login/device 900 5\n") {
 		t.Fatalf("missing DEVICE line in %q", got)
 	}
-	if !strings.HasSuffix(got, "TOKEN gho_testtoken\n") {
-		t.Fatalf("missing TOKEN line in %q", got)
+	if !strings.Contains(got, "TOKEN gho_testtoken\nREFRESH ghr_testrefresh ") {
+		t.Fatalf("missing TOKEN/REFRESH lines in %q", got)
 	}
 	if strings.Count(got, "gho_testtoken") != 1 {
 		t.Fatalf("token must be printed exactly once: %q", got)

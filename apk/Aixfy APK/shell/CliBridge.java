@@ -580,8 +580,8 @@ public final class CliBridge {
                 // Both streams are pumped on their own threads: reading
                 // one to EOF before touching the other can deadlock when
                 // the CLI fills the unread pipe.
-                Thread outThread = pumpThread(proc.getInputStream(), listener);
-                Thread errThread = pumpThread(proc.getErrorStream(), listener);
+                Thread outThread = pumpThread(ctx, proc.getInputStream(), listener);
+                Thread errThread = pumpThread(ctx, proc.getErrorStream(), listener);
                 outThread.start();
                 errThread.start();
                 int code;
@@ -605,28 +605,59 @@ public final class CliBridge {
     }
 
     /** A thread forwarding one process stream to a listener, line by line. */
-    private static Thread pumpThread(final InputStream stream, final CliListener listener) {
+    private static Thread pumpThread(final Context ctx,
+                                     final InputStream stream,
+                                     final CliListener listener) {
         return new Thread(new Runnable() {
             @Override
             public void run() {
-                pumpToListener(stream, listener);
+                pumpToListener(ctx, stream, listener);
             }
         });
     }
 
-    /** Forwards one process stream to a listener, line by line. */
-    private static void pumpToListener(InputStream stream, final CliListener listener) {
+    /**
+     * Forwards one process stream to a listener, line by line.
+     * TOKEN/REFRESH lines are the CLI handing back a rotated
+     * GitHub sign-in after a refresh: they are stored encrypted
+     * here and never forwarded, so a token cannot land on
+     * screen or in the output view.
+     */
+    private static void pumpToListener(Context ctx, InputStream stream,
+                                       final CliListener listener) {
         if (listener == null) {
             return;
         }
+        String[] pendingToken = new String[1];
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(stream, StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (line.startsWith("TOKEN ")) {
+                    pendingToken[0] = line.substring(6).trim();
+                    continue;
+                }
+                if (line.startsWith("REFRESH ") && pendingToken[0] != null) {
+                    String[] parts = line.substring(8).trim().split(" ");
+                    long expiry = 0;
+                    if (parts.length > 1) {
+                        try {
+                            expiry = Long.parseLong(parts[1]) * 1000;
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                    GitHubAccount.updateTokens(ctx, pendingToken[0],
+                            parts[0], expiry);
+                    pendingToken[0] = null;
+                    continue;
+                }
                 listener.onOutput(line);
             }
         } catch (IOException e) {
             listener.onOutput("Error reading CLI output: " + e.getMessage());
+        }
+        if (pendingToken[0] != null) {
+            GitHubAccount.updateTokens(ctx, pendingToken[0], null, 0);
         }
     }
 

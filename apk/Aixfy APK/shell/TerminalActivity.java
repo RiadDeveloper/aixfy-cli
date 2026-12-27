@@ -815,6 +815,11 @@ outputSizeText.setTextColor(Palette.muted);
                     "git".equals(CliBridge.commandWord(shownArgs))
                             ? GitHubAccount.env(TerminalActivity.this)
                             : null;
+            if (gitEnv != null) {
+                // Output goes straight to the screen here, so
+                // no token capture lines may be printed.
+                gitEnv.remove("AIXFY_GIT_TOKEN_CAPTURE");
+            }
             proc = CliBridge.runCli(TerminalActivity.this, args, workDir,
                     gitEnv,
                     new TermuxSetup.ProgressListener() {

@@ -203,6 +203,10 @@ final class ShellSession {
         // `printenv` in the terminal never prints the token;
         // only the git/aixfy functions pass it, for that one run.
         penv.putAll(GitHubAccount.env(ctx));
+        // No capture in the terminal: a refreshed token pair
+        // must never print on screen. The CLI still refreshes
+        // in-process so the command itself works.
+        penv.remove("AIXFY_GIT_TOKEN_CAPTURE");
         // The terminal closure first, then the prefix libs.
         String prefixLib = new File(TermuxSetup.prefixDir(ctx), "lib")
                 .getAbsolutePath();
@@ -449,8 +453,11 @@ final class ShellSession {
         sb.append("_aixfy_git_user=\"$AIXFY_GIT_USER\"\n");
         sb.append("_aixfy_git_name=\"$AIXFY_GIT_NAME\"\n");
         sb.append("_aixfy_git_email=\"$AIXFY_GIT_EMAIL\"\n");
+        sb.append("_aixfy_git_refresh=\"$AIXFY_GIT_REFRESH_TOKEN\"\n");
+        sb.append("_aixfy_git_expires=\"$AIXFY_GIT_TOKEN_EXPIRES\"\n");
         sb.append("unset AIXFY_GIT_TOKEN AIXFY_GIT_USER "
-                + "AIXFY_GIT_NAME AIXFY_GIT_EMAIL\n");
+                + "AIXFY_GIT_NAME AIXFY_GIT_EMAIL "
+                + "AIXFY_GIT_REFRESH_TOKEN AIXFY_GIT_TOKEN_EXPIRES\n");
         // Token scope: only `aixfy git ...` (and the git function
         // below, which calls it) receives the GitHub sign-in.
         // Every other aixfy command runs without it, so a build
@@ -466,6 +473,8 @@ final class ShellSession {
                 + "AIXFY_GIT_USER=\"$_aixfy_git_user\" "
                 + "AIXFY_GIT_NAME=\"$_aixfy_git_name\" "
                 + "AIXFY_GIT_EMAIL=\"$_aixfy_git_email\" "
+                + "AIXFY_GIT_REFRESH_TOKEN=\"$_aixfy_git_refresh\" "
+                + "AIXFY_GIT_TOKEN_EXPIRES=\"$_aixfy_git_expires\" "
                 + "\"$AIXFY_BIN\" \"$@\"; return $?;; "
                 + "-*) continue;; *) break;; esac; done; "
                 + "\"$AIXFY_BIN\" \"$@\"; }\n");

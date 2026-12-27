@@ -2818,6 +2818,8 @@ public class GitActivity extends Activity {
 
         new Thread(() -> {
             String token = null;
+            String refresh = null;
+            long expiry = 0;
             StringBuilder errors = new StringBuilder();
             int exit = 1;
             try {
@@ -2877,6 +2879,15 @@ public class GitActivity extends Activity {
                         } else if (line.startsWith("TOKEN ")) {
                             // Captured only — never shown or logged.
                             token = line.substring(6).trim();
+                        } else if (line.startsWith("REFRESH ")) {
+                            String[] parts = line.substring(8).trim().split(" ");
+                            refresh = parts[0];
+                            if (parts.length > 1) {
+                                try {
+                                    expiry = Long.parseLong(parts[1]) * 1000;
+                                } catch (NumberFormatException ignored) {
+                                }
+                            }
                         }
                     }
                 }
@@ -2888,6 +2899,8 @@ public class GitActivity extends Activity {
                 }
             }
             final String finalToken = token;
+            final String finalRefresh = refresh;
+            final long finalExpiry = expiry;
             final int finalExit = exit;
             final String errorText;
             synchronized (errors) {
@@ -2900,7 +2913,7 @@ public class GitActivity extends Activity {
                 dialog.dismiss();
                 setBusy(false);
                 if (finalExit == 0 && finalToken != null && !finalToken.isEmpty()) {
-                    verifyAndConnect(finalToken);
+                    verifyAndConnect(finalToken, finalRefresh, finalExpiry);
                 } else {
                     setOutput(errorText.isEmpty()
                             ? getString(R.string.git_connect_failed) : errorText);
@@ -2932,14 +2945,16 @@ public class GitActivity extends Activity {
                 .setPositiveButton(R.string.git_connect, (d, which) -> {
                     String token = input.getText().toString().trim();
                     if (!token.isEmpty()) {
-                        verifyAndConnect(token);
+                        verifyAndConnect(token, null, 0);
                     }
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
     }
 
-    private void verifyAndConnect(final String token) {
+    private void verifyAndConnect(final String token,
+                                  final String refresh,
+                                  final long expiry) {
         setBusy(true);
         setOutput(getString(R.string.git_loading));
         java.util.Map<String, String> env = new java.util.HashMap<>();
@@ -2970,7 +2985,8 @@ public class GitActivity extends Activity {
                             }
                             if (code == 0 && user != null && !user.isEmpty()) {
                                 if (GitHubAccount.connect(GitActivity.this,
-                                        user, name, null, token)) {
+                                        user, name, null, token,
+                                        refresh, expiry)) {
                                     updateAccountCard();
                                     Toasts.show(GitActivity.this,
                                             getString(R.string.git_connected_as, "@" + user),
@@ -3075,6 +3091,24 @@ public class GitActivity extends Activity {
                 this::openPublishScreen);
     }
 
+    /**
+     * The saved sign-in died and could not be refreshed (an old
+     * token from before refresh support, or a revoked one).
+     * Offer a fresh sign-in right here instead of a raw error.
+     */
+    private void showAuthExpiredDialog() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.git_auth_expired_title)
+                .setMessage(R.string.git_auth_expired_body)
+                .setPositiveButton(R.string.git_signin,
+                        (d, which) -> startDeviceLogin())
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
     private void runGitCapture(String[] args, LinesCallback callback) {
         runGitCapture(args, (lines, code) -> callback.onLines(lines));
     }
@@ -3133,8 +3167,13 @@ public class GitActivity extends Activity {
                     private final StringBuilder out = new StringBuilder();
 
                     @Override public void onOutput(String line) {
+                        if ("AUTH-EXPIRED".equals(line.trim())) {
+                            out.append(line).append('\n');
+                            return;
+                        }
                         out.append(line).append('\n');
-                        final String snapshot = out.toString();
+                        final String snapshot = out.toString()
+                                .replace("AUTH-EXPIRED\n", "");
                         runOnUiThread(() -> {
                             if (!isFinishing() && !isDestroyed()) {
                                 setOutput(snapshot);
@@ -3149,6 +3188,10 @@ public class GitActivity extends Activity {
                             }
                             setBusy(false);
                             if (code != 0 && out.toString()
+                                    .contains("AUTH-EXPIRED")) {
+                                setOutput("");
+                                showAuthExpiredDialog();
+                            } else if (code != 0 && out.toString()
                                     .contains("not a git repository")) {
                                 isRepo = false;
                                 setOutput("");

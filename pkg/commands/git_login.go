@@ -65,9 +65,11 @@ type deviceCodeResponse struct {
 }
 
 type deviceTokenResponse struct {
-	AccessToken string `json:"access_token"`
-	Error       string `json:"error"`
-	ErrorDesc   string `json:"error_description"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	Error        string `json:"error"`
+	ErrorDesc    string `json:"error_description"`
 }
 
 // runDeviceLogin runs the whole flow, writing the DEVICE and
@@ -93,7 +95,12 @@ func runDeviceLogin(w io.Writer, clientID string) error {
 		code = deviceCodeResponse{}
 		err = oauthPost(client, "/login/device/code", url.Values{
 			"client_id": {clientID},
-			"scope":     {"repo"},
+			// offline_access makes GitHub return a refresh
+			// token: new OAuth apps issue access tokens that
+			// expire after eight hours, and without the
+			// refresh token the saved sign-in dies with a
+			// 401 the next day.
+			"scope": {"repo offline_access"},
 		}, &code)
 		if err == nil && code.DeviceCode != "" && code.UserCode != "" {
 			break
@@ -146,6 +153,13 @@ func runDeviceLogin(w io.Writer, clientID string) error {
 		if tok.AccessToken != "" {
 			// Once, for the app to capture. Never logged here.
 			fmt.Fprintf(w, "TOKEN %s\n", tok.AccessToken)
+			if tok.RefreshToken != "" {
+				expires := int64(0)
+				if tok.ExpiresIn > 0 {
+					expires = time.Now().Unix() + int64(tok.ExpiresIn)
+				}
+				fmt.Fprintf(w, "REFRESH %s %d\n", tok.RefreshToken, expires)
+			}
 			return nil
 		}
 		switch tok.Error {

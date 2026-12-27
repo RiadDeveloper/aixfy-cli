@@ -34,7 +34,7 @@ import (
 )
 
 func gitAuth() *githttp.BasicAuth {
-	token := strings.TrimSpace(os.Getenv("AIXFY_GIT_TOKEN"))
+	token := currentGitToken()
 	if token == "" {
 		return nil
 	}
@@ -78,7 +78,10 @@ func gitFail(err error) {
 		if strings.TrimSpace(os.Getenv("AIXFY_GIT_TOKEN")) == "" {
 			fmt.Fprintln(os.Stderr, "Error: this needs GitHub sign-in and no account is connected. In the app, open the Git page (or the GitHub account card on Home), tap Connect GitHub account, sign in, then try again.")
 		} else {
-			fmt.Fprintln(os.Stderr, "Error: GitHub rejected the saved sign-in (it may have expired or been revoked, or the account cannot access this repository). In the app, open the Git page, disconnect the GitHub account, connect it again, then try again. Detail:", msg)
+			// The app turns this marker into a sign-in
+			// dialog instead of showing a raw error.
+			fmt.Fprintln(os.Stderr, "AUTH-EXPIRED")
+			fmt.Fprintln(os.Stderr, "Error: your GitHub sign-in has expired. Sign in again from the Git page, then try again.")
 		}
 	} else if strings.Contains(lower, "certificate") ||
 		strings.Contains(lower, "x509") {
@@ -901,21 +904,43 @@ func cloneRetryWorthwhile(err error) bool {
 	return false
 }
 
+// Test seam for the GitHub API base.
+var githubAPIBaseURL = "https://api.github.com"
+
 // githubCreateRepo creates a repository on the connected
 // account and returns its clone URL. Needs the repo scope the
-// device-flow login already asks for.
+// device-flow login already asks for. An expired access token
+// (GitHub now expires them after eight hours) is refreshed and
+// the create retried once before giving up.
 func githubCreateRepo(name string, private bool) (string, error) {
-	token := strings.TrimSpace(os.Getenv("AIXFY_GIT_TOKEN"))
+	cloneURL, status, err := createRepoOnce(name, private)
+	if status == 401 && forceRefreshGitToken() {
+		cloneURL, status, err = createRepoOnce(name, private)
+	}
+	if err != nil {
+		return "", err
+	}
+	if status == 422 {
+		return "", fmt.Errorf("could not create repository %q: the name may already exist on your account", name)
+	}
+	if status != 201 {
+		return "", fmt.Errorf("GitHub API error %d creating repository", status)
+	}
+	return cloneURL, nil
+}
+
+func createRepoOnce(name string, private bool) (string, int, error) {
+	token := currentGitToken()
 	if token == "" {
-		return "", fmt.Errorf("GitHub is not connected: connect your account in the app first")
+		return "", 0, fmt.Errorf("GitHub is not connected: connect your account in the app first")
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"name": name, "private": private, "auto_init": false,
 	})
-	req, err := http.NewRequest("POST", "https://api.github.com/user/repos",
+	req, err := http.NewRequest("POST", githubAPIBaseURL+"/user/repos",
 		strings.NewReader(string(payload)))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -923,35 +948,49 @@ func githubCreateRepo(name string, private bool) (string, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode == 422 {
-		return "", fmt.Errorf("could not create repository %q: the name may already exist on your account", name)
-	}
 	if resp.StatusCode != 201 {
-		return "", fmt.Errorf("GitHub API error %d creating repository", resp.StatusCode)
+		return "", resp.StatusCode, nil
 	}
 	var created struct {
 		CloneURL string `json:"clone_url"`
 	}
 	if err := json.Unmarshal(body, &created); err != nil || created.CloneURL == "" {
-		return "", fmt.Errorf("repository created but GitHub returned no clone URL")
+		return "", resp.StatusCode, fmt.Errorf("repository created but GitHub returned no clone URL")
 	}
-	return created.CloneURL, nil
+	return created.CloneURL, resp.StatusCode, nil
 }
 
 // githubAPI GETs api.github.com with the env token. The token is
 // only ever in the Authorization header of this request.
 func githubAPI(path string, parse func([]byte) (string, error)) (string, error) {
-	token := strings.TrimSpace(os.Getenv("AIXFY_GIT_TOKEN"))
-	if token == "" {
-		return "", fmt.Errorf("GitHub is not connected: connect your account in the app first")
+	out, status, err := githubAPIOnce(path, parse)
+	if status == 401 && forceRefreshGitToken() {
+		out, status, err = githubAPIOnce(path, parse)
 	}
-	req, err := http.NewRequest("GET", "https://api.github.com"+path, nil)
 	if err != nil {
 		return "", err
+	}
+	if status == 401 || status == 403 {
+		return "", fmt.Errorf("authentication required (GitHub rejected the token)")
+	}
+	if status != 200 {
+		return "", fmt.Errorf("GitHub API error %d", status)
+	}
+	return out, nil
+}
+
+func githubAPIOnce(path string, parse func([]byte) (string, error)) (string, int, error) {
+	token := currentGitToken()
+	if token == "" {
+		return "", 0, fmt.Errorf("GitHub is not connected: connect your account in the app first")
+	}
+	req, err := http.NewRequest("GET", githubAPIBaseURL+path, nil)
+	if err != nil {
+		return "", 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -959,23 +998,21 @@ func githubAPI(path string, parse func([]byte) (string, error)) (string, error) 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if resp.StatusCode == 403 &&
 		(strings.Contains(string(body), "rate limit") ||
 			resp.Header.Get("X-RateLimit-Remaining") == "0") {
-		return "", fmt.Errorf("GitHub API rate limit reached; wait a few minutes and try again")
-	}
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return "", fmt.Errorf("authentication required (GitHub rejected the token)")
+		return "", 0, fmt.Errorf("GitHub API rate limit reached; wait a few minutes and try again")
 	}
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("GitHub API error %d", resp.StatusCode)
+		return "", resp.StatusCode, nil
 	}
-	return parse(body)
+	out, err := parse(body)
+	return out, resp.StatusCode, err
 }

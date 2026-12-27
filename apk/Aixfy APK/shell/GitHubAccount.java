@@ -31,6 +31,9 @@ public final class GitHubAccount {
     private static final String KEY_EMAIL = "email";
     private static final String KEY_TOKEN = "token_enc";
     private static final String KEY_IV = "token_iv";
+    private static final String KEY_REFRESH = "refresh_enc";
+    private static final String KEY_REFRESH_IV = "refresh_iv";
+    private static final String KEY_EXPIRY = "token_expiry";
     private static final String KEYSTORE_ALIAS = "aixfy_github_token";
 
     private GitHubAccount() {}
@@ -40,6 +43,7 @@ public final class GitHubAccount {
     // this cache one failed read flips the whole app to
     // "not connected" even though nothing was lost.
     private static volatile String cachedToken;
+    private static volatile String cachedRefresh;
 
     public static boolean isConnected(Context ctx) {
         return user(ctx) != null && token(ctx) != null;
@@ -68,32 +72,80 @@ public final class GitHubAccount {
         return user != null ? "@" + user : null;
     }
 
-    /** Saves the account. Returns false when encryption failed. */
+    /**
+     * Saves the account. GitHub access tokens now expire after
+     * eight hours, so the refresh token (six months) is saved
+     * beside it, encrypted the same way; the CLI trades it for
+     * a fresh pair when the access token dies. A pasted
+     * personal access token has no refresh token (null).
+     * Returns false when encryption failed.
+     */
     public static boolean connect(Context ctx, String user, String name,
-                                  String email, String token) {
+                                  String email, String token,
+                                  String refresh, long expiryMillis) {
         try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey());
-            byte[] enc = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
-            prefs(ctx).edit()
+            SharedPreferences.Editor edit = prefs(ctx).edit()
                     .putString(KEY_USER, user)
                     .putString(KEY_NAME, name)
                     .putString(KEY_EMAIL, email)
-                    .putString(KEY_TOKEN, android.util.Base64.encodeToString(enc, android.util.Base64.NO_WRAP))
-                    .putString(KEY_IV, android.util.Base64.encodeToString(cipher.getIV(), android.util.Base64.NO_WRAP))
-                    // commit, not apply: the connection must be
-                    // on disk before anything can kill the app,
-                    // an update install included.
-                    .commit();
+                    .putLong(KEY_EXPIRY, expiryMillis);
+            putEncrypted(edit, KEY_TOKEN, KEY_IV, token);
+            if (refresh != null && !refresh.isEmpty()) {
+                putEncrypted(edit, KEY_REFRESH, KEY_REFRESH_IV, refresh);
+            } else {
+                edit.remove(KEY_REFRESH).remove(KEY_REFRESH_IV);
+            }
+            // commit, not apply: the connection must be
+            // on disk before anything can kill the app,
+            // an update install included.
+            edit.commit();
             cachedToken = token;
+            cachedRefresh = refresh;
             return true;
         } catch (Exception e) {
             return false;
         }
     }
 
+    /**
+     * Stores a rotated token pair the CLI refreshed during a
+     * git run. The account itself does not change.
+     */
+    public static void updateTokens(Context ctx, String token,
+                                    String refresh, long expiryMillis) {
+        if (user(ctx) == null || token == null || token.isEmpty()) {
+            return;
+        }
+        try {
+            SharedPreferences.Editor edit = prefs(ctx).edit()
+                    .putLong(KEY_EXPIRY, expiryMillis);
+            putEncrypted(edit, KEY_TOKEN, KEY_IV, token);
+            if (refresh != null && !refresh.isEmpty()) {
+                putEncrypted(edit, KEY_REFRESH, KEY_REFRESH_IV, refresh);
+                cachedRefresh = refresh;
+            }
+            edit.commit();
+            cachedToken = token;
+        } catch (Exception ignored) {
+            // The old pair stays; the next run tries again.
+        }
+    }
+
+    private static void putEncrypted(SharedPreferences.Editor edit,
+                                     String key, String ivKey,
+                                     String value) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey());
+        byte[] enc = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+        edit.putString(key, android.util.Base64.encodeToString(
+                        enc, android.util.Base64.NO_WRAP))
+                .putString(ivKey, android.util.Base64.encodeToString(
+                        cipher.getIV(), android.util.Base64.NO_WRAP));
+    }
+
     public static void disconnect(Context ctx) {
         cachedToken = null;
+        cachedRefresh = null;
         prefs(ctx).edit().clear().commit();
         // Destroy the Keystore key too: any ciphertext copy left
         // anywhere becomes permanently unreadable, not just
@@ -114,9 +166,23 @@ public final class GitHubAccount {
         if (cachedToken != null) {
             return cachedToken;
         }
+        cachedToken = decrypt(ctx, KEY_TOKEN, KEY_IV);
+        return cachedToken;
+    }
+
+    /** Decrypted refresh token, or null. Same care as token(). */
+    public static String refreshToken(Context ctx) {
+        if (cachedRefresh != null) {
+            return cachedRefresh;
+        }
+        cachedRefresh = decrypt(ctx, KEY_REFRESH, KEY_REFRESH_IV);
+        return cachedRefresh;
+    }
+
+    private static String decrypt(Context ctx, String key, String ivKey) {
         SharedPreferences prefs = prefs(ctx);
-        String enc = prefs.getString(KEY_TOKEN, null);
-        String iv = prefs.getString(KEY_IV, null);
+        String enc = prefs.getString(key, null);
+        String iv = prefs.getString(ivKey, null);
         if (enc == null || iv == null) {
             return null;
         }
@@ -127,16 +193,15 @@ public final class GitHubAccount {
         // update or a reboot.
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                SecretKey key = existingKey();
-                if (key == null) {
+                SecretKey secret = existingKey();
+                if (secret == null) {
                     return null;
                 }
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.DECRYPT_MODE, key,
+                cipher.init(Cipher.DECRYPT_MODE, secret,
                         new GCMParameterSpec(128, android.util.Base64.decode(iv, android.util.Base64.NO_WRAP)));
                 byte[] plain = cipher.doFinal(android.util.Base64.decode(enc, android.util.Base64.NO_WRAP));
-                cachedToken = new String(plain, StandardCharsets.UTF_8);
-                return cachedToken;
+                return new String(plain, StandardCharsets.UTF_8);
             } catch (Exception e) {
                 if (attempt == 0) {
                     try {
@@ -159,6 +224,19 @@ public final class GitHubAccount {
             return env;
         }
         env.put("AIXFY_GIT_TOKEN", token);
+        String refresh = refreshToken(ctx);
+        if (refresh != null) {
+            env.put("AIXFY_GIT_REFRESH_TOKEN", refresh);
+            long expiry = prefs(ctx).getLong(KEY_EXPIRY, 0);
+            if (expiry > 0) {
+                env.put("AIXFY_GIT_TOKEN_EXPIRES",
+                        String.valueOf(expiry / 1000));
+            }
+            // The CLI may refresh mid-run; it prints the
+            // rotated pair for CliBridge to capture and store.
+            // Only app runs set this, never the terminal.
+            env.put("AIXFY_GIT_TOKEN_CAPTURE", "1");
+        }
         String user = user(ctx);
         if (user != null) {
             env.put("AIXFY_GIT_USER", user);

@@ -1,5 +1,28 @@
 # aixfy-cli-go — working notes
 
+## GitHub token expiry: refresh token kept (2026-12-27)
+
+- Phone: signed in, next day Create repository died with
+  "GitHub API error 401". Root cause: new OAuth apps issue
+  access tokens that expire after eight hours, and the device
+  login discarded the refresh token GitHub returned. Scope was
+  never the problem (`repo` is right; missing scope is 403).
+- Login now asks `repo offline_access` and prints a REFRESH
+  line after TOKEN; the app stores the refresh token
+  Keystore-encrypted beside the access token plus its expiry.
+  `currentGitToken` (git_refresh.go) refreshes proactively at
+  expiry; create-repo and the API GET refresh-and-retry once
+  on 401. Rotated pairs print on TOKEN/REFRESH lines only with
+  AIXFY_GIT_TOKEN_CAPTURE=1 (app git runs; CliBridge intercepts
+  and stores, never displays). Terminal and build box strip the
+  capture flag so tokens never reach the screen; there the
+  refresh is in-process only.
+- A saved sign-in that still cannot refresh (pre-refresh token,
+  revoked) prints an AUTH-EXPIRED marker; the Git page turns it
+  into a sign-in dialog instead of the raw error. The user's
+  current phone token is such an old one: one fresh sign-in
+  after this release, then it stays connected.
+
 ## Shrink safety net + step speed (2026-12-27)
 
 - Consumer keep rules are collected BY DEFAULT now
