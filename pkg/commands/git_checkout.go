@@ -211,15 +211,21 @@ func finishSwitchByHand(repo *git.Repository, wt *git.Worktree, name string,
 	if err := rebuildIndex(repo, root, oldFiles, newFiles); err != nil {
 		return err
 	}
+	// Plain writes, not SetReference: go-git locks the ref
+	// file with flock, which shared storage refuses — the same
+	// refusal that brought us here.
 	branch := plumbing.NewBranchReferenceName(name)
 	if _, err := repo.Reference(branch, false); err != nil {
-		if err := repo.Storer.SetReference(
-			plumbing.NewHashReference(branch, target)); err != nil {
+		if err := writeRefPlain(root, branch, target); err != nil {
 			return err
 		}
 	}
-	return repo.Storer.SetReference(
-		plumbing.NewSymbolicReference(plumbing.HEAD, branch))
+	gitDir := findGitDir(root)
+	if gitDir == "" {
+		return fmt.Errorf("could not find the .git folder here")
+	}
+	return writeFilePlain(filepath.Join(gitDir, "HEAD"),
+		[]byte("ref: "+branch.String()+"\n"))
 }
 
 // rebuildIndex writes an index matching the new branch. Staged

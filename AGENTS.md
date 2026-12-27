@@ -1,5 +1,36 @@
 # aixfy-cli-go — working notes
 
+## Push landed but reported failed: tracking-ref flock (2026-12-27)
+
+- Phone: publish created RiadDeveloper/Fast, Initial commit
+  and every file were on GitHub, yet the app showed
+  "repository created and connected, but push failed:
+  function not implemented". Root cause: go-git sends the
+  pack first, then updates refs/remotes/origin/<branch>
+  under flock, which shared-storage FUSE refuses (ENOSYS).
+  The push had succeeded; only the local tracking ref died.
+- `pushSafe` (pkg/commands/git_push.go) now owns every push:
+  on a storage refusal it asks the remote whether the branch
+  already points at HEAD — if yes, write the tracking ref
+  plain and report success; if no, push from a temp copy of
+  .git (flock works app-private) and write the tracking ref
+  back plain. Already-up-to-date also heals a missing
+  tracking ref. `fetchSafe` does the same for fetch/pull
+  (tracking refs written plain only when the commit objects
+  really arrived).
+- Publish retry never creates a second repository: origin
+  already pointing at <user>/<name> is reused
+  (reusableOrigin), and a 422 from create falls back to
+  GET /repos/<user>/<name> and connects to the existing
+  repo. setOriginRemote/setRemotePlain finish config writes
+  by hand. finishSwitchByHand writes HEAD/branch refs plain
+  instead of SetReference (same flock).
+- Tests fake the refusal via gitPushOnce/gitFetchOnce seams
+  against a local bare remote: refusal after landing,
+  refusal before landing (temp-copy retry), repeat push
+  healing, fetch refusal, 422 reuse, origin reuse. Sandbox
+  proof only; phone verdict pending.
+
 ## GitHub token expiry: refresh token kept (2026-12-27)
 
 - Phone: signed in, next day Create repository died with

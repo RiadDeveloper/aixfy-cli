@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -393,18 +392,7 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			head, _ := repo.Head()
-			opts := &git.PushOptions{RemoteName: "origin", Auth: gitAuth(), Progress: os.Stdout}
-			if head != nil {
-				opts.RefSpecs = []config.RefSpec{
-					config.RefSpec("refs/heads/" + head.Name().Short() +
-						":refs/heads/" + head.Name().Short())}
-			}
-			err = repo.Push(opts)
-			if err != nil && err != git.NoErrAlreadyUpToDate && storageRefused(err) {
-				healGitDir(dirFlag)
-				err = repo.Push(opts)
-			}
+			err = pushSafe(repo)
 			if err == git.NoErrAlreadyUpToDate {
 				fmt.Println("OK already up to date")
 				return
@@ -583,9 +571,11 @@ func newGitCmd() *cobra.Command {
 				gitFail(err)
 			}
 			if len(args) == 1 {
-				_ = repo.DeleteRemote("origin")
-				if _, err := repo.CreateRemote(&config.RemoteConfig{
-					Name: "origin", URLs: []string{args[0]}}); err != nil {
+				wt, werr := repo.Worktree()
+				if werr != nil {
+					gitFail(werr)
+				}
+				if err := setOriginRemote(repo, wt.Filesystem.Root(), args[0]); err != nil {
 					gitFail(err)
 				}
 				fmt.Println("OK remote set")
@@ -744,35 +734,39 @@ func newGitCmd() *cobra.Command {
 			if err := ensurePublishReady(repo); err != nil {
 				gitFail(err)
 			}
+			wt, werr := repo.Worktree()
+			if werr != nil {
+				gitFail(werr)
+			}
+			root := wt.Filesystem.Root()
 			name := strings.TrimSpace(publishName)
 			if name == "" {
-				wt, werr := repo.Worktree()
-				if werr != nil {
-					gitFail(werr)
+				name = filepath.Base(root)
+			}
+			// A retry after a push that landed but reported a
+			// local storage failure must push to the same
+			// repository again, never create a second one.
+			// When origin already points at a repository with
+			// this name on the connected account, reuse it.
+			cloneURL := reusableOrigin(repo, name,
+				strings.TrimSpace(os.Getenv("AIXFY_GIT_USER")))
+			reused := cloneURL != ""
+			if cloneURL == "" {
+				cloneURL, err = githubCreateRepo(name, publishPrivate)
+				if err != nil {
+					gitFail(err)
 				}
-				name = filepath.Base(wt.Filesystem.Root())
-			}
-			cloneURL, err := githubCreateRepo(name, publishPrivate)
-			if err != nil {
-				gitFail(err)
-			}
-			_ = repo.DeleteRemote("origin")
-			if _, err := repo.CreateRemote(&config.RemoteConfig{
-				Name: "origin", URLs: []string{cloneURL},
-			}); err != nil {
-				gitFail(err)
+				if err := setOriginRemote(repo, root, cloneURL); err != nil {
+					gitFail(err)
+				}
 			}
 			fmt.Println("REMOTE", cloneURL)
-			head, _ := repo.Head()
-			opts := &git.PushOptions{RemoteName: "origin", Auth: gitAuth(), Progress: os.Stdout}
-			if head != nil {
-				branch := head.Name().Short()
-				opts.RefSpecs = []config.RefSpec{
-					config.RefSpec("refs/heads/" + branch + ":refs/heads/" + branch)}
-			}
-			if err := repo.Push(opts); err != nil &&
+			if err := pushSafe(repo); err != nil &&
 				err != git.NoErrAlreadyUpToDate {
-				gitFail(fmt.Errorf("repository created and connected, but push failed: %v", err))
+				if reused {
+					gitFail(fmt.Errorf("push failed: %v — the repository is already connected, tap Push to try again", err))
+				}
+				gitFail(fmt.Errorf("repository created and connected, but push failed: %v — tap Push to try again, it will push to this same repository", err))
 			}
 			fmt.Println("OK published", cloneURL)
 		},
@@ -921,12 +915,54 @@ func githubCreateRepo(name string, private bool) (string, error) {
 		return "", err
 	}
 	if status == 422 {
+		// The repository may already be ours: an earlier
+		// publish created it, then the push or the local
+		// connect step failed. Reuse it so a retry pushes to
+		// the same repository instead of dying on the name.
+		if cloneURL, ok := githubExistingRepo(name); ok {
+			return cloneURL, nil
+		}
 		return "", fmt.Errorf("could not create repository %q: the name may already exist on your account", name)
 	}
 	if status != 201 {
 		return "", fmt.Errorf("GitHub API error %d creating repository", status)
 	}
 	return cloneURL, nil
+}
+
+// githubExistingRepo returns the clone URL of name on the
+// connected account when it already exists there.
+func githubExistingRepo(name string) (string, bool) {
+	login := strings.TrimSpace(os.Getenv("AIXFY_GIT_USER"))
+	if login == "" {
+		found, err := githubAPI("/user", func(body []byte) (string, error) {
+			var u struct {
+				Login string `json:"login"`
+			}
+			if err := json.Unmarshal(body, &u); err != nil {
+				return "", err
+			}
+			return u.Login, nil
+		})
+		if err != nil || found == "" {
+			return "", false
+		}
+		login = found
+	}
+	cloneURL, err := githubAPI("/repos/"+login+"/"+name,
+		func(body []byte) (string, error) {
+			var r struct {
+				CloneURL string `json:"clone_url"`
+			}
+			if err := json.Unmarshal(body, &r); err != nil {
+				return "", err
+			}
+			return r.CloneURL, nil
+		})
+	if err != nil || cloneURL == "" {
+		return "", false
+	}
+	return cloneURL, true
 }
 
 func createRepoOnce(name string, private bool) (string, int, error) {

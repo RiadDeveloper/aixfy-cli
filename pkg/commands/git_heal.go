@@ -534,8 +534,7 @@ func manualRestore(repo *git.Repository, wt *git.Worktree,
 // writes when go-git's pull checkout is refused by storage.
 // Only fast-forwards; a diverged branch gets a clear message.
 func pullByHand(repo *git.Repository, wt *git.Worktree) error {
-	err := repo.Fetch(&git.FetchOptions{
-		RemoteName: "origin", Auth: gitAuth(), Progress: os.Stdout})
+	err := fetchSafe(repo, wt.Filesystem.Root())
 	if err != nil && err != git.NoErrAlreadyUpToDate {
 		return err
 	}
