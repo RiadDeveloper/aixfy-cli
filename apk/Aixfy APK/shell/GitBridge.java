@@ -14,6 +14,7 @@ import android.view.animation.AlphaAnimation;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.animation.Animation;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -306,6 +307,28 @@ public final class GitBridge {
         list.setOrientation(LinearLayout.VERTICAL);
         body.addView(list);
 
+        // A failed load stays in this dialog with a clean
+        // message and a Retry button, instead of dismissing
+        // into a raw CLI error dialog.
+        TextView error = new TextView(activity);
+        error.setTextSize(14);
+        error.setTextColor(Palette.error);
+        error.setVisibility(View.GONE);
+        body.addView(error);
+        Button retry = new Button(activity);
+        retry.setText(R.string.git_retry);
+        retry.setTextColor(Palette.onPrimary);
+        GradientDrawable retryBg = new GradientDrawable();
+        retryBg.setColor(Palette.primary);
+        retryBg.setCornerRadius(dp(activity, 14));
+        retry.setBackground(retryBg);
+        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 48));
+        retryParams.topMargin = dp(activity, 12);
+        retry.setLayoutParams(retryParams);
+        retry.setVisibility(View.GONE);
+        body.addView(retry);
+
         TextView noMatch = new TextView(activity);
         noMatch.setText(R.string.git_repos_no_match);
         noMatch.setTextSize(14);
@@ -346,7 +369,20 @@ public final class GitBridge {
                 .create();
         dialog.show();
 
-        CliBridge.runCli(activity, new String[]{"git", "repos"}, workDir,
+        // The CLI retries a dropped GitHub request itself;
+        // this Retry is for when it still could not load, and
+        // simply runs the same load again in this dialog.
+        final Runnable[] load = new Runnable[1];
+        load[0] = () -> {
+            error.setVisibility(View.GONE);
+            retry.setVisibility(View.GONE);
+            list.removeAllViews();
+            cards.clear();
+            cardNames.clear();
+            loading.setVisibility(View.VISIBLE);
+            skeleton.setVisibility(View.VISIBLE);
+            skeleton.startAnimation(pulse);
+            CliBridge.runCli(activity, new String[]{"git", "repos"}, workDir,
                 GitHubAccount.env(activity), new CliBridge.CliListener() {
                     private final java.util.List<String[]> repos =
                             new java.util.ArrayList<>();
@@ -372,8 +408,10 @@ public final class GitBridge {
                             skeleton.setVisibility(View.GONE);
                             loading.setVisibility(View.GONE);
                             if (code != 0) {
-                                dialog.dismiss();
-                                showGitError(activity, out.toString());
+                                error.setText(cleanReposError(
+                                        out.toString()));
+                                error.setVisibility(View.VISIBLE);
+                                retry.setVisibility(View.VISIBLE);
                                 return;
                             }
                             if (repos.isEmpty()) {
@@ -400,6 +438,35 @@ public final class GitBridge {
                         });
                     }
                 });
+        };
+        retry.setOnClickListener(v -> load[0].run());
+        load[0].run();
+    }
+
+    /**
+     * The one clean line for a failed repository load. The CLI
+     * already words its failures plainly (unreachable, sign-in
+     * expired, GitHub busy); pick that line out of its output
+     * and never show the raw transport text behind it.
+     */
+    private static String cleanReposError(String output) {
+        if (output != null) {
+            for (String line : output.split("\n")) {
+                String text = line.trim();
+                if (text.startsWith("Error: ")) {
+                    text = text.substring("Error: ".length()).trim();
+                }
+                if (text.contains("could not reach GitHub")
+                        || text.contains("sign-in has expired")
+                        || text.contains("having trouble")
+                        || text.contains("rate limit")
+                        || text.contains("not connected")) {
+                    return text;
+                }
+            }
+        }
+        return "Could not load your repositories. "
+                + "Check the internet connection, then tap Retry.";
     }
 
     private static View skeletonCard(Activity activity) {

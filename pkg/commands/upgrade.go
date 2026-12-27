@@ -84,13 +84,22 @@ const upgradeSourceRepo = "RiadDeveloper/aixfy-cli-go"
 // fallback error. The caller keeps the repo so error messages
 // can name where the release was (not) found.
 func fetchReleaseForRepos(repos []string, tag, token string, client *http.Client) (*GitHubRelease, string, error) {
+	return fetchReleaseForReposAttempts(repos, tag, token, client, githubAttempts)
+}
+
+// fetchReleaseForReposAttempts is fetchReleaseForRepos with the
+// retry count spelled out. The explicit upgrade retries a
+// dropped request; the sync-time version check passes 1 — it
+// already runs against one short shared deadline and must
+// never slow a sync down chasing the network.
+func fetchReleaseForReposAttempts(repos []string, tag, token string, client *http.Client, attempts int) (*GitHubRelease, string, error) {
 	var firstErr error
 	for _, repo := range repos {
 		url := upgradeAPIBase() + "/repos/" + repo + "/releases/latest"
 		if tag != "" {
 			url = upgradeAPIBase() + "/repos/" + repo + "/releases/tags/" + tag
 		}
-		release, err := fetchRelease(url, token, client)
+		release, err := fetchReleaseAttempts(url, token, client, attempts)
 		if err == nil {
 			return release, repo, nil
 		}
@@ -143,6 +152,11 @@ func (u *UpgradeCommand) reportReleaseFetchError(err error, targetTag, token str
 			msg += fmt.Sprintf(" (response: %s)", apiErr.Body)
 		}
 		u.lgr.Err(msg)
+		return
+	}
+	if errors.Is(err, errGitHubUnreachable) {
+		u.lgr.Err("Could not reach GitHub to check for updates. " +
+			"Check the internet connection, then try again.")
 		return
 	}
 	u.lgr.Err(fmt.Sprintf("Failed to query GitHub: %v", err))
@@ -261,37 +275,42 @@ func (e *releaseAPIError) Error() string {
 const maxReleaseJSONBytes = 10 << 20
 
 func fetchRelease(url, token string, client *http.Client) (*GitHubRelease, error) {
-	req, err := http.NewRequest("GET", url, nil)
+	return fetchReleaseAttempts(url, token, client, githubAttempts)
+}
+
+func fetchReleaseAttempts(url, token string, client *http.Client, attempts int) (*GitHubRelease, error) {
+	status, header, body, err := githubRequest(client,
+		maxReleaseJSONBytes+1, attempts,
+		func() (*http.Request, error) {
+			req, err := http.NewRequest("GET", url, nil)
+			if err != nil {
+				return nil, err
+			}
+			if token != "" {
+				req.Header.Set("Authorization", "token "+token)
+			}
+			return req, nil
+		})
 	if err != nil {
 		return nil, err
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "token "+token)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, &releaseAPIError{
-			StatusCode:     resp.StatusCode,
-			Body:           strings.TrimSpace(string(body)),
-			RetryAfter:     resp.Header.Get("Retry-After"),
-			RateLimitReset: resp.Header.Get("X-RateLimit-Reset"),
+	if status != http.StatusOK {
+		if len(body) > 512 {
+			body = body[:512]
 		}
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseJSONBytes+1))
-	if err != nil {
-		return nil, err
+		return nil, &releaseAPIError{
+			StatusCode:     status,
+			Body:           strings.TrimSpace(string(body)),
+			RetryAfter:     header.Get("Retry-After"),
+			RateLimitReset: header.Get("X-RateLimit-Reset"),
+		}
 	}
 	if len(body) > maxReleaseJSONBytes {
 		return nil, fmt.Errorf("GitHub release JSON exceeds %d bytes", maxReleaseJSONBytes)
 	}
 	var release GitHubRelease
 	if err := json.Unmarshal(body, &release); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("GitHub sent an unexpected reply. Try again in a moment")
 	}
 	return &release, nil
 }
@@ -906,7 +925,7 @@ func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token, expectedVersi
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSmallDownloadBytes+1))
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("failed to read tools manifest: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("the tools manifest download did not finish — check the connection and try the upgrade again")
 	}
 	if int64(len(data)) > maxSmallDownloadBytes {
 		return nil, nil, nil, false, fmt.Errorf("tools manifest exceeds the %d-byte limit", maxSmallDownloadBytes)
@@ -944,7 +963,7 @@ func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token, expectedVersi
 	}
 	sig, err := io.ReadAll(io.LimitReader(sigResp.Body, maxSmallDownloadBytes+1))
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("failed to read tools manifest signature: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("the tools manifest signature download did not finish — check the connection and try the upgrade again")
 	}
 	if int64(len(sig)) > maxSmallDownloadBytes {
 		return nil, nil, nil, false, fmt.Errorf("tools manifest signature exceeds the %d-byte limit", maxSmallDownloadBytes)
@@ -976,22 +995,51 @@ func toolsManifestVersionMatches(manifestVersion, expectedTag string) bool {
 // header makes the API asset endpoint return the file bytes (via a
 // redirect to signed storage) instead of JSON metadata about the asset.
 func (u *UpgradeCommand) getWithToken(url, token string) (*http.Response, error) {
-	return u.getWithTokenClient(url, token, httpClient)
+	// The small downloads (manifest, signature, checksums)
+	// retry a dropped request or a temporary GitHub 5xx like
+	// every other GitHub call.
+	return u.getWithTokenAttempts(url, token, httpClient, githubAttempts)
 }
 
 // getWithTokenClient is getWithToken with an explicit HTTP client: the
 // small requests use the 30s API client, the large archive downloads
 // use the long-timeout download client (see httpDownloadClient).
+// Archive downloads pass through here with one try: downloadFile
+// already retries the whole transfer once, body included.
 func (u *UpgradeCommand) getWithTokenClient(url, token string, client *http.Client) (*http.Response, error) {
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, err
+	return u.getWithTokenAttempts(url, token, client, 1)
+}
+
+func (u *UpgradeCommand) getWithTokenAttempts(url, token string, client *http.Client, attempts int) (*http.Response, error) {
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequest("GET", url, nil)
+		if err != nil {
+			return nil, err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "token "+token)
+		}
+		req.Header.Set("Accept", "application/octet-stream")
+		resp, err := client.Do(req)
+		if err != nil {
+			if attempt+1 < attempts && transientNetworkError(err) {
+				githubWaitBeforeRetry(attempt, nil)
+				continue
+			}
+			if transientNetworkError(err) {
+				return nil, errGitHubUnreachable
+			}
+			return nil, err
+		}
+		if attempt+1 < attempts && retryableGitHubStatus(resp.StatusCode) {
+			header := resp.Header
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			githubWaitBeforeRetry(attempt, header)
+			continue
+		}
+		return resp, nil
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "token "+token)
-	}
-	req.Header.Set("Accept", "application/octet-stream")
-	return client.Do(req)
 }
 
 // downloadFile downloads one archive with a no-byte stall
@@ -1244,7 +1292,7 @@ func (u *UpgradeCommand) verifyChecksum(path, checksumURL, token string) error {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSmallDownloadBytes+1))
 	if err != nil {
-		return fmt.Errorf("failed to read checksum: %w", err)
+		return fmt.Errorf("the checksum download did not finish — check the connection and try the upgrade again")
 	}
 	if int64(len(data)) > maxSmallDownloadBytes {
 		return fmt.Errorf("checksum file exceeds the %d-byte limit", maxSmallDownloadBytes)

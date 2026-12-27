@@ -42,12 +42,19 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.EOFException;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -892,7 +899,17 @@ public class GitActivity extends Activity {
                 });
                 return;
             } catch (Exception e) {
-                error = e.getMessage();
+                // apiGet already turns transport and HTTP
+                // failures into clean sentences. Anything else
+                // here is an answer we could not read — say so
+                // plainly instead of showing the parser's words.
+                error = e instanceof org.json.JSONException
+                        ? "GitHub sent an unexpected reply. Tap Retry to try again."
+                        : e.getMessage();
+                if (error == null || error.trim().isEmpty()) {
+                    error = "Could not load your repositories. "
+                            + "Check the internet connection, then tap Retry.";
+                }
             }
             final String fError = error;
             runOnUiThread(() -> {
@@ -917,41 +934,148 @@ public class GitActivity extends Activity {
         return apiGetWithLinks(token, url).body;
     }
 
-    private ApiResult apiGetWithLinks(String token, String url) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(20000);
-        conn.setRequestProperty("Accept", "application/vnd.github+json");
-        conn.setRequestProperty("Authorization", "Bearer " + token);
-        conn.setRequestProperty("User-Agent", "Aixfy");
-        int code = conn.getResponseCode();
-        InputStream stream = code >= 200 && code < 300
-                ? conn.getInputStream() : conn.getErrorStream();
-        String body = readAll(stream);
-        if (code < 200 || code >= 300) {
-            String message = body;
-            try {
-                message = new JSONObject(body).optString("message", body);
-            } catch (Exception ignored) {
-                // Keep the raw body.
-            }
-            throw new Exception("GitHub: " + message + " (" + code + ")");
+    // One retry policy for the app's GitHub API calls, the same
+    // as the CLI's: three tries in all, a short wait between
+    // them, only for failures that go away on their own — a
+    // dropped or reset connection, a timeout, a DNS hiccup, or
+    // a temporary GitHub 5xx. Auth and other final answers are
+    // asked once. Whatever still fails becomes one clean
+    // sentence; the raw transport error never reaches the user.
+    private static final int API_ATTEMPTS = 3;
+    private static final long[] API_RETRY_WAITS_MS = {500, 1500};
+
+    private static boolean retryableApiStatus(int code) {
+        return code == 500 || code == 502 || code == 503 || code == 504;
+    }
+
+    private static boolean transientApiError(IOException e) {
+        if (e instanceof EOFException
+                || e instanceof SocketTimeoutException
+                || e instanceof InterruptedIOException
+                || e instanceof ConnectException
+                || e instanceof UnknownHostException) {
+            return true;
         }
-        ApiResult result = new ApiResult();
-        result.body = body;
-        String link = conn.getHeaderField("Link");
-        if (link != null) {
-            for (String part : link.split(",")) {
-                if (part.contains("rel=\"next\"")) {
-                    int start = part.indexOf('<');
-                    int end = part.indexOf('>');
-                    if (start >= 0 && end > start) {
-                        result.nextUrl = part.substring(start + 1, end);
+        String message = e.getMessage() == null ? ""
+                : e.getMessage().toLowerCase(Locale.ROOT);
+        if (e instanceof SocketException) {
+            return message.contains("reset") || message.contains("aborted")
+                    || message.contains("broken pipe")
+                    || message.contains("timed out")
+                    || message.contains("unreachable");
+        }
+        return message.contains("unexpected end of stream")
+                || message.contains("connection reset")
+                || message.contains("broken pipe")
+                || message.contains("timed out")
+                || message.contains("timeout");
+    }
+
+    private static void waitBeforeApiRetry(int attempt,
+            HttpURLConnection conn) throws Exception {
+        long wait = API_RETRY_WAITS_MS[
+                Math.min(attempt, API_RETRY_WAITS_MS.length - 1)];
+        if (conn != null) {
+            // A short Retry-After from GitHub wins; a long one
+            // is not slept through.
+            try {
+                int secs = Integer.parseInt(
+                        conn.getHeaderField("Retry-After").trim());
+                if (secs > 0 && secs <= 5) {
+                    wait = secs * 1000L;
+                }
+            } catch (Exception ignored) {
+                // Keep the default wait.
+            }
+        }
+        Thread.sleep(wait);
+    }
+
+    private static Exception cleanApiError(int code, String body) {
+        if (code == 401) {
+            return new Exception("Your GitHub sign-in has expired. "
+                    + "Sign in again, then try again.");
+        }
+        if (retryableApiStatus(code)) {
+            return new Exception("GitHub is having trouble right now. "
+                    + "Wait a moment, then tap Retry.");
+        }
+        String message = null;
+        try {
+            message = new JSONObject(body).optString("message", null);
+        } catch (Exception ignored) {
+            // Not JSON; the generic line below covers it.
+        }
+        if (code == 403 && message != null
+                && message.toLowerCase(Locale.ROOT).contains("rate limit")) {
+            return new Exception("GitHub rate limit reached. "
+                    + "Wait a few minutes, then try again.");
+        }
+        if (message != null && !message.trim().isEmpty()
+                && message.length() <= 120 && !message.contains("<")) {
+            return new Exception("GitHub: " + message.trim()
+                    + " (" + code + ")");
+        }
+        return new Exception("GitHub request failed (HTTP " + code
+                + "). Try again in a moment.");
+    }
+
+    private static Exception apiUnreachable() {
+        return new Exception("Could not reach GitHub. "
+                + "Check the internet connection, then tap Retry.");
+    }
+
+    private ApiResult apiGetWithLinks(String token, String url) throws Exception {
+        for (int attempt = 0; ; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setRequestProperty("Accept",
+                        "application/vnd.github+json");
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+                conn.setRequestProperty("User-Agent", "Aixfy");
+                int code = conn.getResponseCode();
+                InputStream stream = code >= 200 && code < 300
+                        ? conn.getInputStream() : conn.getErrorStream();
+                String body = readAll(stream);
+                if (code < 200 || code >= 300) {
+                    if (attempt + 1 < API_ATTEMPTS
+                            && retryableApiStatus(code)) {
+                        waitBeforeApiRetry(attempt, conn);
+                        continue;
                     }
+                    throw cleanApiError(code, body);
+                }
+                ApiResult result = new ApiResult();
+                result.body = body;
+                String link = conn.getHeaderField("Link");
+                if (link != null) {
+                    for (String part : link.split(",")) {
+                        if (part.contains("rel=\"next\"")) {
+                            int start = part.indexOf('<');
+                            int end = part.indexOf('>');
+                            if (start >= 0 && end > start) {
+                                result.nextUrl = part.substring(
+                                        start + 1, end);
+                            }
+                        }
+                    }
+                }
+                return result;
+            } catch (IOException e) {
+                if (attempt + 1 < API_ATTEMPTS && transientApiError(e)) {
+                    waitBeforeApiRetry(attempt, null);
+                    continue;
+                }
+                throw apiUnreachable();
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
                 }
             }
         }
-        return result;
     }
 
     private static String readAll(InputStream stream) throws Exception {
@@ -989,24 +1113,55 @@ public class GitActivity extends Activity {
         }
         new Thread(() -> {
             try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(
-                        "https://api.github.com/repos/" + login + "/" + name)
-                        .openConnection();
-                conn.setRequestMethod("PATCH");
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(20000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Accept", "application/vnd.github+json");
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-                conn.setRequestProperty("User-Agent", "Aixfy");
+                // Setting the same description again is safe, so
+                // this PATCH gets the same retry policy as the
+                // reads; the body is written whole every try.
                 JSONObject body = new JSONObject();
                 body.put("description", description.trim());
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                }
-                int code = conn.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    throw new Exception("HTTP " + code);
+                byte[] payload = body.toString()
+                        .getBytes(StandardCharsets.UTF_8);
+                for (int attempt = 0; ; attempt++) {
+                    HttpURLConnection conn = null;
+                    try {
+                        conn = (HttpURLConnection) new URL(
+                                "https://api.github.com/repos/" + login
+                                        + "/" + name)
+                                .openConnection();
+                        conn.setRequestMethod("PATCH");
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(20000);
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Accept",
+                                "application/vnd.github+json");
+                        conn.setRequestProperty("Authorization",
+                                "Bearer " + token);
+                        conn.setRequestProperty("User-Agent", "Aixfy");
+                        try (OutputStream out = conn.getOutputStream()) {
+                            out.write(payload);
+                        }
+                        int code = conn.getResponseCode();
+                        if (code >= 200 && code < 300) {
+                            break;
+                        }
+                        if (attempt + 1 < API_ATTEMPTS
+                                && retryableApiStatus(code)) {
+                            waitBeforeApiRetry(attempt, conn);
+                            continue;
+                        }
+                        throw cleanApiError(code, readAll(
+                                conn.getErrorStream()));
+                    } catch (IOException e) {
+                        if (attempt + 1 < API_ATTEMPTS
+                                && transientApiError(e)) {
+                            waitBeforeApiRetry(attempt, null);
+                            continue;
+                        }
+                        throw apiUnreachable();
+                    } finally {
+                        if (conn != null) {
+                            conn.disconnect();
+                        }
+                    }
                 }
                 fetchAccount(true);
             } catch (Exception e) {
@@ -1507,8 +1662,14 @@ public class GitActivity extends Activity {
                 TextView error = text(reposError, 14, false);
                 error.setTextColor(Palette.error);
                 repoListBox.addView(error);
-                repoListBox.addView(smallAction(R.string.git_retry,
-                        v -> fetchAccount(true)));
+                repoListBox.addView(smallAction(R.string.git_retry, v -> {
+                    // Show the loading state while the retry
+                    // runs; a fresh failure brings the error
+                    // and this button back.
+                    reposError = null;
+                    renderRepos();
+                    fetchAccount(true);
+                }));
             } else {
                 TextView loading = text(
                         getString(R.string.git_repos_loading), 14, false);
@@ -1519,6 +1680,19 @@ public class GitActivity extends Activity {
                 }
             }
             return;
+        }
+        if (reposError != null) {
+            // The list below is from the last good load; the
+            // refresh failed, so say so and offer the retry
+            // instead of silently showing stale repositories.
+            TextView error = text(reposError, 14, false);
+            error.setTextColor(Palette.error);
+            repoListBox.addView(error);
+            repoListBox.addView(smallAction(R.string.git_retry, v -> {
+                reposError = null;
+                renderRepos();
+                fetchAccount(true);
+            }));
         }
         String query = repoQuery.trim().toLowerCase(Locale.ROOT);
         int shown = 0;

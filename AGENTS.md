@@ -1,5 +1,39 @@
 # aixfy-cli-go — working notes
 
+## GitHub API: dropped requests retry quietly (2026-12-27)
+
+- Phone: My Repositories died with the raw
+  `Get "https://api.github.com/user/repos?...": unexpected EOF`.
+  Every GitHub API call now retries a temporary failure —
+  unexpected EOF, connection reset/aborted/refused, timeout,
+  temporary DNS, GitHub 500/502/503/504 — three tries in all,
+  500 ms then 1.5 s between them (a short Retry-After wins).
+  Go side is one helper, `githubRequest`
+  (pkg/commands/github_http.go): account/repos GET, create
+  repo, OAuth device/poll/refresh, release lookup, and the
+  small upgrade downloads. The request is rebuilt each try,
+  so bodies are resent whole; a create whose answer was lost
+  lands on the 422-reuse path, never a second repository.
+  401 still refreshes and retries once with the callers;
+  401/403/404/422/429 are never retried here. The sync-time
+  upgrade check passes attempts=1 (its shared deadline rule).
+  Archive downloads keep their own whole-transfer retry.
+- After the retries the user sees one clean sentence ("could
+  not reach GitHub…", "GitHub is having trouble right now…"),
+  never the raw transport error; gitFail maps EOF/reset/
+  timeout the same way and no longer prints Detail for
+  network or certificate failures.
+- App side mirrors it: GitActivity apiGet/PATCH retry the
+  same way with clean messages (401 says sign in again),
+  My Repositories keeps its Retry button (now also over a
+  stale list after a failed refresh), and the editor's
+  repository picker (GitBridge) stays open with a clean
+  error + Retry instead of dismissing into the raw CLI error.
+- Tests: hijack-dropped connections (EOF), timeout, 5xx,
+  final-status no-retry, body resend + 422 reuse, cert
+  no-retry; shell javac clean. Sandbox proof only; phone
+  verdict pending.
+
 ## Push landed but reported failed: tracking-ref flock (2026-12-27)
 
 - Phone: publish created RiadDeveloper/Fast, Initial commit

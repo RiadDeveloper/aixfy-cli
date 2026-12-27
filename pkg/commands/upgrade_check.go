@@ -192,7 +192,7 @@ func checkForNewerVersion(cachePath string) (latest string, newer bool, skipped 
 	}
 	done := make(chan lookupResult, 1)
 	go func() {
-		release, _, err := fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, "", resolveGitHubToken(""), client)
+		release, _, err := fetchReleaseForReposAttempts([]string{upgradeRepo, upgradeSourceRepo}, "", resolveGitHubToken(""), client, 1)
 		done <- lookupResult{release, err}
 	}()
 	var release *GitHubRelease

@@ -105,13 +105,19 @@ func runDeviceLogin(w io.Writer, clientID string) error {
 		if err == nil && code.DeviceCode != "" && code.UserCode != "" {
 			break
 		}
-		if err == nil && !oauthTransient(code.Error, code.ErrorDesc) {
+		if err != nil {
+			// oauthPost already retried the dropped
+			// requests; only GitHub's own transient
+			// answers are worth asking again here.
+			break
+		}
+		if !oauthTransient(code.Error, code.ErrorDesc) {
 			break
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("could not reach GitHub to start sign-in. "+
-			"Check the internet connection, then try again. Detail: %v", err)
+		return fmt.Errorf("could not reach GitHub to start sign-in. " +
+			"Check the internet connection, then try again")
 	}
 	if code.Error != "" || code.DeviceCode == "" || code.UserCode == "" {
 		return fmt.Errorf("GitHub could not start sign-in right now. "+
@@ -210,26 +216,38 @@ func oauthErrSuffix(code, desc string) string {
 	return ""
 }
 
+// oauthPost sends one OAuth form post (device code, poll, or
+// token refresh) with the shared GitHub retry policy. The form
+// is encoded fresh for every try, so the body is never sent
+// half-consumed. A temporary GitHub 5xx is retried inside
+// githubRequest; one that stays comes back as the busy
+// message, and a dropped connection as the unreachable one —
+// never the raw transport error.
 func oauthPost(client *http.Client, path string, form url.Values, out any) error {
-	req, err := http.NewRequest("POST", githubOAuthBaseURL+path,
-		strings.NewReader(form.Encode()))
+	status, _, body, err := githubRequest(client, 1<<20, githubAttempts,
+		func() (*http.Request, error) {
+			req, err := http.NewRequest("POST", githubOAuthBaseURL+path,
+				strings.NewReader(form.Encode()))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("User-Agent", "Aixfy")
+			return req, nil
+		})
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Aixfy")
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
+	if retryableGitHubStatus(status) &&
+		json.Unmarshal(body, out) != nil {
+		// A 5xx with no JSON answer at all. One that carries
+		// GitHub's own error object falls through, so the
+		// callers' transient-answer handling still sees it.
+		return githubBusyError(status)
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("unexpected reply from GitHub (HTTP %d)", resp.StatusCode)
+		return fmt.Errorf("unexpected reply from GitHub (HTTP %d)", status)
 	}
 	return nil
 }

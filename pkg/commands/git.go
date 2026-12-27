@@ -84,12 +84,13 @@ func gitFail(err error) {
 		}
 	} else if strings.Contains(lower, "certificate") ||
 		strings.Contains(lower, "x509") {
-		fmt.Fprintln(os.Stderr, "Error: secure connection to GitHub failed (certificate). Check the phone date/time and network, then try again. Detail:", msg)
-	} else if strings.Contains(lower, "no such host") ||
+		fmt.Fprintln(os.Stderr, "Error: secure connection to GitHub failed (certificate). Check the phone date/time and network, then try again.")
+	} else if transientNetworkError(err) ||
 		strings.Contains(lower, "dial tcp") ||
-		strings.Contains(lower, "connection refused") ||
-		strings.Contains(lower, "i/o timeout") {
-		fmt.Fprintln(os.Stderr, "Error: could not reach GitHub. Check the internet connection, then try again. Detail:", msg)
+		strings.Contains(msg, "could not reach GitHub") {
+		// The raw transport text (a URL and "unexpected EOF")
+		// is never the message; the fix is the connection.
+		fmt.Fprintln(os.Stderr, "Error: could not reach GitHub. Check the internet connection, then try again.")
 	} else if strings.Contains(msg, "404") ||
 		strings.Contains(lower, "repository not found") {
 		fmt.Fprintln(os.Stderr, "Error: repository not found. Check the URL, or connect the GitHub account that can see it. Detail:", msg)
@@ -925,6 +926,9 @@ func githubCreateRepo(name string, private bool) (string, error) {
 		return "", fmt.Errorf("could not create repository %q: the name may already exist on your account", name)
 	}
 	if status != 201 {
+		if retryableGitHubStatus(status) {
+			return "", githubBusyError(status)
+		}
 		return "", fmt.Errorf("GitHub API error %d creating repository", status)
 	}
 	return cloneURL, nil
@@ -973,31 +977,36 @@ func createRepoOnce(name string, private bool) (string, int, error) {
 	payload, _ := json.Marshal(map[string]any{
 		"name": name, "private": private, "auto_init": false,
 	})
-	req, err := http.NewRequest("POST", githubAPIBaseURL+"/user/repos",
-		strings.NewReader(string(payload)))
-	if err != nil {
-		return "", 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "Aixfy")
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	// Retrying this POST is safe: if the first try created the
+	// repository but its answer was lost, the retry answers
+	// 422 and githubCreateRepo reuses that same repository.
+	status, _, body, err := githubRequest(client, 4<<20, githubAttempts,
+		func() (*http.Request, error) {
+			req, err := http.NewRequest("POST",
+				githubAPIBaseURL+"/user/repos",
+				strings.NewReader(string(payload)))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("User-Agent", "Aixfy")
+			return req, nil
+		})
 	if err != nil {
 		return "", 0, err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode != 201 {
-		return "", resp.StatusCode, nil
+	if status != 201 {
+		return "", status, nil
 	}
 	var created struct {
 		CloneURL string `json:"clone_url"`
 	}
 	if err := json.Unmarshal(body, &created); err != nil || created.CloneURL == "" {
-		return "", resp.StatusCode, fmt.Errorf("repository created but GitHub returned no clone URL")
+		return "", status, fmt.Errorf("repository created but GitHub returned no clone URL")
 	}
-	return created.CloneURL, resp.StatusCode, nil
+	return created.CloneURL, status, nil
 }
 
 // githubAPI GETs api.github.com with the env token. The token is
@@ -1014,6 +1023,9 @@ func githubAPI(path string, parse func([]byte) (string, error)) (string, error) 
 		return "", fmt.Errorf("authentication required (GitHub rejected the token)")
 	}
 	if status != 200 {
+		if retryableGitHubStatus(status) {
+			return "", githubBusyError(status)
+		}
 		return "", fmt.Errorf("GitHub API error %d", status)
 	}
 	return out, nil
@@ -1024,31 +1036,34 @@ func githubAPIOnce(path string, parse func([]byte) (string, error)) (string, int
 	if token == "" {
 		return "", 0, fmt.Errorf("GitHub is not connected: connect your account in the app first")
 	}
-	req, err := http.NewRequest("GET", githubAPIBaseURL+path, nil)
-	if err != nil {
-		return "", 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "Aixfy")
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	status, header, body, err := githubRequest(client, 4<<20, githubAttempts,
+		func() (*http.Request, error) {
+			req, err := http.NewRequest("GET", githubAPIBaseURL+path, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("User-Agent", "Aixfy")
+			return req, nil
+		})
 	if err != nil {
 		return "", 0, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", 0, err
-	}
-	if resp.StatusCode == 403 &&
+	if status == 403 &&
 		(strings.Contains(string(body), "rate limit") ||
-			resp.Header.Get("X-RateLimit-Remaining") == "0") {
+			header.Get("X-RateLimit-Remaining") == "0") {
 		return "", 0, fmt.Errorf("GitHub API rate limit reached; wait a few minutes and try again")
 	}
-	if resp.StatusCode != 200 {
-		return "", resp.StatusCode, nil
+	if status != 200 {
+		return "", status, nil
 	}
 	out, err := parse(body)
-	return out, resp.StatusCode, err
+	if err != nil {
+		// A half-written answer is a dropped connection in
+		// disguise; never show the JSON parser's words.
+		return "", status, fmt.Errorf("GitHub sent an unexpected reply. Try again in a moment")
+	}
+	return out, status, nil
 }
