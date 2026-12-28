@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -111,6 +112,7 @@ public class EditorActivity extends Activity {
     /** Files with a background read in flight + their afterOpen queue. */
     private final Map<String, List<Runnable>> pendingOpens = new HashMap<>();
     private String themeAtCreate;
+    private boolean nightAtCreate;
 
     /** Collapsed folders in the tree, by absolute path. */
     private final Set<String> collapsedDirs = new HashSet<>();
@@ -261,6 +263,7 @@ public class EditorActivity extends Activity {
         getWindow().clearFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE);
         themeAtCreate = AppSettings.getTheme(this);
+        nightAtCreate = AppSettings.isNight(this);
         setContentView(R.layout.activity_editor);
 
         // A null or empty project-dir extra used to NPE the File
@@ -478,6 +481,15 @@ public class EditorActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // System dark/light toggled while running: uiMode is in
+        // configChanges, so Android hands it here instead of
+        // destroying the screen under the user.
+        AppSettings.onUiModeChanged(this, nightAtCreate, newConfig);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         // Back in the editor after a long absence the daemons
@@ -487,7 +499,9 @@ public class EditorActivity extends Activity {
         if (projectDir != null) {
             DaemonPrewarm.warmForProject(this, projectDir);
         }
-        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+        if (AppSettings.recreateIfThemeChanged(this, themeAtCreate)) {
+            return;
+        }
         if (branchView != null) {
             updateBranch();
         }

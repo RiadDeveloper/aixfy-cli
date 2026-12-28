@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -49,6 +50,7 @@ import java.util.Locale;
 public class SettingsActivity extends Activity {
 
     private String themeAtCreate;
+    private boolean nightAtCreate;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, SettingsActivity.class));
@@ -66,6 +68,15 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // System dark/light toggled while running: uiMode is in
+        // configChanges, so Android hands it here instead of
+        // destroying the screen under the user.
+        AppSettings.onUiModeChanged(this, nightAtCreate, newConfig);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         AppSettings.recreateIfThemeChanged(this, themeAtCreate);
@@ -75,6 +86,7 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         themeAtCreate = AppSettings.getTheme(this);
+        nightAtCreate = AppSettings.isNight(this);
         setContentView(R.layout.activity_settings);
         findViewById(R.id.btn_back).setOnClickListener(v -> finish());
 
@@ -466,7 +478,7 @@ public class SettingsActivity extends Activity {
                             : AppSettings.THEME_SYSTEM;
                     if (!theme.equals(AppSettings.getTheme(this))) {
                         AppSettings.setTheme(this, theme);
-                        recreate();
+                        AppSettings.safeRecreate(this);
                     }
                 });
     }
@@ -647,7 +659,7 @@ public class SettingsActivity extends Activity {
                             CrashLog.clear(this);
                             Toasts.show(this, R.string.settings_crash_log_cleared,
                                     Toast.LENGTH_SHORT);
-                            recreate();
+                            AppSettings.safeRecreate(SettingsActivity.this);
                         })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();

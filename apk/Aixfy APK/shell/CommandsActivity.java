@@ -2,6 +2,7 @@ package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -54,6 +55,7 @@ public class CommandsActivity extends Activity {
     private File workDir;
     private boolean returnResult;
     private String themeAtCreate;
+    private boolean nightAtCreate;
     private CommandsAdapter adapter;
     private TextView countView;
     private TextView emptyView;
@@ -67,6 +69,7 @@ public class CommandsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         themeAtCreate = AppSettings.getTheme(this);
+        nightAtCreate = AppSettings.isNight(this);
 
         String dir = getIntent().getStringExtra(EXTRA_WORK_DIR);
         workDir = dir != null ? new File(dir) : getFilesDir();
@@ -227,6 +230,15 @@ emptyView.setTextColor(Palette.muted);
 
         setContentView(root);
         refreshCount();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // System dark/light toggled while running: uiMode is in
+        // configChanges, so Android hands it here instead of
+        // destroying the screen under the user.
+        AppSettings.onUiModeChanged(this, nightAtCreate, newConfig);
     }
 
     @Override

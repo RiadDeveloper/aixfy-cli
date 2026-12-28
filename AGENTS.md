@@ -1,5 +1,37 @@
 # aixfy-cli-go — working notes
 
+## Theme switch crash + Git only inside a project (2026-12-29)
+
+- Phone: switching to dark mode crashed the app. uiMode was not in
+  configChanges, so a system dark/light toggle destroyed every
+  screen at once (editor, terminal and all), and the in-app theme
+  change called recreate() synchronously inside onResume/dialog
+  clicks, then kept touching the dying screen. Now uiMode is in
+  configChanges for all 8 activities; onConfigurationChanged
+  recreates once, posted to the next frame, only when the night
+  bit really changed (AppSettings.onUiModeChanged/safeRecreate,
+  guards finishing/destroyed, dismisses the toast first).
+  recreateIfThemeChanged returns true and callers stop. A damaged
+  theme preference or a failed colour lookup can no longer crash
+  launch. Sandbox: aapt2 + shell javac clean; phone verdict pending.
+- Git lives inside a project only (user order): bottom nav is Home
+  and Settings, no Clone Repo button, no GitHub overflow item, no
+  long-press Git on Home; the whole Home clone dialog is deleted.
+  Clone/My Repositories stay in the project Git screen overflow,
+  account connection in Settings. Project Git screen: project name
+  title, repository card (owner/name from the remote, Connected /
+  Local only / Not a repository, "Push goes to origin / branch",
+  New branch), branch card, changed files, commit/push/pull/sync,
+  publish/init when there is no repository. No profile load in
+  project mode; fetchAccount runs only on the account screen.
+- `git status`/`git branch` now name the unborn branch before the
+  first commit (currentBranchName reads the HEAD symbolic ref).
+  Whole flow proven in the sandbox against a local bare remote:
+  init, status, commit, remote, push, change/delete/new status,
+  commit, push, branch-create, push, checkout, clone, pull.
+  No real GitHub test repository was created (cannot delete it
+  afterwards); publish-to-GitHub itself is unchanged code.
+
 ## GitHub API: dropped requests retry quietly (2026-12-27)
 
 - Phone: My Repositories died with the raw

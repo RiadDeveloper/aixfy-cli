@@ -111,7 +111,16 @@ public final class AppSettings {
     // --- theme ----------------------------------------------------------
 
     public static String getTheme(Context context) {
-        return prefs(context).getString(KEY_THEME, DEFAULT_THEME);
+        try {
+            String theme = prefs(context).getString(KEY_THEME, DEFAULT_THEME);
+            if (THEME_SYSTEM.equals(theme) || THEME_LIGHT.equals(theme)
+                    || THEME_DARK.equals(theme)) {
+                return theme;
+            }
+        } catch (ClassCastException ignored) {
+            // A damaged preference must not crash every launch.
+        }
+        return DEFAULT_THEME;
     }
 
     public static void setTheme(Context context, String theme) {
@@ -241,13 +250,66 @@ public final class AppSettings {
         return saved != null ? new File(saved) : null;
     }
 
+    /** True when this context resolves to the dark palette. */
+    public static boolean isNight(Context context) {
+        return isNight(context.getResources().getConfiguration());
+    }
+
+    private static boolean isNight(Configuration config) {
+        return (config.uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     /**
      * Recreates the activity when the stored theme changed since it was
-     * created. Call from {@code onResume} (MainActivity does this).
+     * created. Call from {@code onResume}; returns true when a recreate
+     * is on its way, so the caller stops touching the old screen.
      */
-    public static void recreateIfThemeChanged(Activity activity, String themeAtCreate) {
-        if (!getTheme(activity).equals(themeAtCreate)) {
-            activity.recreate();
+    public static boolean recreateIfThemeChanged(Activity activity,
+                                                 String themeAtCreate) {
+        if (themeAtCreate == null
+                || getTheme(activity).equals(themeAtCreate)) {
+            return false;
         }
+        safeRecreate(activity);
+        return true;
+    }
+
+    /**
+     * The system dark/light setting flipped while the app was running.
+     * uiMode is declared in configChanges, so Android reports it here
+     * instead of destroying every screen at once (the editor and
+     * terminal died that way). When the night bit the screen was built
+     * with no longer matches, recreate once so wrapContext reapplies
+     * the stored choice and every colour is re-read.
+     */
+    public static void onUiModeChanged(Activity activity,
+                                       boolean nightAtCreate,
+                                       Configuration newConfig) {
+        if (isNight(newConfig) != nightAtCreate) {
+            safeRecreate(activity);
+        }
+    }
+
+    /**
+     * Recreate on the next frame, never inside onResume or a dialog
+     * click, and never on a screen that is already going away.
+     * A theme change must not be able to crash the app.
+     */
+    public static void safeRecreate(Activity activity) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        activity.getWindow().getDecorView().post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                return;
+            }
+            Toasts.dismiss();
+            try {
+                activity.recreate();
+            } catch (RuntimeException e) {
+                CrashLog.log(activity, e);
+            }
+        });
     }
 }

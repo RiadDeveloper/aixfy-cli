@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -92,6 +93,7 @@ public class GitActivity extends Activity {
     private boolean accountMode;
     private Screen screen = Screen.MAIN;
     private String themeAtCreate;
+    private boolean nightAtCreate;
     private int refreshGeneration;
     private boolean resumedOnce;
     private volatile boolean busy;
@@ -179,6 +181,9 @@ public class GitActivity extends Activity {
     private TextView statCommitsView;
     private LinearLayout accountActions;
     private TextView branchNameView;
+    private TextView repoNameView;
+    private TextView repoStatusView;
+    private TextView pushTargetView;
     private TextView remoteView;
     private LinearLayout publishCard;
     private TextView publishTitleView;
@@ -232,25 +237,41 @@ public class GitActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         themeAtCreate = AppSettings.getTheme(this);
+        nightAtCreate = AppSettings.isNight(this);
         String dir = getIntent().getStringExtra(EXTRA_PROJECT_DIR);
         projectDir = dir != null ? new File(dir) : getFilesDir();
         accountMode = getIntent().getBooleanExtra(EXTRA_ACCOUNT_MODE, false);
         showMain();
         refresh();
-        fetchAccount(false);
+        if (accountMode) {
+            fetchAccount(false);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // System dark/light toggled while running: uiMode is in
+        // configChanges, so Android hands it here instead of
+        // destroying the screen under the user.
+        AppSettings.onUiModeChanged(this, nightAtCreate, newConfig);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+        if (AppSettings.recreateIfThemeChanged(this, themeAtCreate)) {
+            return;
+        }
         updateAccountCard();
         // Coming back (from the editor, a browser sign-in, ...)
         // shows the current state, not the one from onCreate.
         // The first resume is skipped: onCreate just refreshed.
         if (resumedOnce) {
             refresh();
-            fetchAccount(false);
+            if (accountMode) {
+                fetchAccount(false);
+            }
         }
         resumedOnce = true;
     }
@@ -287,15 +308,29 @@ public class GitActivity extends Activity {
         scroll.addView(body);
         root.addView(scroll);
 
-        // Title row: big title, refresh and overflow on the right.
+        // Title row: back, project name, refresh and overflow.
         LinearLayout titleRow = row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("Source Control", 28, true);
-        title.setLayoutParams(weight());
-        titleRow.addView(title);
+        titleRow.addView(iconButton(IconView.ARROW_BACK, Palette.text,
+                v -> onBackPressed()));
+        LinearLayout titles = column();
+        titles.setLayoutParams(weight());
+        titles.setPadding(dp(6), 0, 0, 0);
+        TextView title = text(accountMode ? "GitHub"
+                : projectDir.getName(), 24, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titles.addView(title);
+        TextView subtitle = text(accountMode ? "Account"
+                : "Source Control", 13, false);
+        subtitle.setTextColor(Palette.muted);
+        titles.addView(subtitle);
+        titleRow.addView(titles);
         titleRow.addView(iconButton(IconView.REFRESH, Palette.text, v -> {
             refresh();
-            fetchAccount(true);
+            if (accountMode) {
+                fetchAccount(true);
+            }
         }));
         View menu = iconButton(IconView.MORE, Palette.text, this::showOverflowMenu);
         LinearLayout.LayoutParams menuParams = new LinearLayout.LayoutParams(
@@ -305,9 +340,12 @@ public class GitActivity extends Activity {
         titleRow.addView(menu);
         body.addView(titleRow);
 
-        body.addView(buildAccountCard());
+        if (accountMode) {
+            body.addView(buildAccountCard());
+        }
 
         if (!accountMode) {
+            body.addView(buildRepoCard());
             body.addView(buildBranchCard());
             remoteView = text("", 11, false);
             remoteView.setTypeface(Typeface.MONOSPACE);
@@ -403,7 +441,9 @@ public class GitActivity extends Activity {
         outputView.setVisibility(View.GONE);
         body.addView(outputView);
 
-        root.addView(bottomNav("Git"));
+        if (accountMode) {
+            root.addView(bottomNav("GitHub"));
+        }
         setContentView(root);
         Anim.in(root);
         updateAccountCard();
@@ -484,6 +524,78 @@ public class GitActivity extends Activity {
         col.addView(name);
         parent.addView(col);
         return value;
+    }
+
+/**
+     * The repository this project is connected to: name, connection
+     * state and where Push goes. No profile load here, the project
+     * talks straight to its own repository.
+     */
+    private View buildRepoCard() {
+        LinearLayout card = column();
+        card.setBackground(cardBg(18, Palette.card, Palette.border));
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams params = matchWrap();
+        params.topMargin = dp(16);
+        card.setLayoutParams(params);
+
+        LinearLayout head = row();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(new IconView(this, IconView.BRANCH,
+                Palette.primary, dp(22)));
+        repoNameView = text(projectDir.getName(), 17, true);
+        repoNameView.setSingleLine(true);
+        repoNameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nameParams = weight();
+        nameParams.leftMargin = dp(12);
+        repoNameView.setLayoutParams(nameParams);
+        head.addView(repoNameView);
+        repoStatusView = pill("", Palette.muted, Palette.elevated);
+        head.addView(repoStatusView);
+        card.addView(head);
+
+        pushTargetView = text("", 13, false);
+        pushTargetView.setTextColor(Palette.muted);
+        pushTargetView.setPadding(0, dp(10), 0, 0);
+        card.addView(pushTargetView);
+
+        Button newBranch = darkButtonWithIcon("New branch",
+                IconView.BRANCH, v -> {
+                    if (isRepo) {
+                        askNewBranch();
+                    } else {
+                        showNotRepoDialog();
+                    }
+                });
+        LinearLayout.LayoutParams branchParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        branchParams.topMargin = dp(14);
+        newBranch.setLayoutParams(branchParams);
+        card.addView(newBranch);
+        return card;
+    }
+
+    /** owner/name from a remote URL, or the project folder name. */
+    private String repoDisplayName() {
+        String url = remoteUrl == null ? "" : remoteUrl.trim();
+        if (!url.isEmpty()) {
+            String path = url;
+            int scheme = path.indexOf("://");
+            if (scheme >= 0) {
+                path = path.substring(scheme + 3);
+                int slash = path.indexOf('/');
+                path = slash >= 0 ? path.substring(slash + 1) : "";
+            } else if (path.contains(":")) {
+                path = path.substring(path.indexOf(':') + 1);
+            }
+            if (path.endsWith(".git")) {
+                path = path.substring(0, path.length() - 4);
+            }
+            if (!path.isEmpty()) {
+                return path;
+            }
+        }
+        return projectDir.getName();
     }
 
     private View buildBranchCard() {
@@ -612,7 +724,7 @@ public class GitActivity extends Activity {
                 logLines, getString(R.string.git_no_commits));
     }
 
-    // Bottom navigation: Home, Git, Settings.
+    // Bottom navigation: Home and Settings. Git is per project.
     private View bottomNav(String active) {
         LinearLayout nav = row();
         nav.setBackgroundColor(Palette.card);
@@ -623,12 +735,6 @@ public class GitActivity extends Activity {
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(intent);
             finish();
-        }));
-        nav.addView(navItem(IconView.BRANCH, "Git", active, v -> {
-            if (screen != Screen.MAIN) {
-                showMain();
-                refresh();
-            }
         }));
         nav.addView(navItem(IconView.GEAR, "Settings", active,
                 v -> SettingsActivity.start(this)));
@@ -1309,6 +1415,25 @@ public class GitActivity extends Activity {
         branchNameView.setText(isRepo
                 ? (branchName.isEmpty() ? "…" : branchName)
                 : getString(R.string.git_not_repo_short));
+        if (repoNameView != null) {
+            repoNameView.setText(repoDisplayName());
+            boolean connected = isRepo && !remoteUrl.isEmpty();
+            repoStatusView.setText(connected ? "Connected"
+                    : isRepo ? "Local only" : "Not a repository");
+            repoStatusView.setTextColor(connected ? Palette.success
+                    : Palette.warning);
+            repoStatusView.setBackground(cardBg(20, connected
+                    ? Palette.successContainer
+                    : Palette.warningContainer, 0));
+            pushTargetView.setText(connected
+                    ? "Push goes to origin / "
+                            + (branchName.isEmpty() ? "…" : branchName)
+                    : isRepo
+                            ? "No remote yet. Publish to connect "
+                                    + "this project to GitHub."
+                            : "Create a repository below, or init "
+                                    + "git in this project.");
+        }
         remoteView.setText(remoteUrl);
         remoteView.setVisibility(remoteUrl.isEmpty()
                 ? View.GONE : View.VISIBLE);

@@ -246,3 +246,17 @@ func TestSwitchBranchDirtyConflict(t *testing.T) {
 		t.Fatalf("HEAD moved despite conflict: %q", head.Name().Short())
 	}
 }
+
+// A fresh repository has no branch ref until the first commit, but
+// the project Git screen must still show which branch it is on.
+func TestCurrentBranchNameBeforeFirstCommit(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := git.PlainInitWithOptions(dir, &git.PlainInitOptions{
+		InitOptions: git.InitOptions{DefaultBranch: plumbing.Main}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := currentBranchName(repo); got != "main" {
+		t.Fatalf("branch before first commit = %q, want main", got)
+	}
+}

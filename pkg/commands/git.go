@@ -103,6 +103,19 @@ func gitFail(err error) {
 	os.Exit(1)
 }
 
+// currentBranchName is the branch HEAD points at, even before the
+// first commit when the branch ref does not exist yet.
+func currentBranchName(repo *git.Repository) string {
+	if ref, err := repo.Storer.Reference(plumbing.HEAD); err == nil &&
+		ref.Type() == plumbing.SymbolicReference {
+		return ref.Target().Short()
+	}
+	if head, err := repo.Head(); err == nil {
+		return head.Name().Short()
+	}
+	return ""
+}
+
 func newGitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "git",
@@ -123,12 +136,7 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			head, err := repo.Head()
-			branch := ""
-			if err == nil {
-				branch = head.Name().Short()
-			}
-			fmt.Println("BRANCH", branch)
+			fmt.Println("BRANCH", currentBranchName(repo))
 			if remote, rerr := repo.Remote("origin"); rerr == nil &&
 				len(remote.Config().URLs) > 0 {
 				fmt.Println("REMOTE", remote.Config().URLs[0])
@@ -205,11 +213,8 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			head, _ := repo.Head()
-			current := ""
-			if head != nil {
-				current = head.Name().Short()
-			}
+			current := currentBranchName(repo)
+			seenCurrent := false
 			iter, err := repo.Branches()
 			if err != nil {
 				gitFail(err)
@@ -218,10 +223,14 @@ func newGitCmd() *cobra.Command {
 				mark := " "
 				if ref.Name().Short() == current {
 					mark = "*"
+					seenCurrent = true
 				}
 				fmt.Printf("BRANCHLINE %s %s\n", mark, ref.Name().Short())
 				return nil
 			})
+			if current != "" && !seenCurrent {
+				fmt.Printf("BRANCHLINE * %s\n", current)
+			}
 		},
 	}
 

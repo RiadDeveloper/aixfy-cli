@@ -36,6 +36,15 @@ public final class Palette {
 
     /** Reads the palette for the theme this context resolves to. */
     public static void load(Context context) {
+        try {
+            loadColors(context);
+        } catch (RuntimeException ignored) {
+            // Keep the last good palette; a colour lookup must
+            // never crash a theme change.
+        }
+    }
+
+    private static void loadColors(Context context) {
         bg = color(context, R.color.aixfy_bg);
         card = color(context, R.color.aixfy_card);
         elevated = color(context, R.color.aixfy_elevated);

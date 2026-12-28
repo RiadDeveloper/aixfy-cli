@@ -2,6 +2,7 @@ package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -132,6 +133,7 @@ public class TerminalActivity extends Activity {
     /** Directory before the last typed {@code cd} ({@code cd -}). */
     private File previousWorkDir;
     private String themeAtCreate;
+    private boolean nightAtCreate;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile Process currentProcess;
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -187,6 +189,7 @@ public class TerminalActivity extends Activity {
         getWindow().clearFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE);
         themeAtCreate = AppSettings.getTheme(this);
+        nightAtCreate = AppSettings.isNight(this);
 
         String dir = getIntent().getStringExtra(EXTRA_WORK_DIR);
         workDir = dir != null ? new File(dir) : getFilesDir();
@@ -503,6 +506,15 @@ outputSizeText.setTextColor(Palette.muted);
             terminalView.getInputField().setSelection(prefill.length());
             terminalView.getInputField().requestFocus();
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // System dark/light toggled while running: uiMode is in
+        // configChanges, so Android hands it here instead of
+        // destroying the screen under the user.
+        AppSettings.onUiModeChanged(this, nightAtCreate, newConfig);
     }
 
     @Override

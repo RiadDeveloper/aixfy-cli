@@ -2,6 +2,7 @@ package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -38,6 +39,7 @@ import java.util.Locale;
 public class MigrateActivity extends Activity {
 
     private String themeAtCreate;
+    private boolean nightAtCreate;
 
     public static final String EXTRA_PROJECTS_DIR = "com.riaddeveloper.aixfy.PROJECTS_DIR";
 
@@ -80,6 +82,15 @@ public class MigrateActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // System dark/light toggled while running: uiMode is in
+        // configChanges, so Android hands it here instead of
+        // destroying the screen under the user.
+        AppSettings.onUiModeChanged(this, nightAtCreate, newConfig);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         AppSettings.recreateIfThemeChanged(this, themeAtCreate);
@@ -89,6 +100,7 @@ public class MigrateActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         themeAtCreate = AppSettings.getTheme(this);
+        nightAtCreate = AppSettings.isNight(this);
         String dirPath = getIntent().getStringExtra(EXTRA_PROJECTS_DIR);
         if (dirPath == null || dirPath.isEmpty()) {
             Toasts.show(this, R.string.migrate_failed, Toast.LENGTH_LONG);

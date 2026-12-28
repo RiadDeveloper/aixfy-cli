@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -81,6 +82,7 @@ public class MainActivity extends Activity {
     private TextView setupStatusView;
     private EditText searchInput;
     private String themeAtCreate;
+    private boolean nightAtCreate;
 
     private File projectsDir;
     private final List<ProjectInfo> projects = new ArrayList<>();
@@ -106,6 +108,7 @@ public class MainActivity extends Activity {
                 android.view.WindowManager.LayoutParams.FLAG_SECURE);
         CrashLog.install(this);
         themeAtCreate = AppSettings.getTheme(this);
+        nightAtCreate = AppSettings.isNight(this);
         setContentView(R.layout.activity_main);
 
         onboardingView = findViewById(R.id.onboarding_view);
@@ -161,7 +164,6 @@ public class MainActivity extends Activity {
         });
 
         findViewById(R.id.btn_new_project).setOnClickListener(v -> showCreateDialog());
-        findViewById(R.id.btn_clone_home).setOnClickListener(v -> showCloneDialog());
         findViewById(R.id.btn_menu).setOnClickListener(v -> showOverflowMenu(v));
         findViewById(R.id.btn_view_all).setOnClickListener(v -> {
             searchInput.setText("");
@@ -170,12 +172,6 @@ public class MainActivity extends Activity {
         findViewById(R.id.nav_home).setOnClickListener(v -> {
             searchInput.setText("");
             projectList.smoothScrollToPosition(0);
-        });
-        findViewById(R.id.nav_git).setOnClickListener(v -> {
-            File target = projects.isEmpty() ? projectsDir : projects.get(0).dir;
-            if (target != null) {
-                GitActivity.start(this, target);
-            }
         });
         findViewById(R.id.nav_settings).setOnClickListener(
                 v -> SettingsActivity.start(this));
@@ -263,13 +259,24 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // System dark/light toggled while running: uiMode is in
+        // configChanges, so Android hands it here instead of
+        // destroying the screen under the user.
+        AppSettings.onUiModeChanged(this, nightAtCreate, newConfig);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         // The user may come back from the Settings screen having granted
         // all-files access; re-evaluate the steps and the project list.
         // A changed theme choice recreates the activity so the new
         // palette applies everywhere.
-        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+        if (AppSettings.recreateIfThemeChanged(this, themeAtCreate)) {
+            return;
+        }
         refreshState();
     }
 
@@ -406,8 +413,6 @@ public class MainActivity extends Activity {
         findViewById(R.id.search_box).setBackground(roundBg(Palette.card, 16, Palette.border));
         findViewById(R.id.btn_new_project)
                 .setBackground(roundBg(Palette.primary, 18, null));
-        findViewById(R.id.btn_clone_home)
-                .setBackground(roundBg(Palette.card, 18, Palette.border));
         findViewById(R.id.bottom_nav).setBackground(roundBg(Palette.card, 0, null));
         setupStatusView.setBackground(roundBg(Palette.card, 18, Palette.border));
     }
@@ -826,455 +831,19 @@ public class MainActivity extends Activity {
     }
 
 
-    // ------------------------------------------------------------------
-    // Clone — right from home. A public repository clones straight
-    // away; a private one uses the connected GitHub account, and
-    // without a connection the user is told to connect first
-    // instead of getting a raw git error.
-    // ------------------------------------------------------------------
-
-    private void showCloneDialog() {
-        if (projectsDir == null) {
-            return;
-        }
-        boolean connected = GitHubAccount.isConnected(this);
-        int pad = dp(20);
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, dp(18), pad, dp(22));
-
-        // Header: back + title.
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        ImageButton close = new ImageButton(this);
-        close.setImageResource(R.drawable.ic_arrow_back);
-        close.setColorFilter(Palette.text);
-        close.setBackground(roundBg(Palette.card, 14, Palette.border));
-        close.setPadding(dp(11), dp(11), dp(11), dp(11));
-        close.setContentDescription(getString(R.string.close));
-        header.addView(close, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        TextView title = dialogText("Clone Repository", 22, Palette.text, true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        titleParams.leftMargin = dp(14);
-        header.addView(title, titleParams);
-        root.addView(header);
-
-        // Fields card.
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundBg(Palette.card, 20, Palette.border));
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(20);
-        root.addView(card, cardParams);
-
-        card.addView(dialogText("Git Repository URL", 14, Palette.muted, false));
-        EditText urlInput = dialogInput(R.string.git_clone_hint, true);
-        card.addView(urlInput, fieldParams());
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = dp(18);
-        card.addView(row, rowParams);
-
-        LinearLayout branchBox = new LinearLayout(this);
-        branchBox.setOrientation(LinearLayout.VERTICAL);
-        branchBox.addView(dialogText("Branch", 14, Palette.muted, false));
-        EditText branchInput = new EditText(this);
-        branchInput.setHint("Default branch");
-        styleField(branchInput);
-        branchInput.setSingleLine(true);
-        branchBox.addView(branchInput, fieldParams());
-        row.addView(branchBox, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-
-        LinearLayout authBox = new LinearLayout(this);
-        authBox.setOrientation(LinearLayout.VERTICAL);
-        authBox.addView(dialogText("Authentication", 14, Palette.muted, false));
-        TextView authView = dialogText(connected
-                ? "GitHub: " + GitHubAccount.displayName(this)
-                : "Connect GitHub", 14, Palette.primary, false);
-        authView.setBackground(roundBg(Palette.elevated, 14, null));
-        authView.setPadding(dp(14), 0, dp(14), 0);
-        authView.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        authView.setSingleLine(true);
-        authView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        authView.setClickable(true);
-        authView.setFocusable(true);
-        LinearLayout.LayoutParams authParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
-        authParams.topMargin = dp(8);
-        authBox.addView(authView, authParams);
-        LinearLayout.LayoutParams authBoxParams = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-        authBoxParams.leftMargin = dp(14);
-        row.addView(authBox, authBoxParams);
-
-        TextView destLabel = dialogText("Destination Folder", 14, Palette.muted, false);
-        LinearLayout.LayoutParams destLabelParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        destLabelParams.topMargin = dp(18);
-        card.addView(destLabel, destLabelParams);
-        TextView destView = dialogText(projectsDir.getAbsolutePath(), 14,
-                Palette.text, false);
-        destView.setTypeface(android.graphics.Typeface.MONOSPACE);
-        destView.setBackground(roundBg(Palette.elevated, 14, null));
-        destView.setPadding(dp(16), 0, dp(16), 0);
-        destView.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        destView.setSingleLine(true);
-        destView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        card.addView(destView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(54)));
-        // Destination follows the URL as it is typed.
-        urlInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                String name = GitBridge.deriveCloneName(s.toString().trim());
-                destView.setText(name == null
-                        ? projectsDir.getAbsolutePath()
-                        : new File(projectsDir, name).getAbsolutePath());
-            }
-        });
-
-        // Progress card, shown while cloning.
-        LinearLayout progressCard = new LinearLayout(this);
-        progressCard.setOrientation(LinearLayout.VERTICAL);
-        progressCard.setBackground(roundBg(Palette.card, 20, Palette.border));
-        progressCard.setPadding(dp(18), dp(16), dp(18), dp(16));
-        progressCard.setVisibility(View.GONE);
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        progressParams.topMargin = dp(14);
-        root.addView(progressCard, progressParams);
-        TextView progressTitle = dialogText("Receiving objects…", 15,
-                Palette.text, false);
-        progressCard.addView(progressTitle);
-        ProgressBar progressBar = new ProgressBar(this, null,
-                android.R.attr.progressBarStyleHorizontal);
-        progressBar.setIndeterminate(true);
-        progressBar.getIndeterminateDrawable().setColorFilter(
-                Palette.primary, android.graphics.PorterDuff.Mode.SRC_IN);
-        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(8));
-        barParams.topMargin = dp(12);
-        progressCard.addView(progressBar, barParams);
-        TextView progressText = dialogText("", 13, Palette.muted, false);
-        progressText.setTypeface(android.graphics.Typeface.MONOSPACE);
-        progressText.setMaxLines(4);
-        LinearLayout.LayoutParams progressTextParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        progressTextParams.topMargin = dp(10);
-        progressCard.addView(progressText, progressTextParams);
-
-        // Clone button.
-        TextView cloneButton = dialogText("↓  Clone Repository", 17,
-                Palette.onPrimary, true);
-        cloneButton.setGravity(android.view.Gravity.CENTER);
-        cloneButton.setBackground(roundBg(Palette.primary, 18, null));
-        cloneButton.setClickable(true);
-        cloneButton.setFocusable(true);
-        LinearLayout.LayoutParams cloneParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(60));
-        cloneParams.topMargin = dp(20);
-        root.addView(cloneButton, cloneParams);
-
-        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-        scroll.addView(root);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(scroll)
-                .create();
-        close.setOnClickListener(v -> dialog.dismiss());
-        authView.setOnClickListener(v -> {
-            dialog.dismiss();
-            if (connected) {
-                showMyReposForClone();
-            } else {
-                GitActivity.startAccount(this, projectsDir);
-            }
-        });
-        cloneButton.setOnClickListener(v -> {
-            String url = urlInput.getText().toString().trim();
-            if (GitBridge.hasEmbeddedCredentials(url)) {
-                urlInput.setError(getString(R.string.git_url_credentials));
-                return;
-            }
-            if (!GitBridge.isCloneInput(url)) {
-                urlInput.setError(getString(R.string.git_clone_invalid));
-                return;
-            }
-            cloneButton.setEnabled(false);
-            cloneButton.setText("Cloning…");
-            progressCard.setVisibility(View.VISIBLE);
-            progressTitle.setText("Receiving objects…");
-            cloneFromHome(url, branchInput.getText().toString().trim(),
-                    new CloneUi(dialog, progressCard, progressTitle,
-                            progressText, cloneButton));
-        });
-        dialog.show();
-        styleDialogWindow(dialog);
-        urlInput.requestFocus();
-        Dialogs.showKeyboard(this, urlInput);
-    }
-
-    /** The clone dialog pieces the clone run updates in place. */
-    private static final class CloneUi {
-        final AlertDialog dialog;
-        final View progressCard;
-        final TextView progressTitle;
-        final TextView progressText;
-        final TextView cloneButton;
-
-        CloneUi(AlertDialog dialog, View progressCard, TextView progressTitle,
-                TextView progressText, TextView cloneButton) {
-            this.dialog = dialog;
-            this.progressCard = progressCard;
-            this.progressTitle = progressTitle;
-            this.progressText = progressText;
-            this.cloneButton = cloneButton;
-        }
-    }
-
-    private TextView dialogText(String text, int sizeSp, int color,
-                                boolean medium) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(sizeSp);
-        view.setTextColor(color);
-        if (medium) {
-            view.setTypeface(android.graphics.Typeface.create(
-                    "sans-serif-medium", android.graphics.Typeface.NORMAL));
-        }
-        return view;
-    }
-
-    private void styleField(EditText input) {
-        input.setBackground(roundBg(Palette.elevated, 14, null));
-        input.setTextColor(Palette.text);
-        input.setHintTextColor(Palette.muted);
-        input.setTextSize(15);
-        input.setPadding(dp(16), 0, dp(16), 0);
-    }
-
-    private EditText dialogInput(int hintRes, boolean uri) {
-        EditText input = new EditText(this);
-        input.setHint(hintRes);
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | (uri ? android.text.InputType.TYPE_TEXT_VARIATION_URI : 0));
-        input.setSingleLine(true);
-        styleField(input);
-        return input;
-    }
-
-    private LinearLayout.LayoutParams fieldParams() {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
-        params.topMargin = dp(8);
-        return params;
-    }
-
-    /** Full-width dark sheet, like the design screens. */
-    private void styleDialogWindow(AlertDialog dialog) {
-        if (dialog.getWindow() == null) {
-            return;
-        }
-        dialog.getWindow().setBackgroundDrawable(roundBg(Palette.bg, 24, null));
-        dialog.getWindow().setLayout(
-                android.view.WindowManager.LayoutParams.MATCH_PARENT,
-                android.view.WindowManager.LayoutParams.WRAP_CONTENT);
-    }
-
-    /** My repositories, picked one clones into the projects folder. */
-    private void showMyReposForClone() {
-        GitBridge.showRepoPicker(this, projectsDir, url -> cloneFromHome(url, "", null));
-    }
-
-    private void cloneFromHome(String url, String branch, CloneUi ui) {
-        if (GitBridge.hasEmbeddedCredentials(url)) {
-            Toasts.show(this, R.string.git_url_credentials,
-                    Toast.LENGTH_LONG);
-            resetCloneUi(ui);
-            return;
-        }
-        String name = GitBridge.deriveCloneName(url);
-        if (name == null || projectsDir == null) {
-            Toasts.show(this, R.string.git_clone_invalid,
-                    Toast.LENGTH_LONG);
-            resetCloneUi(ui);
-            return;
-        }
-        File target = new File(projectsDir, name);
-        if (target.exists()) {
-            Toasts.show(this, R.string.git_clone_exists,
-                    Toast.LENGTH_LONG);
-            resetCloneUi(ui);
-            return;
-        }
-        Dialogs.Progress progress = null;
-        if (ui == null) {
-            progress = Dialogs.showProgress(this,
-                    getString(R.string.git_clone_running, name), null);
-            progress.update(getString(R.string.git_loading));
-        }
-        final Dialogs.Progress progressDialog = progress;
-
-        CliBridge.runCli(this,
-                new String[]{"git", "clone", url, target.getAbsolutePath()},
-                projectsDir, GitHubAccount.env(this),
-                new CliBridge.CliListener() {
-                    private final StringBuilder output = new StringBuilder();
-
-                    @Override public void onOutput(String line) {
-                        runOnUiThread(() -> {
-                            output.append(line).append('\n');
-                            if (isFinishing() || isDestroyed()) {
-                                return;
-                            }
-                            if (ui != null) {
-                                ui.progressText.setText(lastLines(output));
-                            } else if (progressDialog != null) {
-                                progressDialog.update(output.toString());
-                            }
-                        });
-                    }
-
-                    @Override public void onExit(int code) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) {
-                                return;
-                            }
-                            if (progressDialog != null) {
-                                progressDialog.dismiss();
-                            }
-                            if (code == 0) {
-                                if (branch != null && !branch.isEmpty()) {
-                                    checkoutBranch(target, name, branch, ui);
-                                } else {
-                                    finishClone(name, ui);
-                                }
-                                return;
-                            }
-                            resetCloneUi(ui);
-                            String out = output.toString();
-                            boolean authProblem = out.contains("sign-in failed")
-                                    || out.contains("authentication")
-                                    || out.contains("authorization");
-                            if (authProblem
-                                    && !GitHubAccount.isConnected(MainActivity.this)) {
-                                if (ui != null) {
-                                    ui.dialog.dismiss();
-                                }
-                                Dialogs.showConfirm(MainActivity.this,
-                                        getString(R.string.git_connect_title),
-                                        getString(R.string.git_clone_connect_first),
-                                        getString(R.string.git_connect), false,
-                                        () -> GitActivity.startAccount(
-                                                MainActivity.this, projectsDir));
-                            } else if (authProblem) {
-                                Toasts.show(MainActivity.this,
-                                        R.string.git_clone_no_access,
-                                        Toast.LENGTH_LONG);
-                            } else {
-                                // The real reason, on screen — not a
-                                // bare toast (phone report 2026-12-25).
-                                GitBridge.showGitError(MainActivity.this, out);
-                            }
-                            loadProjects();
-                        });
-                    }
-                });
-    }
-
-    /** Last few output lines, for the clone progress card. */
-    private static String lastLines(StringBuilder output) {
-        String[] lines = output.toString().trim().split("\n");
-        StringBuilder tail = new StringBuilder();
-        for (int i = Math.max(0, lines.length - 4); i < lines.length; i++) {
-            if (tail.length() > 0) {
-                tail.append('\n');
-            }
-            tail.append(lines[i]);
-        }
-        return tail.toString();
-    }
-
-    private void resetCloneUi(CloneUi ui) {
-        if (ui == null) {
-            return;
-        }
-        ui.cloneButton.setEnabled(true);
-        ui.cloneButton.setText("↓  Clone Repository");
-        ui.progressTitle.setText("Clone failed");
-    }
-
-    private void finishClone(String name, CloneUi ui) {
-        if (ui != null) {
-            ui.dialog.dismiss();
-        }
-        Toasts.show(this, getString(R.string.git_clone_done, name),
-                Toast.LENGTH_SHORT);
-        loadProjects();
-    }
-
-    /** Branch asked for in the clone dialog: check it out after clone. */
-    private void checkoutBranch(File target, String name, String branch,
-                                CloneUi ui) {
-        if (ui != null) {
-            ui.progressTitle.setText("Checking out " + branch + "…");
-        }
-        CliBridge.runCli(this, new String[]{"git", "checkout", branch},
-                target, GitHubAccount.env(this), new CliBridge.CliListener() {
-                    private final StringBuilder output = new StringBuilder();
-
-                    @Override public void onOutput(String line) {
-                        output.append(line).append('\n');
-                    }
-
-                    @Override public void onExit(int code) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) {
-                                return;
-                            }
-                            if (code != 0) {
-                                Toasts.show(MainActivity.this,
-                                        "Cloned, but branch \"" + branch
-                                                + "\" could not be checked out",
-                                        Toast.LENGTH_LONG);
-                            }
-                            finishClone(name, ui);
-                        });
-                    }
-                });
-    }
-
-    private static final int MENU_PROJECT_GIT = 1;
     private static final int MENU_PROJECT_TERMINAL = 2;
     private static final int MENU_PROJECT_RENAME = 3;
     private static final int MENU_PROJECT_DELETE = 4;
 
-    /** Long-press menu on a project row: Git / terminal / rename / delete. */
+    /** Long-press menu on a project row: terminal / rename / delete.
+     *  Git lives inside the project, not on Home. */
     private void showProjectMenu(View anchor, ProjectInfo info) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, MENU_PROJECT_GIT, 0, R.string.home_git);
         menu.getMenu().add(0, MENU_PROJECT_TERMINAL, 1, R.string.home_terminal);
         menu.getMenu().add(0, MENU_PROJECT_RENAME, 2, R.string.home_rename);
         menu.getMenu().add(0, MENU_PROJECT_DELETE, 3, R.string.home_delete);
         menu.setOnMenuItemClickListener((MenuItem item) -> {
             switch (item.getItemId()) {
-                case MENU_PROJECT_GIT:
-                    GitActivity.start(this, info.dir);
-                    return true;
                 case MENU_PROJECT_TERMINAL:
                     TerminalActivity.start(this, info.dir, null);
                     return true;
@@ -1546,26 +1115,12 @@ public class MainActivity extends Activity {
     private void showOverflowMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(R.string.home_migrate);
-        menu.getMenu().add(R.string.home_github);
-        menu.getMenu().add(R.string.home_clone);
         menu.getMenu().add(R.string.home_settings);
         menu.getMenu().add(R.string.home_change_folder);
         menu.getMenu().add(R.string.home_about);
         menu.setOnMenuItemClickListener((MenuItem item) -> {
             if (item.getTitle().equals(getString(R.string.home_migrate))) {
                 openMigratePicker();
-                return true;
-            }
-            if (item.getTitle().equals(getString(R.string.home_clone))) {
-                showCloneDialog();
-                return true;
-            }
-            if (item.getTitle().equals(getString(R.string.home_github))) {
-                // The source-control screen holds the account
-                // connection (device sign-in / my repos).
-                if (projectsDir != null) {
-                    GitActivity.startAccount(this, projectsDir);
-                }
                 return true;
             }
             if (item.getTitle().equals(getString(R.string.home_settings))) {
@@ -1713,6 +1268,16 @@ public class MainActivity extends Activity {
         styleDialogWindow(dialog);
         nameInput.requestFocus();
         Dialogs.showKeyboard(this, nameInput);
+    }
+
+    private void styleDialogWindow(AlertDialog dialog) {
+        if (dialog.getWindow() == null) {
+            return;
+        }
+        dialog.getWindow().setBackgroundDrawable(roundBg(Palette.bg, 24, null));
+        dialog.getWindow().setLayout(
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT);
     }
 
     static boolean isValidProjectName(String name) {

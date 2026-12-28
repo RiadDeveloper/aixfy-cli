@@ -187,6 +187,11 @@ public final class Toasts {
         HANDLER.postDelayed(Toasts::dismissCurrent, millis);
     }
 
+    /** Drop any showing toast, e.g. before a theme recreate. */
+    public static void dismiss() {
+        dismissCurrent();
+    }
+
     private static void dismissCurrent() {
         HANDLER.removeCallbacksAndMessages(null);
         if (current != null && current.getParent() instanceof ViewGroup) {
