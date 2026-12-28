@@ -1,5 +1,30 @@
 # aixfy-cli-go — working notes
 
+## Sync merges diverged histories (2026-12-29)
+
+- Phone: push stopped with "both moved in different
+  directions, tap Sync first", then Sync could not fix it
+  and a raw "reference not found" appeared. go-git's Pull
+  only fast-forwards, so diverged branches had nowhere to
+  go. `pullSafe` (pkg/commands/git_merge.go) replaces it:
+  list the remote first (empty repo / missing branch gets a
+  plain "tap Push first", stale tracking ref removed),
+  fetchSafe, tracking ref written plain to the real remote
+  hash, fast-forward by hand when behind, already-up-to-date
+  when ahead, otherwise a three-way merge by hand (merge
+  base, per-path ours/theirs/base, plain writes). A clean
+  merge becomes a two-parent merge commit, so the push in
+  Sync lands. A conflict writes markers into the named
+  files, records MERGE_HEAD, and the error names the files
+  and the resolve-commit-Sync steps; the commit command
+  (and manualCommit) then parents on both histories and
+  clears MERGE_HEAD. Uncommitted work on a touched path
+  stops the merge before anything is written. gitFail never
+  shows raw "reference not found". Tests: diverged merge +
+  push, conflict + resolve + push, missing remote branch,
+  tracking heal + fast-forward, all against a local bare
+  remote. Sandbox proof only; phone verdict pending.
+
 ## Theme switch crash + Git only inside a project (2026-12-29)
 
 - Phone: switching to dark mode crashed the app. uiMode was not in

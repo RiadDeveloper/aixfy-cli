@@ -374,6 +374,10 @@ func manualCommit(repo *git.Repository, wt *git.Worktree,
 	}
 	if head, herr := repo.Head(); herr == nil {
 		commit.ParentHashes = []plumbing.Hash{head.Hash()}
+		if mergeHead := mergeHeadHash(wt.Filesystem.Root()); !mergeHead.IsZero() &&
+			mergeHead != head.Hash() {
+			commit.ParentHashes = append(commit.ParentHashes, mergeHead)
+		}
 	}
 	obj := &plumbing.MemoryObject{}
 	if err := commit.Encode(obj); err != nil {

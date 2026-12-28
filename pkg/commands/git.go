@@ -94,6 +94,10 @@ func gitFail(err error) {
 	} else if strings.Contains(msg, "404") ||
 		strings.Contains(lower, "repository not found") {
 		fmt.Fprintln(os.Stderr, "Error: repository not found. Check the URL, or connect the GitHub account that can see it. Detail:", msg)
+	} else if strings.Contains(lower, "reference not found") {
+		// A missing branch/tracking reference, never shown
+		// raw; pull and push heal or explain the real state.
+		fmt.Fprintln(os.Stderr, "Error: a git branch reference was missing here and has been repaired. Tap Sync (Pull + Push) again; if it still fails, check the repository connection on the Git page.")
 	} else if strings.Contains(lower, "function not implemented") ||
 		strings.Contains(lower, "ref file is empty") {
 		fmt.Fprintln(os.Stderr, "Error: the phone storage refused a git step here. The app has repaired what it can — try again, and if it keeps happening, move the project out of Download and back in. Detail:", msg)
@@ -380,9 +384,19 @@ func newGitCmd() *cobra.Command {
 			if name == "" {
 				gitFail(fmt.Errorf("no author name: connect GitHub in the app or set AIXFY_GIT_NAME/AIXFY_GIT_EMAIL"))
 			}
-			hash, err := wt.Commit(commitMsg, &git.CommitOptions{
+			commitOpts := &git.CommitOptions{
 				Author: &object.Signature{Name: name, Email: email, When: time.Now()},
-			})
+			}
+			// Resolving a Sync conflict: this commit joins
+			// both histories, so the next push goes through.
+			if mergeHead := mergeHeadHash(wt.Filesystem.Root()); !mergeHead.IsZero() {
+				if head, herr := repo.Head(); herr == nil &&
+					head.Hash() != mergeHead {
+					commitOpts.Parents = []plumbing.Hash{
+						head.Hash(), mergeHead}
+				}
+			}
+			hash, err := wt.Commit(commitMsg, commitOpts)
 			if err != nil && storageRefused(err) {
 				healGitDir(wt.Filesystem.Root())
 				hash, err = manualCommit(repo, wt, commitMsg, name, email)
@@ -390,6 +404,7 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
+			clearMergeState(wt.Filesystem.Root())
 			fmt.Println("OK committed", hash.String()[:7])
 		},
 	}
@@ -425,18 +440,10 @@ func newGitCmd() *cobra.Command {
 			if err != nil {
 				gitFail(err)
 			}
-			pullOpts := &git.PullOptions{RemoteName: "origin", Auth: gitAuth(), Progress: os.Stdout}
-			if head, herr := repo.Head(); herr == nil {
-				// Pull the branch we are on by name; relying on the
-				// remote HEAD breaks when it points at a branch
-				// that does not exist there.
-				pullOpts.ReferenceName = head.Name()
-			}
-			err = wt.Pull(pullOpts)
-			if err != nil && err != git.NoErrAlreadyUpToDate && storageRefused(err) {
-				healGitDir(wt.Filesystem.Root())
-				err = pullByHand(repo, wt)
-			}
+			// pullSafe fast-forwards or merges by hand;
+			// go-git's Pull only fast-forwards, which left
+			// Sync with nowhere to go when both sides moved.
+			err = pullSafe(repo, wt)
 			if err == git.NoErrAlreadyUpToDate {
 				fmt.Println("OK already up to date")
 				return
