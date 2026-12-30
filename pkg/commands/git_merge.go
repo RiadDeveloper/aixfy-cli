@@ -13,6 +13,7 @@ package commands
 // the user's resolving commit joins both histories.
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -109,6 +110,9 @@ func pullSafe(repo *git.Repository, wt *git.Worktree) error {
 		// No commit here yet: adopt GitHub's branch whole.
 		remoteFiles, err := treeFiles(repo, remoteHash)
 		if err != nil {
+			return err
+		}
+		if err := checkAdoptConflicts(repo, root, remoteFiles); err != nil {
 			return err
 		}
 		if err := applyTreeChanges(repo, root,
@@ -218,6 +222,18 @@ func mergeRemote(repo *git.Repository, wt *git.Worktree, branch string,
 		return err
 	}
 
+	// A clean merge needs an author for its commit. Check
+	// before writing anything: failing after the files land
+	// leaves them looking like uncommitted changes, and the
+	// next Sync then refuses to touch them.
+	var name, email string
+	if len(conflicts) == 0 {
+		name, email = gitAuthor(repo)
+		if name == "" {
+			return fmt.Errorf("no author name: connect GitHub in the app first, then tap Sync again")
+		}
+	}
+
 	if err := applyTreeChanges(repo, root, ours, merged); err != nil {
 		return err
 	}
@@ -243,10 +259,6 @@ func mergeRemote(repo *git.Repository, wt *git.Worktree, branch string,
 			joinOr(conflicts))
 	}
 
-	name, email := gitAuthor(repo)
-	if name == "" {
-		return fmt.Errorf("no author name: connect GitHub in the app first, then tap Sync again")
-	}
 	entries := make([]*index.Entry, 0, len(merged))
 	for path, entry := range merged {
 		mode := entry.Mode
@@ -341,6 +353,55 @@ func checkMergeDirty(repo *git.Repository, wt *git.Worktree,
 	sort.Strings(dirty)
 	return fmt.Errorf("Sync would overwrite uncommitted changes in %s. Commit or discard them first, then tap Sync again",
 		strings.Join(dirty, ", "))
+}
+
+// checkAdoptConflicts refuses the first pull into a project
+// with no commit yet when a local file (on disk or staged)
+// already sits where GitHub's branch has a different one.
+// Adopting writes GitHub's files plain, so without this the
+// local work vanished with no warning. A local file that is
+// already identical is fine.
+func checkAdoptConflicts(repo *git.Repository, root string,
+	remoteFiles map[string]*object.TreeEntry) error {
+	var conflicts []string
+	for path, entry := range remoteFiles {
+		full := filepath.Join(root, filepath.FromSlash(path))
+		data, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		contents, err := blobContents(repo, entry.Hash)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(data, contents) {
+			conflicts = append(conflicts, path)
+		}
+	}
+	if idx, err := repo.Storer.Index(); err == nil {
+		for _, staged := range idx.Entries {
+			entry, ok := remoteFiles[staged.Name]
+			if ok && staged.Hash != entry.Hash &&
+				!containsString(conflicts, staged.Name) {
+				conflicts = append(conflicts, staged.Name)
+			}
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	sort.Strings(conflicts)
+	return fmt.Errorf("Sync would overwrite your local %s with the version from GitHub, and this project has no commit yet to keep it safe. Commit your files first, or rename them, then tap Sync again",
+		strings.Join(conflicts, ", "))
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 // applyTreeChanges writes merged files over ours with plain

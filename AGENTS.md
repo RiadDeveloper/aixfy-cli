@@ -1,5 +1,24 @@
 # aixfy-cli-go — working notes
 
+## Pull never overwrites local work silently (2026-12-30)
+
+- Autonomous review found two holes in the new pullSafe.
+  (1) First pull into a project with no commit yet adopted
+  GitHub's branch with plain writes and no check, so a local
+  file at the same path was silently overwritten (staged
+  work dropped too). `checkAdoptConflicts` now refuses,
+  naming the files, when a local file on disk or staged
+  differs from GitHub's version; an identical local file
+  adopts cleanly and unrelated local files stay.
+  (2) A clean merge checked the author only after writing
+  the merged files, so a missing author left merged files
+  looking uncommitted and the next Sync refused them. The
+  author check now runs before anything is written
+  (conflict merges still need no author). Tests:
+  TestPullSafeAdoptRefusesOverwrite,
+  TestPullSafeMergeNoAuthorWritesNothing. Sandbox proof
+  only; phone verdict pending.
+
 ## Sync merges diverged histories (2026-12-29)
 
 - Phone: push stopped with "both moved in different

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
@@ -235,5 +236,92 @@ func TestPullSafeHealsTrackingAndFastForwards(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, "b.txt"))
 	if err != nil || string(data) != "newer\n" {
 		t.Fatalf("b.txt = %q, %v", data, err)
+	}
+}
+
+// First pull into a project with no commit yet must not
+// silently overwrite a different local file at the same
+// path; an identical local file adopts cleanly.
+func TestPullSafeAdoptRefusesOverwrite(t *testing.T) {
+	_, bare, repo, _ := pushFixture(t)
+	if err := pushSafe(repo); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	fresh, err := git.PlainInitWithOptions(dir, &git.PlainInitOptions{
+		InitOptions: git.InitOptions{DefaultBranch: plumbing.Main},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.CreateRemote(&config.RemoteConfig{
+		Name: "origin", URLs: []string{bare}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"),
+		[]byte("my own work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := fresh.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = pullSafe(fresh, wt)
+	if err == nil || !strings.Contains(err.Error(), "a.txt") {
+		t.Fatalf("adopt over different local file = %v, want refusal naming a.txt", err)
+	}
+	data, rerr := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if rerr != nil || string(data) != "my own work\n" {
+		t.Fatalf("local file changed: %q, %v", data, rerr)
+	}
+	if _, herr := fresh.Head(); herr == nil {
+		t.Fatal("refused adopt must not create a HEAD")
+	}
+
+	// Identical content adopts, and unrelated local files stay.
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"),
+		[]byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mine.txt"),
+		[]byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := pullSafe(fresh, wt); err != nil {
+		t.Fatalf("adopt identical file: %v", err)
+	}
+	data, rerr = os.ReadFile(filepath.Join(dir, "mine.txt"))
+	if rerr != nil || string(data) != "mine\n" {
+		t.Fatalf("unrelated local file lost: %q, %v", data, rerr)
+	}
+}
+
+// A clean merge with no author must fail before writing any
+// file, or the merged files look uncommitted and the next
+// Sync refuses them.
+func TestPullSafeMergeNoAuthorWritesNothing(t *testing.T) {
+	dir, _, repo := divergedFixture(t)
+	t.Setenv("AIXFY_GIT_NAME", "")
+	t.Setenv("AIXFY_GIT_EMAIL", "")
+	t.Setenv("AIXFY_GIT_USER", "")
+	wt, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = pullSafe(repo, wt)
+	if err == nil || !strings.Contains(err.Error(), "author") {
+		t.Fatalf("merge without author = %v, want author error", err)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "b.txt")); !os.IsNotExist(serr) {
+		t.Fatalf("b.txt written before author check (stat err %v)", serr)
+	}
+	st, serr := gitStatusSafe(repo, wt)
+	if serr != nil || !st.IsClean() {
+		t.Fatalf("worktree dirty after refused merge: %v %v", st, serr)
+	}
+	t.Setenv("AIXFY_GIT_NAME", "Test")
+	t.Setenv("AIXFY_GIT_EMAIL", "t@t.com")
+	if err := pullSafe(repo, wt); err != nil {
+		t.Fatalf("merge after author set: %v", err)
 	}
 }
