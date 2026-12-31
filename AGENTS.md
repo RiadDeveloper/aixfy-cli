@@ -1,5 +1,25 @@
 # aixfy-cli-go — working notes
 
+## Inspect tools: aia/aix/report (2026-12-31)
+
+- Ten new commands from community/Google/MIT research: the
+  recurring walls are an extension update not taking effect
+  inside a project, an import failing with "null", and a
+  minSdk nobody can see. `aixfy aia info|screens|blocks|
+  extensions|diff` reads a project file (screens, component
+  tree, block counts, the extension versions really inside
+  assets/external_comps, export-to-export changes);
+  `aixfy aix info|blocks|permissions|manifest` reads an
+  extension file (version, minSdk, every block, permissions
+  with plain Play notes, build-info entries); `aixfy report`
+  writes a markdown report of either. Pure Go zip/JSON/XML
+  reading in pkg/commands/inspect.go, no build output change,
+  no PipelineLogicVersion bump. Subcommands must clear the
+  proposalCmd group id or cobra panics. Tests:
+  TestParseAiaAndExtensions, TestAixBuildInfos; real .aia and
+  fixture .aix run by hand. Sandbox proof only; phone verdict
+  pending.
+
 ## Heal never repoints other refs; publish checks visibility (2026-12-31)
 
 - Autonomous review found two Git safety holes. (1)

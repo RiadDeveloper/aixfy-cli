@@ -655,4 +655,5 @@ func registerProposalCommands(rootCmd *cobra.Command) {
 
 	rootCmd.AddCommand(exampleCmd, fmtCmd, docsCmd, breakingCmd, workspaceCmd, publishCmd, auditCmd, lintCmd, compatCmd, templateCmd)
 	registerProposalBuildCommands(rootCmd)
+	registerInspectCommands(rootCmd)
 }
