@@ -237,3 +237,54 @@ func TestPublishReadyAndReplaceDeleted(t *testing.T) {
 		t.Fatalf("restored A.java = %q", got)
 	}
 }
+
+// A truncated ref that is not the current branch must never be
+// repointed at the HEAD commit: the HEAD reflog speaks only for
+// the branch HEAD is on. Other refs recover from their own
+// reflog or tracking ref, or are removed. And the current
+// branch recovers from its reflog before the tracking ref, so
+// unpushed commits do not rewind to origin.
+func TestHealNeverRepointsOtherRefsAtHead(t *testing.T) {
+	dir := t.TempDir()
+	gitDir := filepath.Join(dir, ".git")
+	mainHash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	featureHash := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	oldHash := "cccccccccccccccccccccccccccccccccccccccc"
+	writeRef := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(gitDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRef("HEAD", "ref: refs/heads/main\n")
+	writeRef("refs/heads/main", "") // truncated current branch
+	writeRef("refs/heads/feature", "")
+	writeRef("refs/tags/v1", "")
+	writeRef("refs/remotes/origin/main", oldHash+"\n")
+	writeRef("refs/remotes/origin/feature", featureHash+"\n")
+	reflog := oldHash + " " + mainHash + " A <a@b.c> 1700000000 +0600\tcommit: work\n"
+	writeRef("logs/HEAD", reflog)
+
+	healGitDir(dir)
+
+	readRef := func(rel string) string {
+		data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return ""
+		}
+		return string(data)
+	}
+	if got := readRef("refs/heads/main"); got != mainHash+"\n" {
+		t.Fatalf("main = %q, want reflog hash %s (not tracking %s)", got, mainHash, oldHash)
+	}
+	if got := readRef("refs/heads/feature"); got != featureHash+"\n" {
+		t.Fatalf("feature = %q, want its tracking hash %s, never HEAD %s", got, featureHash, mainHash)
+	}
+	if got := readRef("refs/tags/v1"); got != "" {
+		t.Fatalf("tag v1 = %q, want removed, never HEAD %s", got, mainHash)
+	}
+}

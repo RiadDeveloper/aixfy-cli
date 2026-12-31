@@ -198,7 +198,7 @@ func TestCreateRepoRetryResendsBodyAndReuses(t *testing.T) {
 			w.WriteHeader(422)
 			fmt.Fprint(w, `{"message":"name already exists"}`)
 		case r.URL.Path == "/repos/tester/newrepo":
-			fmt.Fprint(w, `{"clone_url":"https://github.com/tester/newrepo.git"}`)
+			fmt.Fprint(w, `{"clone_url":"https://github.com/tester/newrepo.git","private":true}`)
 		default:
 			w.WriteHeader(404)
 		}

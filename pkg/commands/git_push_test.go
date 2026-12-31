@@ -313,7 +313,7 @@ func TestCreateRepoReusesExistingOn422(t *testing.T) {
 			w.WriteHeader(422)
 			fmt.Fprint(w, `{"message":"name already exists"}`)
 		case r.URL.Path == "/repos/test/Fast":
-			fmt.Fprint(w, `{"clone_url":"https://github.com/test/Fast.git"}`)
+			fmt.Fprint(w, `{"clone_url":"https://github.com/test/Fast.git","private":true}`)
 		default:
 			w.WriteHeader(404)
 			fmt.Fprint(w, `{"message":"not found"}`)
@@ -334,6 +334,46 @@ func TestCreateRepoReusesExistingOn422(t *testing.T) {
 	}
 	if url != "https://github.com/test/Fast.git" {
 		t.Fatalf("url = %q", url)
+	}
+}
+
+// A same-named public repository must never quietly receive a
+// private project's code: reuse on 422 checks visibility first.
+func TestCreateRepoRefusesVisibilityMismatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/user/repos":
+			w.WriteHeader(422)
+			fmt.Fprint(w, `{"message":"name already exists"}`)
+		case r.URL.Path == "/repos/test/Fast":
+			fmt.Fprint(w, `{"clone_url":"https://github.com/test/Fast.git","private":false}`)
+		default:
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"message":"not found"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := githubAPIBaseURL
+	githubAPIBaseURL = srv.URL
+	t.Cleanup(func() { githubAPIBaseURL = old })
+	t.Setenv("AIXFY_GIT_TOKEN", "token")
+	t.Setenv("AIXFY_GIT_USER", "test")
+	t.Setenv("AIXFY_GIT_REFRESH_TOKEN", "")
+	t.Setenv("AIXFY_GIT_TOKEN_EXPIRES", "")
+
+	url, err := githubCreateRepo("Fast", true)
+	if err == nil || url != "" {
+		t.Fatalf("url = %q err = %v, want refusal", url, err)
+	}
+	if !strings.Contains(err.Error(), "is public") ||
+		!strings.Contains(err.Error(), "nothing was pushed") {
+		t.Fatalf("err = %v, want plain visibility warning", err)
+	}
+	// Asking for public reuses that same public repository.
+	url, err = githubCreateRepo("Fast", false)
+	if err != nil || url != "https://github.com/test/Fast.git" {
+		t.Fatalf("public reuse: url = %q err = %v", url, err)
 	}
 }
 

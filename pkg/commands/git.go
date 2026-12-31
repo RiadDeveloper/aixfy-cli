@@ -935,8 +935,15 @@ func githubCreateRepo(name string, private bool) (string, error) {
 		// The repository may already be ours: an earlier
 		// publish created it, then the push or the local
 		// connect step failed. Reuse it so a retry pushes to
-		// the same repository instead of dying on the name.
-		if cloneURL, ok := githubExistingRepo(name); ok {
+		// the same repository instead of dying on the name —
+		// but only when its visibility is the one asked for.
+		// A same-named public repository must never quietly
+		// receive a private project's code.
+		cloneURL, err := githubExistingRepo(name, private)
+		if err != nil {
+			return "", err
+		}
+		if cloneURL != "" {
 			return cloneURL, nil
 		}
 		return "", fmt.Errorf("could not create repository %q: the name may already exist on your account", name)
@@ -951,8 +958,10 @@ func githubCreateRepo(name string, private bool) (string, error) {
 }
 
 // githubExistingRepo returns the clone URL of name on the
-// connected account when it already exists there.
-func githubExistingRepo(name string) (string, bool) {
+// connected account when it already exists there with the
+// visibility asked for. A visibility mismatch is an error the
+// user must see; anything else unusable returns "".
+func githubExistingRepo(name string, private bool) (string, error) {
 	login := strings.TrimSpace(os.Getenv("AIXFY_GIT_USER"))
 	if login == "" {
 		found, err := githubAPI("/user", func(body []byte) (string, error) {
@@ -965,24 +974,32 @@ func githubExistingRepo(name string) (string, bool) {
 			return u.Login, nil
 		})
 		if err != nil || found == "" {
-			return "", false
+			return "", nil
 		}
 		login = found
 	}
-	cloneURL, err := githubAPI("/repos/"+login+"/"+name,
+	var repo struct {
+		CloneURL string `json:"clone_url"`
+		Private  *bool  `json:"private"`
+	}
+	_, err := githubAPI("/repos/"+login+"/"+name,
 		func(body []byte) (string, error) {
-			var r struct {
-				CloneURL string `json:"clone_url"`
-			}
-			if err := json.Unmarshal(body, &r); err != nil {
+			if err := json.Unmarshal(body, &repo); err != nil {
 				return "", err
 			}
-			return r.CloneURL, nil
+			return repo.CloneURL, nil
 		})
-	if err != nil || cloneURL == "" {
-		return "", false
+	if err != nil || repo.CloneURL == "" || repo.Private == nil {
+		return "", nil
 	}
-	return cloneURL, true
+	if *repo.Private != private {
+		want, got := "private", "public"
+		if !private {
+			want, got = "public", "private"
+		}
+		return "", fmt.Errorf("repository %q already exists on your account and is %s, but you asked for %s: rename the project, or change that repository on GitHub first — nothing was pushed", name, got, want)
+	}
+	return repo.CloneURL, nil
 }
 
 func createRepoOnce(name string, private bool) (string, int, error) {

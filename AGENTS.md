@@ -1,5 +1,26 @@
 # aixfy-cli-go — working notes
 
+## Heal never repoints other refs; publish checks visibility (2026-12-31)
+
+- Autonomous review found two Git safety holes. (1)
+  `recoverRefHash` fell back to the HEAD reflog for ANY
+  truncated ref, so a cut-short write on another branch, a
+  tag or a tracking ref silently repointed it at the current
+  commit and orphaned its real tip; and the current branch
+  checked the tracking ref before the reflog, rewinding
+  unpushed commits to origin. Now: packed-refs, the ref's own
+  reflog, the HEAD reflog only for the branch HEAD is on,
+  then tracking. A ref with no record of its own is removed,
+  never guessed. (2) Publish reuse on 422 never checked the
+  existing repository's visibility, so a private project
+  could push into a same-named public repository with no
+  warning. `githubExistingRepo` now compares `private` with
+  what was asked and refuses plainly on a mismatch (nothing
+  pushed, origin untouched); unknown visibility is not
+  reused either. Tests: TestHealNeverRepointsOtherRefsAtHead,
+  TestCreateRepoRefusesVisibilityMismatch. Sandbox proof
+  only; phone verdict pending.
+
 ## Pull never overwrites local work silently (2026-12-30)
 
 - Autonomous review found two holes in the new pullSafe.

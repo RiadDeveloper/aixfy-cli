@@ -671,8 +671,13 @@ func ensurePublishReady(repo *git.Repository) error {
 	return nil
 }
 
-// recoverRefHash finds a branch commit from packed-refs, the
-// origin tracking ref, or the HEAD reflog.
+// recoverRefHash finds a ref's own commit again: packed-refs,
+// the ref's own reflog, then (branches only) the origin tracking
+// ref. The HEAD reflog only ever speaks for the branch HEAD is
+// on. Using it for any other ref silently repointed a truncated
+// branch or tag at the current commit, orphaning its real tip;
+// and for the current branch it must win over the tracking ref,
+// or unpushed commits rewind to whatever origin last saw.
 func recoverRefHash(gitDir, refPath string) string {
 	rel, err := filepath.Rel(gitDir, refPath)
 	if err != nil {
@@ -688,6 +693,15 @@ func recoverRefHash(gitDir, refPath string) string {
 			}
 		}
 	}
+	if hash := reflogLastHash(filepath.Join(gitDir, "logs",
+		filepath.FromSlash(refName))); hash != "" {
+		return hash
+	}
+	if refName == headRefName(gitDir) {
+		if hash := reflogLastHash(filepath.Join(gitDir, "logs", "HEAD")); hash != "" {
+			return hash
+		}
+	}
 	if branch, ok := strings.CutPrefix(refName, "refs/heads/"); ok {
 		tracking := filepath.Join(gitDir, "refs", "remotes", "origin",
 			filepath.FromSlash(branch))
@@ -697,14 +711,33 @@ func recoverRefHash(gitDir, refPath string) string {
 			}
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(gitDir, "logs", "HEAD")); err == nil {
-		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-		for i := len(lines) - 1; i >= 0; i-- {
-			fields := strings.Fields(lines[i])
-			if len(fields) >= 2 && plumbing.IsHash(fields[1]) &&
-				!strings.HasPrefix(fields[1], "0000000") {
-				return fields[1]
-			}
+	return ""
+}
+
+// headRefName is the ref HEAD points at, "" when detached.
+func headRefName(gitDir string) string {
+	data, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "ref: "); ok {
+		return strings.TrimSpace(rest)
+	}
+	return ""
+}
+
+// reflogLastHash is the newest commit a reflog recorded.
+func reflogLastHash(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		fields := strings.Fields(lines[i])
+		if len(fields) >= 2 && plumbing.IsHash(fields[1]) &&
+			!strings.HasPrefix(fields[1], "0000000") {
+			return fields[1]
 		}
 	}
 	return ""
