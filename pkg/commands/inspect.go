@@ -34,19 +34,33 @@ func zipEntries(path string) (map[string][]byte, []string, error) {
 	var names []string
 	for _, f := range zr.File {
 		names = append(names, f.Name)
-		if f.FileInfo().IsDir() || f.UncompressedSize64 > 32<<20 {
+		// Only the small text entries are ever read back. Media
+		// assets and bundled jars stay on disk — reading every
+		// entry into memory could exhaust a phone on a project
+		// with big assets.
+		if f.FileInfo().IsDir() || f.UncompressedSize64 > 32<<20 || !inspectTextEntry(f.Name) {
 			continue
 		}
 		rc, err := f.Open()
 		if err != nil {
 			continue
 		}
-		data, _ := io.ReadAll(rc)
+		data, _ := io.ReadAll(io.LimitReader(rc, 32<<20))
 		rc.Close()
 		out[f.Name] = data
 	}
 	sort.Strings(names)
 	return out, names, nil
+}
+
+func inspectTextEntry(name string) bool {
+	lower := strings.ToLower(name)
+	for _, ext := range []string{".scm", ".bky", ".json", ".properties"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func fileHash(path string) string {
@@ -165,10 +179,10 @@ func parseAia(path string) (*aiaInfo, error) {
 // Embedded extension folders carry their own components.json, so the
 // version actually inside the project can be read back. That is the
 // check for "I updated the extension but nothing changed".
-func aiaExtensionVersions(path string) []string {
+func aiaExtensionVersions(path string) ([]string, error) {
 	entries, names, err := zipEntries(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, n := range names {
@@ -185,23 +199,23 @@ func aiaExtensionVersions(path string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
-func aixBuildInfos(path string) []map[string]any {
+func aixBuildInfos(path string) ([]map[string]any, error) {
 	entries, names, err := zipEntries(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for _, n := range names {
 		if strings.HasSuffix(n, "component_build_infos.json") {
 			var infos []map[string]any
 			if json.Unmarshal(entries[n], &infos) == nil {
-				return infos
+				return infos, nil
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 var permissionNotes = map[string]string{
@@ -295,7 +309,10 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 
 	// 4 — aia extensions
 	aiaCmd.AddCommand(subCmd(proposalCmd("extensions <file.aia>", "Extensions really inside the project, with their versions.", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		vers := aiaExtensionVersions(args[0])
+		vers, err := aiaExtensionVersions(args[0])
+		if err != nil {
+			return err
+		}
 		if len(vers) == 0 {
 			fmt.Println("No external extensions inside this project.")
 			return nil
@@ -325,27 +342,54 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 			return m
 		}
 		am, bm := byName(a), byName(b)
-		for name, bs := range bm {
+		changed := false
+		var names []string
+		for name := range bm {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			bs := bm[name]
 			as, ok := am[name]
 			if !ok {
+				changed = true
 				fmt.Printf("+ screen %s (%d components, %d blocks)\n", name, len(bs.Components), bs.Blocks)
 				continue
 			}
-			if len(bs.Components) != len(as.Components) || bs.Blocks != as.Blocks {
+			// Same counts can still hide a swapped component or
+			// block type, so compare the lists, not just sizes.
+			if strings.Join(as.Components, "|") != strings.Join(bs.Components, "|") ||
+				fmt.Sprint(as.BlockTypes) != fmt.Sprint(bs.BlockTypes) {
+				changed = true
 				fmt.Printf("~ %s: components %d -> %d, blocks %d -> %d\n", name, len(as.Components), len(bs.Components), as.Blocks, bs.Blocks)
 			}
 		}
+		var gone []string
 		for name := range am {
 			if _, ok := bm[name]; !ok {
-				fmt.Println("- screen", name)
+				gone = append(gone, name)
 			}
 		}
-		ea, eb := aiaExtensionVersions(args[0]), aiaExtensionVersions(args[1])
+		sort.Strings(gone)
+		for _, name := range gone {
+			changed = true
+			fmt.Println("- screen", name)
+		}
+		if len(a.Assets) != len(b.Assets) {
+			changed = true
+			fmt.Printf("~ assets %d -> %d\n", len(a.Assets), len(b.Assets))
+		}
+		ea, _ := aiaExtensionVersions(args[0])
+		eb, _ := aiaExtensionVersions(args[1])
 		if strings.Join(ea, "|") != strings.Join(eb, "|") {
+			changed = true
 			fmt.Println("Extensions changed:")
 			for _, v := range eb {
 				fmt.Println("  now:", v)
 			}
+		}
+		if !changed {
+			fmt.Println("No differences in screens, components, blocks, assets or extensions.")
 		}
 		return nil
 	})))
@@ -358,12 +402,17 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 		}
 		st, _ := os.Stat(args[0])
 		fmt.Printf("%s  (%d bytes, Designer limit 4 MB)\nSHA-256 %s\n", filepath.Base(args[0]), st.Size(), fileHash(args[0]))
-		infos := aixBuildInfos(args[0])
-		for i, c := range comps {
+		infos, _ := aixBuildInfos(args[0])
+		for _, c := range comps {
 			fmt.Printf("  %s  version %v", strOf(c, "name"), c["version"])
-			if i < len(infos) {
-				if v, ok := infos[i]["androidMinSdk"]; ok {
-					fmt.Printf("  minSdk %v", v)
+			// Match by type, not position: the two files do not
+			// promise the same component order.
+			for _, info := range infos {
+				if strOf(info, "type") == strOf(c, "type") {
+					if v, ok := info["androidMinSdk"]; ok {
+						fmt.Printf("  minSdk %v", v)
+					}
+					break
 				}
 			}
 			fmt.Println()
@@ -397,8 +446,12 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 
 	// 8 — aix permissions
 	aixCmd.AddCommand(subCmd(proposalCmd("permissions <file.aix>", "Permissions the extension adds, with plain notes.", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		infos, err := aixBuildInfos(args[0])
+		if err != nil {
+			return err
+		}
 		seen := map[string]bool{}
-		for _, info := range aixBuildInfos(args[0]) {
+		for _, info := range infos {
 			raw, _ := info["permissions"].([]any)
 			for _, r := range raw {
 				if s, ok := r.(string); ok {
@@ -427,7 +480,10 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 
 	// 9 — aix manifest
 	aixCmd.AddCommand(subCmd(proposalCmd("manifest <file.aix>", "Build-info entries the app builder will merge.", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		infos := aixBuildInfos(args[0])
+		infos, err := aixBuildInfos(args[0])
+		if err != nil {
+			return err
+		}
 		if len(infos) == 0 {
 			return fmt.Errorf("%s holds no component_build_infos.json", args[0])
 		}
@@ -459,7 +515,7 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 				}
 				b.WriteString("\n")
 			}
-			if vers := aiaExtensionVersions(args[0]); len(vers) > 0 {
+			if vers, _ := aiaExtensionVersions(args[0]); len(vers) > 0 {
 				b.WriteString("## Extensions inside\n\n")
 				for _, v := range vers {
 					fmt.Fprintf(&b, "- %s\n", v)

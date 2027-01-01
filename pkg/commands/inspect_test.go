@@ -40,7 +40,10 @@ func TestParseAiaAndExtensions(t *testing.T) {
 	if info.Name != "Demo" || len(info.Screens) != 1 || len(info.Screens[0].Components) != 2 || info.Screens[0].Blocks != 3 {
 		t.Fatalf("bad parse: %+v", info)
 	}
-	vers := aiaExtensionVersions(aia)
+	vers, err := aiaExtensionVersions(aia)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(vers) != 1 || !strings.Contains(vers[0], "version 3") {
 		t.Fatalf("bad versions: %v", vers)
 	}
@@ -55,11 +58,48 @@ func TestAixBuildInfos(t *testing.T) {
 	if err != nil || len(comps) != 1 {
 		t.Fatalf("comps %v %v", comps, err)
 	}
-	infos := aixBuildInfos(aix)
+	infos, err := aixBuildInfos(aix)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(infos) != 1 || permissionNotes["android.permission.CAMERA"] == "" {
 		t.Fatalf("infos %v", infos)
 	}
 	if fileHash(aix) == "" {
 		t.Fatal("empty hash")
+	}
+}
+
+func TestInspectBadFileIsAnErrorNotEmpty(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "broken.aia")
+	if err := os.WriteFile(bad, []byte("not a zip"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aiaExtensionVersions(bad); err == nil {
+		t.Fatal("broken .aia reported as no extensions")
+	}
+	if _, err := aixBuildInfos(bad); err == nil {
+		t.Fatal("broken .aix reported as no permissions")
+	}
+}
+
+func TestZipEntriesSkipsBinaryAssets(t *testing.T) {
+	aia := writeZip(t, "Big.aia", map[string]string{
+		"assets/movie.mp4":  strings.Repeat("x", 1<<20),
+		"assets/lib.jar":    strings.Repeat("y", 1<<20),
+		"src/x/Screen1.scm": `{"Properties":{"$Name":"Screen1","$Type":"Form"}}`,
+	})
+	entries, names, err := zipEntries(aia)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 3 {
+		t.Fatalf("names %v", names)
+	}
+	if _, ok := entries["assets/movie.mp4"]; ok {
+		t.Fatal("binary asset read into memory")
+	}
+	if _, ok := entries["src/x/Screen1.scm"]; !ok {
+		t.Fatal("screen file not read")
 	}
 }

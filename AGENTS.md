@@ -1,5 +1,27 @@
 # aixfy-cli-go — working notes
 
+## Inspect tools read less, answer honestly (2027-01-01)
+
+- Autonomous review of the new inspect commands found four
+  holes. (1) `zipEntries` read EVERY entry up to 32 MB into
+  memory — media assets and bundled jars included — though
+  only .scm/.bky/.json/.properties are ever read back; a
+  project with big assets could exhaust a phone. Now only
+  those text entries are read, capped with LimitReader.
+  (2) `aix info` paired minSdk by list position; the two
+  files do not promise the same component order, so it now
+  matches by type. (3) A broken file was reported as "no
+  extensions" / "adds no permissions" — `aiaExtensionVersions`
+  and `aixBuildInfos` now return the error. (4) `aia diff`
+  printed in map order, missed same-count component/block
+  swaps and asset changes, and printed nothing when equal;
+  now sorted, compares the lists, and says plainly when
+  there is no difference. No build output change, no
+  PipelineLogicVersion bump. Tests:
+  TestInspectBadFileIsAnErrorNotEmpty,
+  TestZipEntriesSkipsBinaryAssets; real binary smoke on a
+  fixture .aia. Sandbox proof only; phone verdict pending.
+
 ## Inspect tools: aia/aix/report (2026-12-31)
 
 - Ten new commands from community/Google/MIT research: the
