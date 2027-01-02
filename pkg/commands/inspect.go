@@ -10,6 +10,7 @@ package commands
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -32,8 +33,17 @@ func zipEntries(path string) (map[string][]byte, []string, error) {
 	defer zr.Close()
 	out := map[string][]byte{}
 	var names []string
+	seen := map[string]bool{}
 	for _, f := range zr.File {
-		names = append(names, f.Name)
+		// A repeated name is ambiguous: zip readers disagree on
+		// which copy wins. Identical copies are harmless and
+		// counted once; two different text entries under one
+		// name are an error, never a silent pick.
+		duplicate := seen[f.Name]
+		if !duplicate {
+			seen[f.Name] = true
+			names = append(names, f.Name)
+		}
 		// Only the small text entries are ever read back. Media
 		// assets and bundled jars stay on disk — reading every
 		// entry into memory could exhaust a phone on a project
@@ -43,10 +53,19 @@ func zipEntries(path string) (map[string][]byte, []string, error) {
 		}
 		rc, err := f.Open()
 		if err != nil {
-			continue
+			return nil, nil, fmt.Errorf("%s: entry %s cannot be opened: %w", path, f.Name, err)
 		}
-		data, _ := io.ReadAll(io.LimitReader(rc, 32<<20))
+		data, err := io.ReadAll(io.LimitReader(rc, 32<<20+1))
 		rc.Close()
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: entry %s is damaged: %w", path, f.Name, err)
+		}
+		if len(data) > 32<<20 {
+			return nil, nil, fmt.Errorf("%s: entry %s is larger than its header claims", path, f.Name)
+		}
+		if prev, ok := out[f.Name]; ok && !bytes.Equal(prev, data) {
+			return nil, nil, fmt.Errorf("%s: entry %s appears twice with different contents", path, f.Name)
+		}
 		out[f.Name] = data
 	}
 	sort.Strings(names)
@@ -79,6 +98,11 @@ type aiaScreen struct {
 	Components []string // "Name (Type)"
 	Blocks     int
 	BlockTypes map[string]int
+	// Shadow blocks are Blockly's default-value placeholders,
+	// not logic the author placed, so they are counted apart
+	// instead of inflating the block total.
+	Shadows     int
+	ShadowTypes map[string]int
 }
 
 type aiaInfo struct {
@@ -122,6 +146,7 @@ func parseScm(data []byte) (string, []string) {
 }
 
 var blockTypeRe = regexp.MustCompile(`<block type="([^"]+)"`)
+var shadowTypeRe = regexp.MustCompile(`<shadow type="([^"]+)"`)
 
 func parseAia(path string) (*aiaInfo, error) {
 	entries, names, err := zipEntries(path)
@@ -140,7 +165,7 @@ func parseAia(path string) (*aiaInfo, error) {
 	var order []string
 	get := func(n string) *aiaScreen {
 		if screens[n] == nil {
-			screens[n] = &aiaScreen{Name: n, BlockTypes: map[string]int{}}
+			screens[n] = &aiaScreen{Name: n, BlockTypes: map[string]int{}, ShadowTypes: map[string]int{}}
 			order = append(order, n)
 		}
 		return screens[n]
@@ -159,6 +184,10 @@ func parseAia(path string) (*aiaInfo, error) {
 			for _, m := range blockTypeRe.FindAllStringSubmatch(string(entries[n]), -1) {
 				sc.Blocks++
 				sc.BlockTypes[m[1]]++
+			}
+			for _, m := range shadowTypeRe.FindAllStringSubmatch(string(entries[n]), -1) {
+				sc.Shadows++
+				sc.ShadowTypes[m[1]]++
 			}
 		case strings.HasPrefix(n, "assets/external_comps/"):
 			info.Extensions = append(info.Extensions, n)
@@ -188,10 +217,11 @@ func aiaExtensionVersions(path string) ([]string, error) {
 	for _, n := range names {
 		if strings.HasPrefix(n, "assets/external_comps/") && strings.HasSuffix(n, "components.json") {
 			var comps []map[string]any
-			if json.Unmarshal(entries[n], &comps) == nil {
-				for _, c := range comps {
-					out = append(out, fmt.Sprintf("%s  version %v  (%s)", strOf(c, "name"), c["version"], strOf(c, "type")))
-				}
+			if err := json.Unmarshal(entries[n], &comps); err != nil {
+				return nil, fmt.Errorf("%s: %s is not valid JSON: %w", path, n, err)
+			}
+			for _, c := range comps {
+				out = append(out, fmt.Sprintf("%s  version %v  (%s)", strOf(c, "name"), c["version"], strOf(c, "type")))
 			}
 		}
 		if strings.HasPrefix(n, "assets/external_comps/") && strings.HasSuffix(n, ".aix") {
@@ -210,12 +240,68 @@ func aixBuildInfos(path string) ([]map[string]any, error) {
 	for _, n := range names {
 		if strings.HasSuffix(n, "component_build_infos.json") {
 			var infos []map[string]any
-			if json.Unmarshal(entries[n], &infos) == nil {
-				return infos, nil
+			if err := json.Unmarshal(entries[n], &infos); err != nil {
+				return nil, fmt.Errorf("%s: %s is not valid JSON: %w", path, n, err)
 			}
+			return infos, nil
 		}
 	}
 	return nil, nil
+}
+
+// fileSize reports the size or the Stat error; ignoring that
+// error and reading Size() off a nil FileInfo panics.
+func fileSize(path string) (int64, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return st.Size(), nil
+}
+
+// assetDiff compares asset names, not counts: swapping one asset
+// for another keeps the count and must still show up.
+func assetDiff(oldAssets, newAssets []string) (added, removed []string) {
+	oldSet := map[string]bool{}
+	for _, n := range oldAssets {
+		oldSet[n] = true
+	}
+	newSet := map[string]bool{}
+	for _, n := range newAssets {
+		newSet[n] = true
+		if !oldSet[n] {
+			added = append(added, n)
+		}
+	}
+	for _, n := range oldAssets {
+		if !newSet[n] {
+			removed = append(removed, n)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
+}
+
+type blockCount struct {
+	name  string
+	count int
+}
+
+// sortedBlockTypes orders by count, then name, so equal counts
+// print the same way every run instead of in map order.
+func sortedBlockTypes(types map[string]int) []blockCount {
+	var rows []blockCount
+	for name, count := range types {
+		rows = append(rows, blockCount{name, count})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].count != rows[j].count {
+			return rows[i].count > rows[j].count
+		}
+		return rows[i].name < rows[j].name
+	})
+	return rows
 }
 
 var permissionNotes = map[string]string{
@@ -253,8 +339,11 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 		if err != nil {
 			return err
 		}
-		st, _ := os.Stat(args[0])
-		fmt.Printf("%s  (%d bytes)\nSHA-256 %s\n", info.Name, st.Size(), fileHash(args[0]))
+		size, err := fileSize(args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s  (%d bytes)\nSHA-256 %s\n", info.Name, size, fileHash(args[0]))
 		blocks, comps := 0, 0
 		for _, s := range info.Screens {
 			blocks += s.Blocks
@@ -263,7 +352,7 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 		fmt.Printf("Screens %d · components %d · blocks %d · assets %d · extension entries %d\n",
 			len(info.Screens), comps, blocks, len(info.Assets), len(info.Extensions))
 		for _, s := range info.Screens {
-			fmt.Printf("  %s — %d component(s), %d block(s)\n", s.Name, len(s.Components), s.Blocks)
+			fmt.Printf("  %s — %d component(s), %d block(s), %d shadow block(s)\n", s.Name, len(s.Components), s.Blocks, s.Shadows)
 		}
 		return nil
 	})))
@@ -290,18 +379,12 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 			return err
 		}
 		for _, s := range info.Screens {
-			fmt.Printf("%s — %d block(s)\n", s.Name, s.Blocks)
-			type kv struct {
-				k string
-				v int
+			fmt.Printf("%s — %d block(s), %d shadow block(s)\n", s.Name, s.Blocks, s.Shadows)
+			for _, r := range sortedBlockTypes(s.BlockTypes) {
+				fmt.Printf("  %4d  %s\n", r.count, r.name)
 			}
-			var rows []kv
-			for k, v := range s.BlockTypes {
-				rows = append(rows, kv{k, v})
-			}
-			sort.Slice(rows, func(i, j int) bool { return rows[i].v > rows[j].v })
-			for _, r := range rows {
-				fmt.Printf("  %4d  %s\n", r.v, r.k)
+			for _, r := range sortedBlockTypes(s.ShadowTypes) {
+				fmt.Printf("  %4d  shadow %s\n", r.count, r.name)
 			}
 		}
 		return nil
@@ -359,7 +442,8 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 			// Same counts can still hide a swapped component or
 			// block type, so compare the lists, not just sizes.
 			if strings.Join(as.Components, "|") != strings.Join(bs.Components, "|") ||
-				fmt.Sprint(as.BlockTypes) != fmt.Sprint(bs.BlockTypes) {
+				fmt.Sprint(as.BlockTypes) != fmt.Sprint(bs.BlockTypes) ||
+				fmt.Sprint(as.ShadowTypes) != fmt.Sprint(bs.ShadowTypes) {
 				changed = true
 				fmt.Printf("~ %s: components %d -> %d, blocks %d -> %d\n", name, len(as.Components), len(bs.Components), as.Blocks, bs.Blocks)
 			}
@@ -375,12 +459,23 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 			changed = true
 			fmt.Println("- screen", name)
 		}
-		if len(a.Assets) != len(b.Assets) {
+		added, removed := assetDiff(a.Assets, b.Assets)
+		for _, n := range added {
 			changed = true
-			fmt.Printf("~ assets %d -> %d\n", len(a.Assets), len(b.Assets))
+			fmt.Println("+ asset", n)
 		}
-		ea, _ := aiaExtensionVersions(args[0])
-		eb, _ := aiaExtensionVersions(args[1])
+		for _, n := range removed {
+			changed = true
+			fmt.Println("- asset", n)
+		}
+		ea, err := aiaExtensionVersions(args[0])
+		if err != nil {
+			return err
+		}
+		eb, err := aiaExtensionVersions(args[1])
+		if err != nil {
+			return err
+		}
 		if strings.Join(ea, "|") != strings.Join(eb, "|") {
 			changed = true
 			fmt.Println("Extensions changed:")
@@ -400,9 +495,15 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 		if err != nil {
 			return err
 		}
-		st, _ := os.Stat(args[0])
-		fmt.Printf("%s  (%d bytes, Designer limit 4 MB)\nSHA-256 %s\n", filepath.Base(args[0]), st.Size(), fileHash(args[0]))
-		infos, _ := aixBuildInfos(args[0])
+		size, err := fileSize(args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s  (%d bytes, Designer limit 4 MB)\nSHA-256 %s\n", filepath.Base(args[0]), size, fileHash(args[0]))
+		infos, err := aixBuildInfos(args[0])
+		if err != nil {
+			return err
+		}
 		for _, c := range comps {
 			fmt.Printf("  %s  version %v", strOf(c, "name"), c["version"])
 			// Match by type, not position: the two files do not
@@ -509,13 +610,17 @@ func registerInspectCommands(rootCmd *cobra.Command) {
 			}
 			fmt.Fprintf(&b, "# %s\n\nSHA-256 `%s`\n\n", info.Name, fileHash(args[0]))
 			for _, s := range info.Screens {
-				fmt.Fprintf(&b, "## %s\n\n%d components, %d blocks.\n\n", s.Name, len(s.Components), s.Blocks)
+				fmt.Fprintf(&b, "## %s\n\n%d components, %d blocks, %d shadow blocks.\n\n", s.Name, len(s.Components), s.Blocks, s.Shadows)
 				for _, c := range s.Components {
 					fmt.Fprintf(&b, "- %s\n", c)
 				}
 				b.WriteString("\n")
 			}
-			if vers, _ := aiaExtensionVersions(args[0]); len(vers) > 0 {
+			vers, err := aiaExtensionVersions(args[0])
+			if err != nil {
+				return err
+			}
+			if len(vers) > 0 {
 				b.WriteString("## Extensions inside\n\n")
 				for _, v := range vers {
 					fmt.Fprintf(&b, "- %s\n", v)

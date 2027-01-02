@@ -1,5 +1,35 @@
 # aixfy-cli-go — working notes
 
+## Inspect tools: broken entries are errors, shadows apart (2027-01-02)
+
+- Autonomous review found six more inspect holes, all in
+  pkg/commands/inspect.go. (1) Malformed embedded
+  components.json / component_build_infos.json was skipped,
+  so a broken file read as "no extensions" / "adds no
+  permissions"; both now error naming the file, and the
+  diff/info/report callers no longer swallow that error.
+  (2) zipEntries skipped entries it could not open or read,
+  so a damaged entry read as empty; it now errors. A name
+  repeated with different text contents also errors (zip
+  readers disagree which copy wins); identical copies count
+  once. (3) `aia diff` compared asset counts only, missing
+  a same-count swap; it now lists added/removed asset names.
+  (4) `aia info` / `aix info` ignored the Stat error and
+  could panic on a nil FileInfo; fileSize returns the error.
+  (5) Shadow blocks were not counted at all. They are
+  Blockly default-value placeholders, not placed logic, so
+  they are counted apart (info/blocks/report/diff show
+  "shadow block(s)") instead of inflating the block total.
+  (6) Equal block counts printed in map order; ties now
+  break by name. No build output change, no
+  PipelineLogicVersion bump. Tests:
+  TestInspectMalformedJSONIsAnError,
+  TestZipEntriesDuplicateAndDamagedEntries,
+  TestAssetDiffSeesSameCountSwap, TestShadowBlocksCountedApart,
+  TestSortedBlockTypesTieBreaksByName,
+  TestFileSizeMissingFileIsAnError. Sandbox proof only;
+  phone verdict pending.
+
 ## Inspect tools read less, answer honestly (2027-01-01)
 
 - Autonomous review of the new inspect commands found four
